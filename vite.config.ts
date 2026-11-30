@@ -63,7 +63,7 @@ export default defineConfig({
             urlPattern: /\/data\/.*\.json$/i,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'noorpath-data-v3',
+              cacheName: 'noorpath-data-v5',
               expiration: {
                 maxEntries: 450,
                 maxAgeSeconds: 365 * 24 * 60 * 60,

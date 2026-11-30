@@ -1,5 +1,4 @@
 import { AthkarView } from './components/athkar/AthkarView';
-import { AudioLibraryView } from './components/audio/AudioLibraryView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { HadithView } from './components/hadith/HadithView';
 import { HifzView } from './components/hifz/HifzView';
@@ -19,7 +18,6 @@ function NoorPathRouter() {
       {activeTab === 'reader' && <ReaderView />}
       {activeTab === 'mushaf' && <MushafView />}
       {activeTab === 'hifz' && <HifzView />}
-      {activeTab === 'audio' && <AudioLibraryView />}
       {activeTab === 'hadith' && <HadithView />}
       {activeTab === 'athkar' && <AthkarView />}
       {activeTab === 'settings' && <SettingsView />}

@@ -3,7 +3,6 @@ export type AppTab =
   | 'reader'
   | 'mushaf'
   | 'hifz'
-  | 'audio'
   | 'hadith'
   | 'athkar'
   | 'settings';
@@ -201,6 +200,8 @@ export interface BookmarkItem {
   subtitle: string;
   surah?: number;
   ayah?: number;
+  ayahEnd?: number;
+  ayahs?: number[];
   hadithId?: string;
   collection?: 'nawawi40' | 'hadeethenc';
   note: string;

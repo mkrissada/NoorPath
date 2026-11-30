@@ -29,6 +29,7 @@ interface AudioContextValue {
   sheikhManifest: SheikhManifest | null;
   activeReciterId: string;
   setActiveReciterId: (id: string) => void;
+  switchReciter: (id: string) => void;
   effectiveReciter: ReciterConfig | null;
   fallbackReason: string | null;
   isPlaying: boolean;
@@ -107,6 +108,8 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     activeReciterId,
     effectiveReciterId,
     fallbackReason,
+    isPlaying,
+    isLoadingAudio,
     currentSurah,
     currentAyah,
     currentTrack,
@@ -121,6 +124,8 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     activeReciterId,
     effectiveReciterId,
     fallbackReason,
+    isPlaying,
+    isLoadingAudio,
     currentSurah,
     currentAyah,
     currentTrack,
@@ -128,6 +133,10 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     hifzLoop,
     settings,
   };
+
+  useEffect(() => {
+    setActiveReciterIdState(settings.primaryReciterId);
+  }, [settings.primaryReciterId]);
 
   useEffect(() => {
     getAudioCatalog()
@@ -624,6 +633,31 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearPauseTimer, getReciterById, playAyahInternal, playSurah, skipNext, skipPrev]);
 
+  const switchReciter = useCallback(
+    (id: string) => {
+      setActiveReciterId(id);
+      const st = stateRef.current;
+      if (st.currentSurah === null || (!st.isPlaying && !st.isLoadingAudio)) {
+        return;
+      }
+      if (st.hifzLoop?.active) {
+        startHifzRangeLoop({ ...st.hifzLoop, reciterId: id });
+        return;
+      }
+      if (st.currentAyah !== null) {
+        const target = getReciterById(id);
+        if (target?.mode === 'ayah') {
+          playAyah(st.currentSurah, st.currentAyah, id);
+        } else {
+          playSurah(st.currentSurah, id);
+        }
+        return;
+      }
+      playSurah(st.currentSurah, id);
+    },
+    [getReciterById, playAyah, playSurah, setActiveReciterId, startHifzRangeLoop]
+  );
+
   const effectiveReciter =
     reciters.find((r) => r.id === effectiveReciterId) ??
     reciters.find((r) => r.id === activeReciterId) ??
@@ -636,6 +670,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         sheikhManifest,
         activeReciterId,
         setActiveReciterId,
+        switchReciter,
         effectiveReciter,
         fallbackReason,
         isPlaying,

@@ -2,7 +2,6 @@ import {
   BookOpen,
   BookText,
   Brain,
-  Headphones,
   LayoutDashboard,
   Menu,
   Moon,
@@ -25,14 +24,13 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
   mobilePrimary?: boolean;
 }> = [
-  { id: 'dashboard', label: 'ภาพรวม & สถิติ', shortLabel: 'สถิติ', icon: LayoutDashboard },
+  { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
   { id: 'reader', label: 'อัลกุรอาน', shortLabel: 'คำแปล', icon: BookOpen, mobilePrimary: true },
-  { id: 'mushaf', label: 'มุศฮัฟ (อาหรับ)', shortLabel: 'มุศฮัฟ', icon: BookText, mobilePrimary: true },
+  { id: 'mushaf', label: 'มุศฮัฟ', shortLabel: 'มุศฮัฟ', icon: BookText, mobilePrimary: true },
   { id: 'hifz', label: 'โหมดท่องจำ', shortLabel: 'ท่องจำ', icon: Brain, mobilePrimary: true },
-  { id: 'audio', label: 'เสียงอ่าน', shortLabel: 'เสียง', icon: Headphones, mobilePrimary: true },
   { id: 'hadith', label: 'ฮะดีษ', shortLabel: 'ฮะดีษ', icon: ScrollText },
-  { id: 'athkar', label: 'อัซการ (Athkar)', shortLabel: 'อัซการ', icon: Sparkles },
-  { id: 'settings', label: 'ตั้งค่า & Offline', shortLabel: 'ตั้งค่า', icon: Settings },
+  { id: 'athkar', label: 'อัซการ (Azkar)', shortLabel: 'อัซการ', icon: Sparkles, mobilePrimary: true },
+  { id: 'settings', label: 'ตั้งค่า', shortLabel: 'ตั้งค่า', icon: Settings },
 ];
 
 const MOBILE_PRIMARY_ITEMS = NAV_ITEMS.filter((item) => item.mobilePrimary);

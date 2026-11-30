@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { ReciterSelector } from '../shared/ReciterSelector';
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -145,8 +146,13 @@ export function AudioDock() {
                 </span>
               )}
             </div>
-            <div className="truncate text-xs text-[var(--text-muted)]">
-              {effectiveReciter?.nameTh ?? 'กำลังเตรียมนักอ่าน...'}
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+              <ReciterSelector compact />
+              {effectiveReciter && (
+                <span className="hidden sm:inline truncate">
+                  กำลังเล่น: {effectiveReciter.nameTh}
+                </span>
+              )}
             </div>
           </div>
 

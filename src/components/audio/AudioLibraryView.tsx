@@ -7,11 +7,11 @@ import {
   Timer,
   Volume2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
 
-export function AudioLibraryView() {
+export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
   const { surahsIndex, settings, updateSettings, jumpToReader } = useApp();
   const {
     reciters,
@@ -30,6 +30,10 @@ export function AudioLibraryView() {
   const [selectedReciterTab, setSelectedReciterTab] = useState<string>(activeReciterId);
   const [filterMode, setFilterMode] = useState<'all' | 'covered' | 'missing'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setSelectedReciterTab(activeReciterId);
+  }, [activeReciterId]);
 
   const viewingReciter =
     reciters.find((r) => r.id === selectedReciterTab) ?? reciters[0] ?? null;
@@ -50,7 +54,6 @@ export function AudioLibraryView() {
       return (
         String(s.number) === q ||
         s.nameTh.toLowerCase().includes(q) ||
-        (s.defaultNameTh?.toLowerCase().includes(q) ?? false) ||
         s.nameEn.toLowerCase().includes(q) ||
         s.meaningTh.toLowerCase().includes(q) ||
         s.nameAr.includes(searchQuery.trim())
@@ -59,7 +62,7 @@ export function AudioLibraryView() {
   }, [surahsIndex, viewingReciter, filterMode, searchQuery]);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 px-3 sm:px-6 py-5">
+    <div className={embedded ? 'space-y-5' : 'mx-auto max-w-6xl space-y-5 px-3 sm:px-6 py-5'}>
       {/* Reciter Selector Cards */}
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
         {reciters.map((r) => {

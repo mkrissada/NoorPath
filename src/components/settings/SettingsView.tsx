@@ -7,121 +7,32 @@ import {
   Eye,
   EyeOff,
   HardDriveDownload,
+  Headphones,
   KeyRound,
-  Languages,
   Moon,
   RefreshCw,
-  RotateCcw,
-  Search,
+  SlidersHorizontal,
   Smartphone,
   Sun,
   SwatchBook,
+  Trash2,
   Upload,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { getBookmarkAyahs } from '../../lib/bookmarks';
 import { prefetchAllOfflineData } from '../../lib/dataLoader';
 import { APPS_SCRIPT_CODE } from '../../lib/syncCodeTemplate';
-import type { SurahMeta, ThemeMode } from '../../types/models';
-
-function SurahNameEditRow({
-  surah,
-  onSave,
-  onReset,
-}: {
-  surah: SurahMeta;
-  onSave: (surahNumber: number, nameTh: string) => void;
-  onReset: (surahNumber: number) => void;
-}) {
-  const [draft, setDraft] = useState(surah.nameTh);
-  const isCustom = Boolean(surah.defaultNameTh && surah.nameTh !== surah.defaultNameTh);
-  const isDirty = draft.trim() !== '' && draft.trim() !== surah.nameTh;
-
-  useEffect(() => {
-    setDraft(surah.nameTh);
-  }, [surah.nameTh]);
-
-  const commit = () => {
-    const trimmed = draft.trim();
-    if (!trimmed) {
-      setDraft(surah.nameTh);
-      return;
-    }
-    if (trimmed !== surah.nameTh) {
-      onSave(surah.number, trimmed);
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2.5">
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="inline-flex h-6 min-w-[26px] items-center justify-center rounded-md bg-[var(--bg-subtle)] px-1.5 font-bold tabular-nums text-[var(--accent-text)]">
-            {surah.number}
-          </span>
-          <span className="font-semibold text-[var(--text-primary)]">{surah.nameEn}</span>
-          <span dir="rtl" className="font-arabic text-sm text-[var(--accent)]">
-            {surah.nameAr.replace('سُورَةُ ', '')}
-          </span>
-          {isCustom && (
-            <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
-              เดิม: {surah.defaultNameTh}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex w-full sm:w-auto items-center gap-1.5">
-        <input
-          type="text"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              commit();
-            }
-          }}
-          aria-label={`ชื่อภาษาไทยซูเราะฮ์ที่ ${surah.number}`}
-          className="min-h-[34px] flex-1 sm:w-48 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-        />
-        {isDirty && (
-          <button
-            type="button"
-            onClick={commit}
-            className="min-h-[34px] rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
-          >
-            บันทึก
-          </button>
-        )}
-        {isCustom && (
-          <button
-            type="button"
-            onClick={() => onReset(surah.number)}
-            className="flex h-[34px] items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
-            title="รีเซ็ตกลับเป็นชื่อเริ่มต้น"
-          >
-            <RotateCcw className="h-3 w-3" />
-            รีเซ็ต
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
+import type { ThemeMode } from '../../types/models';
+import { AudioLibraryView } from '../audio/AudioLibraryView';
 
 export function SettingsView() {
   const {
     settings,
     updateSettings,
-    surahsIndex,
-    customSurahNamesTh,
-    setCustomSurahNameTh,
-    resetCustomSurahNameTh,
-    resetAllCustomSurahNamesTh,
     bookmarks,
+    removeBookmark,
     jumpToReader,
     jumpToHadith,
     exportBackupJson,
@@ -132,8 +43,9 @@ export function SettingsView() {
     syncNow,
     pingSync,
   } = useApp();
-  const { reciters } = useAudio();
+  const { reciters, switchReciter } = useAudio();
 
+  const [settingsTab, setSettingsTab] = useState<'general' | 'audio'>('general');
   const [prefetching, setPrefetching] = useState(false);
   const [prefetchProgress, setPrefetchProgress] = useState<{
     done: number;
@@ -142,27 +54,11 @@ export function SettingsView() {
   } | null>(null);
   const [prefetchDone, setPrefetchDone] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
-  const [surahNameSearch, setSurahNameSearch] = useState('');
 
   const [showToken, setShowToken] = useState(false);
   const [pinging, setPinging] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [copiedScript, setCopiedScript] = useState(false);
-
-  const customSurahCount = Object.keys(customSurahNamesTh).length;
-  const filteredSurahsForEdit = useMemo(() => {
-    const q = surahNameSearch.trim().toLowerCase();
-    if (!q) return surahsIndex;
-    return surahsIndex.filter(
-      (s) =>
-        String(s.number) === q ||
-        s.nameTh.toLowerCase().includes(q) ||
-        (s.defaultNameTh?.toLowerCase().includes(q) ?? false) ||
-        s.nameEn.toLowerCase().includes(q) ||
-        s.meaningTh.toLowerCase().includes(q) ||
-        s.nameAr.includes(surahNameSearch.trim())
-    );
-  }, [surahsIndex, surahNameSearch]);
 
   const handleGenerateToken = () => {
     const bytes = new Uint8Array(18);
@@ -268,7 +164,51 @@ export function SettingsView() {
   ];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 px-3 sm:px-6 py-5">
+    <div
+      className={`mx-auto space-y-6 px-3 sm:px-6 py-5 ${
+        settingsTab === 'audio' ? 'max-w-6xl' : 'max-w-4xl'
+      }`}
+    >
+      {/* Top Sub-tabs: General Settings vs Audio Library */}
+      <div
+        className="inline-flex rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-card)]"
+        role="tablist"
+        aria-label="หมวดตั้งค่า"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'general'}
+          onClick={() => setSettingsTab('general')}
+          className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors ${
+            settingsTab === 'general'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <SlidersHorizontal className="h-4 w-4" />
+          ตั้งค่าทั่วไป
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'audio'}
+          onClick={() => setSettingsTab('audio')}
+          className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors ${
+            settingsTab === 'audio'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Headphones className="h-4 w-4" />
+          เสียงอ่าน (คลังเสียง)
+        </button>
+      </div>
+
+      {settingsTab === 'audio' ? (
+        <AudioLibraryView embedded />
+      ) : (
+        <>
       {/* Reading Theme & Fonts */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
         <h2 className="text-base font-bold text-[var(--text-primary)]">
@@ -386,57 +326,19 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Custom Thai Surah Names */}
-      <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Languages className="h-4 w-4 text-[var(--accent)]" />
-            <h2 className="text-base font-bold text-[var(--text-primary)]">
-              แก้ไขชื่อซูเราะฮ์ภาษาไทย ({customSurahCount > 0 ? `แก้ไขแล้ว ${customSurahCount}` : '114 ซูเราะฮ์'})
-            </h2>
-          </div>
-          {customSurahCount > 0 && (
-            <button
-              type="button"
-              onClick={resetAllCustomSurahNamesTh}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--danger)] hover:border-[var(--danger)]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              รีเซ็ตชื่อทั้งหมด
-            </button>
-          )}
-        </div>
-
-        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          ปรับคำสะกดภาษาไทยให้ตรงกับที่คุ้นเคย (เช่น &ldquo;อัล-หากเกาะฮ์&rdquo; → &ldquo;อัล-ฮากเกาะฮ์&rdquo;) ชื่อที่แก้จะมีผลทุกหน้า และยังคงค้นหาได้ทั้งชื่อใหม่ ชื่อเดิม และชื่อภาษาอังกฤษ
-        </p>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={surahNameSearch}
-            onChange={(e) => setSurahNameSearch(e.target.value)}
-            placeholder="ค้นหาซูเราะฮ์ที่ต้องการแก้ไข (ไทย / อังกฤษ / เลข)..."
-            className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-9 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-          />
-        </div>
-
-        <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
-          {filteredSurahsForEdit.map((s) => (
-            <SurahNameEditRow
-              key={s.number}
-              surah={s}
-              onSave={setCustomSurahNameTh}
-              onReset={resetCustomSurahNameTh}
-            />
-          ))}
-        </div>
-      </section>
-
       {/* Audio Defaults */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
-        <h2 className="text-base font-bold text-[var(--text-primary)]">การตั้งค่าเสียงอ่าน</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-[var(--text-primary)]">การตั้งค่าเสียงอ่าน</h2>
+          <button
+            type="button"
+            onClick={() => setSettingsTab('audio')}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+          >
+            <Headphones className="h-3.5 w-3.5" />
+            เปิดคลังเสียงอ่าน (114 ซูเราะฮ์) →
+          </button>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
@@ -444,7 +346,7 @@ export function SettingsView() {
             </label>
             <select
               value={settings.primaryReciterId}
-              onChange={(e) => updateSettings({ primaryReciterId: e.target.value })}
+              onChange={(e) => switchReciter(e.target.value)}
               className="min-h-[42px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm"
             >
               {reciters.map((r) => (
@@ -757,33 +659,70 @@ export function SettingsView() {
           </p>
         ) : (
           <div className="space-y-2">
-            {bookmarks.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => {
-                  if (b.type === 'quran' && b.surah) {
-                    jumpToReader(b.surah, b.ayah ?? 1);
-                  } else if (b.type === 'hadith' && b.collection && b.hadithId) {
-                    jumpToHadith(b.collection, b.hadithId);
-                  }
-                }}
-                className="flex w-full items-start justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-left hover:border-[var(--accent)]"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text-primary)]">{b.title}</div>
-                  {b.note && (
-                    <div className="mt-0.5 text-xs text-[var(--accent-text)]">โน้ต: {b.note}</div>
-                  )}
-                  <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                    {b.subtitle}
+            {bookmarks.map((b) => {
+              const ayahList = b.type === 'quran' ? getBookmarkAyahs(b) : [];
+              return (
+                <div
+                  key={b.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 hover:border-[var(--accent)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (b.type === 'quran' && b.surah) {
+                        jumpToReader(b.surah, b.ayah ?? 1, ayahList);
+                      } else if (b.type === 'hadith' && b.collection && b.hadithId) {
+                        jumpToHadith(b.collection, b.hadithId);
+                      }
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-[var(--text-primary)]">
+                        {b.title}
+                      </span>
+                      {ayahList.length > 1 && (
+                        <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
+                          {ayahList.length} อายะฮ์
+                        </span>
+                      )}
+                    </div>
+                    {b.note && (
+                      <div className="mt-0.5 text-xs text-[var(--accent-text)]">
+                        โน้ต: {b.note}
+                      </div>
+                    )}
+                    <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                      {b.subtitle}
+                    </div>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (b.type === 'quran' && b.surah) {
+                          jumpToReader(b.surah, b.ayah ?? 1, ayahList);
+                        } else if (b.type === 'hadith' && b.collection && b.hadithId) {
+                          jumpToHadith(b.collection, b.hadithId);
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      เปิดดู →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeBookmark(b.id)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                      title="ลบบุ๊กมาร์กนี้"
+                      aria-label={`ลบบุ๊กมาร์ก ${b.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
-                <span className="shrink-0 text-[11px] font-semibold text-[var(--accent)]">
-                  เปิดดู →
-                </span>
-              </button>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -812,6 +751,8 @@ export function SettingsView() {
           </li>
         </ol>
       </section>
+        </>
+      )}
     </div>
   );
 }

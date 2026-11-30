@@ -188,17 +188,43 @@ export function normalizeBookmarks(items: unknown): BookmarkItem[] {
   if (!Array.isArray(items)) return [];
   return items
     .filter((b): b is BookmarkItem => Boolean(b && typeof b === 'object' && 'id' in b))
-    .map((b) => ({
-      ...b,
-      note: typeof b.note === 'string' ? b.note : '',
-      createdAt: typeof b.createdAt === 'number' ? b.createdAt : Date.now(),
-      updatedAt:
-        typeof b.updatedAt === 'number'
-          ? b.updatedAt
-          : typeof b.createdAt === 'number'
-            ? b.createdAt
-            : Date.now(),
-    }));
+    .map((b) => {
+      const cleanAyahs = Array.isArray(b.ayahs)
+        ? Array.from(
+            new Set(
+              b.ayahs
+                .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 1)
+                .map((n) => Math.floor(n))
+            )
+          ).sort((x, y) => x - y)
+        : undefined;
+      const cleanAyahEnd =
+        typeof b.ayahEnd === 'number' && Number.isFinite(b.ayahEnd) && b.ayahEnd >= 1
+          ? Math.floor(b.ayahEnd)
+          : undefined;
+      const out: BookmarkItem = {
+        ...b,
+        note: typeof b.note === 'string' ? b.note : '',
+        createdAt: typeof b.createdAt === 'number' ? b.createdAt : Date.now(),
+        updatedAt:
+          typeof b.updatedAt === 'number'
+            ? b.updatedAt
+            : typeof b.createdAt === 'number'
+              ? b.createdAt
+              : Date.now(),
+      };
+      if (cleanAyahs && cleanAyahs.length > 0) {
+        out.ayahs = cleanAyahs;
+      } else {
+        delete out.ayahs;
+      }
+      if (cleanAyahEnd !== undefined) {
+        out.ayahEnd = cleanAyahEnd;
+      } else {
+        delete out.ayahEnd;
+      }
+      return out;
+    });
 }
 
 export function loadBookmarks(): BookmarkItem[] {

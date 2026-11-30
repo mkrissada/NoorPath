@@ -3,17 +3,16 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react';
+import { bookmarkCoversAyah } from '../lib/bookmarks';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
 import {
   exportUserData,
   getLocalDateKey,
   importUserData,
   loadBookmarks,
-  loadCustomSurahNames,
   loadHifzProgress,
   loadLastRead,
   loadMushafPage,
@@ -23,7 +22,6 @@ import {
   loadSyncOutbox,
   loadSyncTombstones,
   saveBookmarks,
-  saveCustomSurahNames,
   saveHifzProgress,
   saveLastRead,
   saveMushafPage,
@@ -67,6 +65,7 @@ import type {
 interface ReaderTarget {
   surah: number;
   ayah: number;
+  highlightAyahs?: number[];
   nonce: number;
 }
 
@@ -100,16 +99,16 @@ interface AppContextValue {
   mushafPage: MushafPageState;
   updateMushafPage: (page: number) => void;
   surahsIndex: SurahMeta[];
-  customSurahNamesTh: Record<string, string>;
-  setCustomSurahNameTh: (surahNumber: number, nameTh: string) => void;
-  resetCustomSurahNameTh: (surahNumber: number) => void;
-  resetAllCustomSurahNamesTh: () => void;
   mushafPages: MushafPageInfo[];
   juzIndex: JuzInfo[];
   surahsLoading: boolean;
   bookmarks: BookmarkItem[];
   isBookmarked: (id: string) => boolean;
+  isQuranAyahBookmarked: (surah: number, ayah: number) => boolean;
+  getQuranBookmarksForAyah: (surah: number, ayah: number) => BookmarkItem[];
   toggleBookmark: (item: Omit<BookmarkItem, 'createdAt' | 'note'> & { note?: string }) => void;
+  saveBookmark: (item: Omit<BookmarkItem, 'createdAt' | 'note'> & { note?: string }) => void;
+  removeBookmark: (id: string) => void;
   updateBookmarkNote: (id: string, note: string) => void;
   hifzProgress: Record<string, HifzProgressEntry>;
   getHifzStatus: (key: string) => HifzStatus;
@@ -122,7 +121,7 @@ interface AppContextValue {
   markHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
   completeKhatmAndReset: () => void;
   readerTarget: ReaderTarget | null;
-  jumpToReader: (surah: number, ayah?: number) => void;
+  jumpToReader: (surah: number, ayah?: number, highlightAyahs?: number[]) => void;
   mushafTarget: MushafTarget | null;
   jumpToMushaf: (target: { page?: number; surah?: number; ayah?: number }) => void;
   hifzTarget: HifzTarget | null;
@@ -168,10 +167,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     lastError: null,
   }));
 
-  const [rawSurahsIndex, setRawSurahsIndex] = useState<SurahMeta[]>([]);
-  const [customSurahNamesTh, setCustomSurahNamesTh] = useState<Record<string, string>>(() =>
-    loadCustomSurahNames()
-  );
+  const [surahsIndex, setSurahsIndex] = useState<SurahMeta[]>([]);
   const [mushafPages, setMushafPages] = useState<MushafPageInfo[]>([]);
   const [juzIndex, setJuzIndex] = useState<JuzInfo[]>([]);
   const [surahsLoading, setSurahsLoading] = useState(true);
@@ -221,7 +217,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ])
       .then(([surahs, pages, juz]) => {
         if (!mounted) return;
-        setRawSurahsIndex(surahs);
+        setSurahsIndex(surahs);
         setMushafPages(pages);
         setJuzIndex(juz);
         setSurahsLoading(false);
@@ -360,52 +356,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [syncNow]);
 
-  const surahsIndex = useMemo(() => {
-    return rawSurahsIndex.map((s) => {
-      const custom = customSurahNamesTh[String(s.number)]?.trim();
-      return {
-        ...s,
-        defaultNameTh: s.nameTh,
-        nameTh: custom || s.nameTh,
-      };
-    });
-  }, [rawSurahsIndex, customSurahNamesTh]);
-
-  const setCustomSurahNameTh = useCallback(
-    (surahNumber: number, nameTh: string) => {
-      const key = String(surahNumber);
-      const trimmed = nameTh.trim();
-      const defaultName = rawSurahsIndex.find((s) => s.number === surahNumber)?.nameTh ?? '';
-      setCustomSurahNamesTh((prev) => {
-        const next = { ...prev };
-        if (!trimmed || trimmed === defaultName) {
-          delete next[key];
-        } else {
-          next[key] = trimmed;
-        }
-        saveCustomSurahNames(next);
-        return next;
-      });
-    },
-    [rawSurahsIndex]
-  );
-
-  const resetCustomSurahNameTh = useCallback((surahNumber: number) => {
-    const key = String(surahNumber);
-    setCustomSurahNamesTh((prev) => {
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      saveCustomSurahNames(next);
-      return next;
-    });
-  }, []);
-
-  const resetAllCustomSurahNamesTh = useCallback(() => {
-    setCustomSurahNamesTh({});
-    saveCustomSurahNames({});
-  }, []);
-
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -450,6 +400,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [bookmarks]
   );
 
+  const getQuranBookmarksForAyah = useCallback(
+    (surah: number, ayah: number) =>
+      bookmarks.filter((b) => bookmarkCoversAyah(b, surah, ayah)),
+    [bookmarks]
+  );
+
+  const isQuranAyahBookmarked = useCallback(
+    (surah: number, ayah: number) =>
+      bookmarks.some((b) => bookmarkCoversAyah(b, surah, ayah)),
+    [bookmarks]
+  );
+
   const toggleBookmark = useCallback(
     (item: Omit<BookmarkItem, 'createdAt' | 'note'> & { note?: string }) => {
       const now = Date.now();
@@ -475,6 +437,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       if (emittedRecord) queueSync([emittedRecord]);
+    },
+    [queueSync]
+  );
+
+  const saveBookmark = useCallback(
+    (item: Omit<BookmarkItem, 'createdAt' | 'note'> & { note?: string }) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let savedItem: BookmarkItem | null = null;
+      setBookmarks((prev) => {
+        const existing = prev.find((b) => b.id === item.id);
+        const nextItem: BookmarkItem = {
+          ...item,
+          note: item.note !== undefined ? item.note : existing?.note ?? '',
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        savedItem = nextItem;
+        const next = existing
+          ? prev.map((b) => (b.id === item.id ? nextItem : b))
+          : [nextItem, ...prev];
+        saveBookmarks(next);
+        return next;
+      });
+      if (savedItem) {
+        queueSync([makeBookmarkRecord(item.id, savedItem, devId, now)]);
+      }
+    },
+    [queueSync]
+  );
+
+  const removeBookmark = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let removed = false;
+      setBookmarks((prev) => {
+        if (!prev.some((b) => b.id === id)) return prev;
+        removed = true;
+        const next = prev.filter((b) => b.id !== id);
+        saveBookmarks(next);
+        return next;
+      });
+      if (removed) {
+        queueSync([makeBookmarkRecord(id, null, devId, now)]);
+      }
     },
     [queueSync]
   );
@@ -654,8 +662,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (record) queueSync([record]);
   }, [queueSync]);
 
-  const jumpToReader = useCallback((surah: number, ayah = 1) => {
-    setReaderTarget({ surah, ayah, nonce: Date.now() });
+  const jumpToReader = useCallback((surah: number, ayah = 1, highlightAyahs?: number[]) => {
+    setReaderTarget({ surah, ayah, highlightAyahs, nonce: Date.now() });
     setActiveTab('reader');
   }, []);
 
@@ -712,9 +720,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setHifzProgress(restored.hifzProgress);
       if (restored.mushafPage) setMushafPage(restored.mushafPage);
       if (restored.readingLog) setReadingLog(restored.readingLog);
-      if (restored.customSurahNamesTh) {
-        setCustomSurahNamesTh(restored.customSurahNamesTh);
-      }
 
       const snapshot: LocalSyncState = {
         hifzProgress: restored.hifzProgress,
@@ -754,16 +759,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         mushafPage,
         updateMushafPage,
         surahsIndex,
-        customSurahNamesTh,
-        setCustomSurahNameTh,
-        resetCustomSurahNameTh,
-        resetAllCustomSurahNamesTh,
         mushafPages,
         juzIndex,
         surahsLoading,
         bookmarks,
         isBookmarked,
+        isQuranAyahBookmarked,
+        getQuranBookmarksForAyah,
         toggleBookmark,
+        saveBookmark,
+        removeBookmark,
         updateBookmarkNote,
         hifzProgress,
         getHifzStatus,

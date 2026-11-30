@@ -25,6 +25,7 @@ import {
   computeAthkarDashboardStats,
   loadAthkarStats,
 } from '../../lib/athkarStats';
+import { getBookmarkAyahs } from '../../lib/bookmarks';
 import {
   getAthkarDataset,
   getAudioCatalog,
@@ -924,7 +925,7 @@ export function DashboardView() {
                       type="button"
                       onClick={() => {
                         if (b.type === 'quran' && b.surah) {
-                          jumpToReader(b.surah, b.ayah ?? 1);
+                          jumpToReader(b.surah, b.ayah ?? 1, getBookmarkAyahs(b));
                         } else if (b.type === 'hadith' && b.collection && b.hadithId) {
                           jumpToHadith(b.collection, b.hadithId);
                         }
