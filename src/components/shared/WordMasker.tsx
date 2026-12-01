@@ -8,6 +8,7 @@ interface WordMaskerProps {
   resetKey: string | number;
   arabicFontSize: number;
   fontClassName?: string;
+  quranWordIndices?: Set<number>;
   onRevealStatsChange?: (revealed: number, totalMasked: number) => void;
 }
 
@@ -50,6 +51,7 @@ export function WordMasker({
   resetKey,
   arabicFontSize,
   fontClassName = 'font-arabic',
+  quranWordIndices,
   onRevealStatsChange,
 }: WordMaskerProps) {
   const [revealedIndices, setRevealedIndices] = useState<Set<number>>(new Set());
@@ -178,16 +180,22 @@ export function WordMasker({
           const isMasked = maskedByDefault.has(idx);
           const isRevealed = !isMasked || peekAll || revealedIndices.has(idx);
           const isVoiceHit = voiceMatched.has(idx);
+          const isQuranWord = Boolean(quranWordIndices?.has(idx));
+          const displayWord = isQuranWord
+            ? word.replace(/\{/g, '﴿').replace(/\}/g, '﴾')
+            : word;
 
           if (!isMasked) {
             return (
               <span
                 key={idx}
                 className={`inline-flex items-center rounded-lg px-1 transition-colors ${
-                  isVoiceHit ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : ''
-                }`}
+                  isQuranWord
+                    ? 'font-arabic text-[1.1em] border border-[var(--gold)]/45 bg-[var(--gold-soft)]/55 text-[var(--accent-text)]'
+                    : ''
+                } ${isVoiceHit ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : ''}`}
               >
-                {word}
+                {displayWord}
               </span>
             );
           }
@@ -200,18 +208,22 @@ export function WordMasker({
                 onClick={() => toggleWord(idx)}
                 title="แตะเพื่อซ่อนคำนี้อีกครั้ง"
                 className={`inline-flex min-h-[44px] items-center rounded-xl border px-2 py-0.5 transition-all active:scale-95 ${
+                  isQuranWord ? 'font-arabic text-[1.1em]' : ''
+                } ${
                   isVoiceHit
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                    : isQuranWord
+                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
                 }`}
               >
-                {word}
+                {displayWord}
               </button>
             );
           }
 
           const placeholder =
-            mode === 'first-letter' ? getFirstArabicLetter(word) : '•••••';
+            mode === 'first-letter' ? getFirstArabicLetter(displayWord) : '•••••';
 
           return (
             <button

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import csv
 import json
 import re
 import sqlite3
@@ -15,6 +16,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / "scripts" / ".cache"
 DATA_DIR = ROOT_DIR / "public" / "data"
 QURAN_DIR = DATA_DIR / "quran"
+TRANSLATIONS_DIR = DATA_DIR / "translations"
+ENGLISH_SRC_DIR = ROOT_DIR / "public" / "translation" / "english"
 AUDIO_DIR = DATA_DIR / "audio"
 HADITH_DIR = DATA_DIR / "hadith"
 
@@ -627,6 +630,42 @@ def col_letters_to_index(cell_ref: str) -> int:
     return idx - 1
 
 
+SALAWAT_CORE = (
+    r"ص[\u064b-\u065f\u0670\u0640]*ل[\u064b-\u065f\u0670\u0640]*[ىي][\u064b-\u065f\u0670\u0640]*"
+    r"\s+[ٱا]?ل[\u064b-\u065f\u0670\u0640]*ل[\u064b-\u065f\u0670\u0640]*[هة][\u064b-\u065f\u0670\u0640]*"
+    r"\s+ع[\u064b-\u065f\u0670\u0640]*ل[\u064b-\u065f\u0670\u0640]*ي[\u064b-\u065f\u0670\u0640]*ه[\u064b-\u065f\u0670\u0640]*"
+    r"(?:\s+و[\u064b-\u065f\u0670\u0640]*\s*آل[\u064b-\u065f\u0670\u0640]*ه[\u064b-\u065f\u0670\u0640]*)?"
+    r"\s+و[\u064b-\u065f\u0670\u0640]*\s*س[\u064b-\u065f\u0670\u0640]*ل[\u064b-\u065f\u0670\u0640]*م[\u064b-\u065f\u0670\u0640]*"
+)
+SALAWAT_WRAPPED_RE = re.compile(
+    rf"(?:\(\s*{SALAWAT_CORE}\s*\)|[-–—]\s*{SALAWAT_CORE}\s*[-–—]|{SALAWAT_CORE})"
+)
+
+
+def normalize_hadith_salawat(text: str) -> str:
+    if not text:
+        return ""
+    out = SALAWAT_WRAPPED_RE.sub("ﷺ", text)
+    out = re.sub(r"[ \t]*ﷺ[ \t]*", " ﷺ ", out)
+    out = re.sub(r" {2,}", " ", out)
+    out = re.sub(r" ([،.؛:؟!\)»\}])", r"\1", out)
+    out = re.sub(r"([\(«\{]) ", r"\1", out)
+    return out.strip()
+
+
+def normalize_nawawi_quran_quotes(hadith_num: int, arabic: str) -> str:
+    if hadith_num != 10 or not arabic:
+        return arabic
+    out = arabic
+    for target in [
+        '"يَا أَيُّهَا الرُّسُلُ كُلُوا مِنْ الطَّيِّبَاتِ وَاعْمَلُوا صَالِحًا"',
+        '"يَا أَيُّهَا الَّذِينَ آمَنُوا كُلُوا مِنْ طَيِّبَاتِ مَا رَزَقْنَاكُمْ"',
+    ]:
+        if target in out:
+            out = out.replace(target, f"﴿{target[1:-1]}﴾")
+    return out
+
+
 def parse_hadeethenc_xlsx() -> list[dict[str, object]]:
     ns = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with zipfile.ZipFile(HADEETH_XLSX) as zf:
@@ -659,14 +698,14 @@ def parse_hadeethenc_xlsx() -> list[dict[str, object]]:
             cells[col_i] = val
 
         hid = cells.get(0, "").strip()
-        arabic = cells.get(3, "").strip()
-        thai_text = clean_thai_text(cells.get(4, ""))
+        arabic = normalize_hadith_salawat(cells.get(3, "").strip())
+        thai_text = normalize_hadith_salawat(clean_thai_text(cells.get(4, "")))
         if not hid or not arabic:
             continue
 
-        title_th = clean_thai_text(cells.get(2, ""))
-        explanation_th = clean_thai_text(cells.get(6, ""))
-        benefits_th = clean_thai_text(cells.get(8, ""))
+        title_th = normalize_hadith_salawat(clean_thai_text(cells.get(2, "")))
+        explanation_th = normalize_hadith_salawat(clean_thai_text(cells.get(6, "")))
+        benefits_th = normalize_hadith_salawat(clean_thai_text(cells.get(8, "")))
         grade_th = clean_thai_text(cells.get(11, ""))
         takhrij_th = clean_thai_text(cells.get(12, ""))
         link = cells.get(14, "").strip()
@@ -677,7 +716,7 @@ def parse_hadeethenc_xlsx() -> list[dict[str, object]]:
                 "collection": "hadeethenc",
                 "number": hid,
                 "titleTh": title_th,
-                "titleAr": cells.get(1, "").strip(),
+                "titleAr": normalize_hadith_salawat(cells.get(1, "").strip()),
                 "arabic": arabic,
                 "words": tokenize_arabic_words(arabic),
                 "thaiText": thai_text,
@@ -720,7 +759,9 @@ def build_hadith_datasets() -> None:
     matched_count = 0
     for item in ara_nawawi.get("hadiths", []):
         num = int(item["hadithnumber"])
-        ar_text = item.get("text", "").strip()
+        ar_text = normalize_nawawi_quran_quotes(
+            num, normalize_hadith_salawat(item.get("text", "").strip())
+        )
         ar_tokens = {w for w in normalize_arabic(ar_text).split() if len(w) >= 3}
 
         best_match: dict[str, object] | None = None
@@ -799,10 +840,68 @@ def build_hadith_datasets() -> None:
     print(f"[Hadith] Built {len(nawawi_out)} Nawawi40 hadiths ({matched_count} matched with Thai HadeethEnc) and {len(full_out)} HadeethEnc entries")
 
 
+def build_english_translations() -> None:
+    TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Saheeh International (CSV)
+    saheeh_csv = ENGLISH_SRC_DIR / "english_saheeh_v1.1.2-csv.1.csv"
+    saheeh_surahs: dict[str, list[dict[str, str]]] = {}
+    with saheeh_csv.open(encoding="utf-8") as fh:
+        lines = fh.readlines()
+    hdr_idx = next(i for i, l in enumerate(lines) if l.startswith("id,sura,aya"))
+    for row in csv.DictReader(lines[hdr_idx:]):
+        s = str(int(row["sura"]))
+        text = clean_thai_text(row.get("translation", ""))
+        fn = clean_thai_text(row.get("footnotes", ""))
+        entry: dict[str, str] = {"t": text}
+        if fn:
+            entry["f"] = fn
+        saheeh_surahs.setdefault(s, []).append(entry)
+    (TRANSLATIONS_DIR / "en_saheeh.json").write_text(
+        json.dumps(
+            {"id": "en_saheeh", "name": "Saheeh International", "surahs": saheeh_surahs},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    print(f"[English] Built en_saheeh.json ({sum(len(v) for v in saheeh_surahs.values())} ayahs)")
+
+    # 2 & 3. Rowwad & Hilali-Khan (XML)
+    for key, label, filename in [
+        ("en_rowwad", "Rowwad Translation Center", "english_rwwad_v1.0.21-xml.1.xml"),
+        ("en_hilali_khan", "Hilali & Khan (Noble Quran)", "english_hilali_khan_v1.1.3-xml.1.xml"),
+    ]:
+        tree = ET.parse(ENGLISH_SRC_DIR / filename)
+        root = tree.getroot()
+        surahs_map: dict[str, list[dict[str, str]]] = {}
+        for sura_el in root.findall(".//sura"):
+            s = str(int(sura_el.attrib["number"]))
+            items: list[dict[str, str]] = []
+            for aya_el in sura_el.findall("aya"):
+                text = clean_thai_text(aya_el.findtext("translation") or "")
+                fn = clean_thai_text(aya_el.findtext("footnotes") or "")
+                entry = {"t": text}
+                if fn:
+                    entry["f"] = fn
+                items.append(entry)
+            surahs_map[s] = items
+        (TRANSLATIONS_DIR / f"{key}.json").write_text(
+            json.dumps(
+                {"id": key, "name": label, "surahs": surahs_map},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        print(f"[English] Built {key}.json ({sum(len(v) for v in surahs_map.values())} ayahs)")
+
+
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     sheikh_tracks = build_audio_manifests()
     build_quran_datasets(sheikh_tracks)
+    build_english_translations()
     build_hadith_datasets()
     print("[Done] All NoorPath datasets built successfully.")
 

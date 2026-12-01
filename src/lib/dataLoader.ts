@@ -1,5 +1,7 @@
 import type {
   AthkarDataset,
+  EnglishTranslationKey,
+  EnglishTranslationPayload,
   HadeethEncIndexItem,
   HadithItem,
   JuzInfo,
@@ -25,6 +27,7 @@ let nawawiCache: HadithItem[] | null = null;
 let hadeethEncIndexCache: HadeethEncIndexItem[] | null = null;
 let hadeethEncFullCache: HadithItem[] | null = null;
 let athkarCache: AthkarDataset | null = null;
+const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
 function dataUrl(relativePath: string): string {
   const cleanBase = BASE.endsWith('/') ? BASE : `${BASE}/`;
@@ -125,6 +128,16 @@ export async function getAthkarDataset(): Promise<AthkarDataset> {
   return athkarCache;
 }
 
+export async function getEnglishTranslation(
+  key: EnglishTranslationKey
+): Promise<EnglishTranslationPayload> {
+  const cached = englishTranslationCache.get(key);
+  if (cached) return cached;
+  const payload = await fetchJson<EnglishTranslationPayload>(`data/translations/${key}.json`);
+  englishTranslationCache.set(key, payload);
+  return payload;
+}
+
 export async function prefetchAllOfflineData(
   onProgress?: (completed: number, total: number, label: string) => void
 ): Promise<void> {
@@ -137,6 +150,9 @@ export async function prefetchAllOfflineData(
     { label: '40 ฮะดีษ นะวาวีย์', run: () => getNawawi40() },
     { label: 'สารานุกรมฮะดีษไทย (846 บท)', run: () => getHadeethEncFull() },
     { label: 'อัซการประจำวัน (ฮิศนุลมุสลิม)', run: () => getAthkarDataset() },
+    { label: 'คำแปลภาษาอังกฤษ (Saheeh International)', run: () => getEnglishTranslation('en_saheeh') },
+    { label: 'คำแปลภาษาอังกฤษ (Rowwad)', run: () => getEnglishTranslation('en_rowwad') },
+    { label: 'คำแปลภาษาอังกฤษ (Hilali & Khan)', run: () => getEnglishTranslation('en_hilali_khan') },
   ];
 
   const total = coreJobs.length + 114 + 604;

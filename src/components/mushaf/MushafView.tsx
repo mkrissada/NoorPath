@@ -351,8 +351,8 @@ function MushafPageSheet({
                               ? hifzStatus === 'memorized'
                                 ? 'text-[var(--accent)]'
                                 : bookmarked
-                                  ? 'text-[var(--gold)] underline decoration-dotted'
-                                  : 'text-[var(--gold)]'
+                                  ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                                  : 'text-[var(--ayah-marker)]'
                               : 'text-[var(--text-primary)]'
                           }`}
                         >
@@ -454,8 +454,8 @@ function MushafPageSheet({
                               hifzStatus === 'memorized'
                                 ? 'text-[var(--accent)]'
                                 : bookmarked
-                                  ? 'text-[var(--gold)] underline decoration-dotted'
-                                  : 'text-[var(--gold)]'
+                                  ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                                  : 'text-[var(--ayah-marker)]'
                             }`}
                           >
                             ﴿{toArabicDigits(ayah.number)}﴾

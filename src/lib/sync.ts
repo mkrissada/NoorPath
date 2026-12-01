@@ -1,24 +1,36 @@
 import type {
+  AwammEntry,
   BookmarkItem,
+  DonationEntry,
   HifzProgressEntry,
   KhatmHistory,
   LastReadState,
   MushafPageState,
   ReadingLog,
+  SavingsGoal,
   SyncConfig,
   SyncRecord,
 } from '../types/models.ts';
+import { ensureDefaultSavingsGoals } from './donationStats.ts';
 import {
   loadSyncOutbox,
   loadSyncTombstones,
+  normalizeAwammEntries,
+  normalizeDonationEntries,
+  normalizeSavingsGoals,
   saveSyncOutbox,
   saveSyncTombstones,
+  sortAwammEntries,
+  sortDonationEntries,
 } from './storage.ts';
 
 export interface LocalSyncState {
   hifzProgress: Record<string, HifzProgressEntry>;
   bookmarks: BookmarkItem[];
   readingLog: ReadingLog;
+  awammEntries?: AwammEntry[];
+  donationEntries?: DonationEntry[];
+  savingsGoals?: SavingsGoal[];
   lastRead: LastReadState;
   mushafPage: MushafPageState;
   tombstones: Record<string, number>;
@@ -153,6 +165,57 @@ export function makeKhatmRecord(khatm: KhatmHistory, deviceId: string): SyncReco
   };
 }
 
+export function makeAwammRecord(
+  entryId: string,
+  entry: AwammEntry | null,
+  deviceId: string,
+  now = Date.now()
+): SyncRecord {
+  const updatedAt = entry ? entry.updatedAt ?? entry.createdAt ?? now : now;
+  return {
+    key: `awamm:${entryId}`,
+    type: 'awamm',
+    value: entry ? { ...entry, updatedAt } : null,
+    updatedAt,
+    deviceId,
+    deleted: !entry,
+  };
+}
+
+export function makeDonationRecord(
+  entryId: string,
+  entry: DonationEntry | null,
+  deviceId: string,
+  now = Date.now()
+): SyncRecord {
+  const updatedAt = entry ? entry.updatedAt ?? entry.createdAt ?? now : now;
+  return {
+    key: `donation:${entryId}`,
+    type: 'donation',
+    value: entry ? { ...entry, updatedAt } : null,
+    updatedAt,
+    deviceId,
+    deleted: !entry,
+  };
+}
+
+export function makeSavingsGoalRecord(
+  goalId: string,
+  goal: SavingsGoal | null,
+  deviceId: string,
+  now = Date.now()
+): SyncRecord {
+  const updatedAt = goal ? goal.updatedAt ?? goal.createdAt ?? now : now;
+  return {
+    key: `savingsGoal:${goalId}`,
+    type: 'savingsGoal',
+    value: goal ? { ...goal, updatedAt } : null,
+    updatedAt,
+    deviceId,
+    deleted: !goal,
+  };
+}
+
 export function enqueueSyncRecords(records: SyncRecord[]): number {
   if (records.length === 0) return Object.keys(loadSyncOutbox()).length;
   const outbox = loadSyncOutbox();
@@ -239,6 +302,18 @@ export function buildInitialOutboxFromLocalState(
     records.push(makeKhatmRecord(local.readingLog.khatm, deviceId));
   }
 
+  for (const entry of local.awammEntries ?? []) {
+    records.push(makeAwammRecord(entry.id, entry, deviceId));
+  }
+
+  for (const entry of local.donationEntries ?? []) {
+    records.push(makeDonationRecord(entry.id, entry, deviceId));
+  }
+
+  for (const goal of local.savingsGoals ?? []) {
+    records.push(makeSavingsGoalRecord(goal.id, goal, deviceId));
+  }
+
   return records;
 }
 
@@ -266,6 +341,18 @@ export function mergeRemoteRecords(
   };
   let nextLastRead: LastReadState = { ...local.lastRead };
   let nextMushafPage: MushafPageState = { ...local.mushafPage };
+  const awammMap = new Map<string, AwammEntry>();
+  for (const entry of local.awammEntries ?? []) {
+    awammMap.set(entry.id, entry);
+  }
+  const donationMap = new Map<string, DonationEntry>();
+  for (const entry of local.donationEntries ?? []) {
+    donationMap.set(entry.id, entry);
+  }
+  const goalMap = new Map<string, SavingsGoal>();
+  for (const goal of local.savingsGoals ?? []) {
+    goalMap.set(goal.id, goal);
+  }
   const nextTombstones: Record<string, number> = { ...local.tombstones };
 
   let changed = false;
@@ -403,18 +490,100 @@ export function mergeRemoteRecords(
         };
         changed = true;
       }
+    } else if (rec.key.startsWith('awamm:')) {
+      const entryId = rec.key.slice('awamm:'.length);
+      const existing = awammMap.get(entryId);
+      const localTs = Math.max(
+        existing ? existing.updatedAt ?? existing.createdAt ?? 0 : 0,
+        nextTombstones[rec.key] ?? 0
+      );
+      if (rec.updatedAt <= localTs) continue;
+
+      if (rec.deleted || !rec.value) {
+        if (existing) changed = true;
+        awammMap.delete(entryId);
+        nextTombstones[rec.key] = rec.updatedAt;
+      } else {
+        const val = rec.value as Partial<AwammEntry>;
+        const normalized = normalizeAwammEntries([
+          { ...val, id: entryId, updatedAt: rec.updatedAt },
+        ]);
+        if (normalized[0]) {
+          delete nextTombstones[rec.key];
+          awammMap.set(entryId, normalized[0]);
+          changed = true;
+        }
+      }
+    } else if (rec.key.startsWith('donation:')) {
+      const entryId = rec.key.slice('donation:'.length);
+      const existing = donationMap.get(entryId);
+      const localTs = Math.max(
+        existing ? existing.updatedAt ?? existing.createdAt ?? 0 : 0,
+        nextTombstones[rec.key] ?? 0
+      );
+      if (rec.updatedAt <= localTs) continue;
+
+      if (rec.deleted || !rec.value) {
+        if (existing) changed = true;
+        donationMap.delete(entryId);
+        nextTombstones[rec.key] = rec.updatedAt;
+      } else {
+        const val = rec.value as Partial<DonationEntry>;
+        const normalized = normalizeDonationEntries([
+          { ...val, id: entryId, updatedAt: rec.updatedAt },
+        ]);
+        if (normalized[0]) {
+          delete nextTombstones[rec.key];
+          donationMap.set(entryId, normalized[0]);
+          changed = true;
+        }
+      }
+    } else if (rec.key.startsWith('savingsGoal:')) {
+      const goalId = rec.key.slice('savingsGoal:'.length);
+      const existing = goalMap.get(goalId);
+      const localTs = Math.max(
+        existing ? existing.updatedAt ?? existing.createdAt ?? 0 : 0,
+        nextTombstones[rec.key] ?? 0
+      );
+      if (rec.updatedAt <= localTs) continue;
+
+      if (rec.deleted || !rec.value) {
+        if (existing && !existing.isPreset) changed = true;
+        goalMap.delete(goalId);
+        nextTombstones[rec.key] = rec.updatedAt;
+      } else {
+        const val = rec.value as Partial<SavingsGoal>;
+        const normalized = normalizeSavingsGoals([
+          { ...val, id: goalId, updatedAt: rec.updatedAt },
+        ]);
+        const matched = normalized.find((g) => g.id === goalId);
+        if (matched) {
+          delete nextTombstones[rec.key];
+          goalMap.set(goalId, matched);
+          changed = true;
+        }
+      }
     }
   }
 
   const nextBookmarks = Array.from(bookmarkMap.values()).sort(
     (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
   );
+  const nextAwammEntries = sortAwammEntries(Array.from(awammMap.values()));
+  const nextDonationEntries = sortDonationEntries(Array.from(donationMap.values()));
+  const nextSavingsGoals =
+    goalMap.size > 0
+      ? ensureDefaultSavingsGoals(Array.from(goalMap.values()))
+      : local.savingsGoals;
 
   return {
     next: {
       hifzProgress: nextHifz,
       bookmarks: nextBookmarks,
       readingLog: nextReading,
+      awammEntries: nextAwammEntries,
+      donationEntries: nextDonationEntries,
+      savingsGoals: nextSavingsGoals,
       lastRead: nextLastRead,
       mushafPage: nextMushafPage,
       tombstones: nextTombstones,

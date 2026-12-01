@@ -1,14 +1,23 @@
 import type {
   AppSettings,
+  AwammCategory,
+  AwammEntry,
   BookmarkItem,
+  DonationEntry,
+  DonationFrequency,
+  DonationType,
+  EnglishTranslationKey,
   HifzProgressEntry,
   LastReadState,
   MushafPageState,
   ReadingLog,
+  SavingsGoal,
   SyncConfig,
   SyncRecord,
+  TranslationKey,
   UserBackupPayload,
 } from '../types/models.ts';
+import { ensureDefaultSavingsGoals } from './donationStats.ts';
 
 export const STORAGE_KEYS = {
   SETTINGS: 'noorpath:settings:v1',
@@ -17,6 +26,9 @@ export const STORAGE_KEYS = {
   BOOKMARKS: 'noorpath:bookmarks:v1',
   HIFZ: 'noorpath:hifz:v1',
   READING: 'noorpath:reading:v1',
+  AWAMM_LOGS: 'noorpath:awammLogs:v1',
+  DONATION_LOGS: 'noorpath:donationLogs:v1',
+  SAVINGS_GOALS: 'noorpath:savingsGoals:v1',
   CUSTOM_SURAH_NAMES: 'noorpath:customSurahNamesTh:v1',
   SYNC_CONFIG: 'noorpath:sync:config:v1',
   SYNC_OUTBOX: 'noorpath:sync:outbox:v1',
@@ -31,8 +43,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mushafRenderMode: 'qcf-v2',
   mushafTwoPageSpread: true,
   autoTrackReading: true,
-  activeTranslations: ['th_kfgqpc', 'th_rowwad'],
-  compareTranslations: true,
+  activeTranslations: ['th_kfgqpc'],
+  compareTranslations: false,
+  englishTranslation: 'en_saheeh',
   showFootnotes: true,
   primaryReciterId: 'sheikh-abdallah-humeid',
   fallbackReciterId: 'alafasy',
@@ -114,21 +127,43 @@ function writeJson<T>(key: string, value: T): void {
   }
 }
 
-export function loadSettings(): AppSettings {
-  const saved = readJson<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
+const VALID_ENGLISH_KEYS: EnglishTranslationKey[] = [
+  'en_saheeh',
+  'en_rowwad',
+  'en_hilali_khan',
+];
+
+function normalizeSavedSettings(saved: Partial<AppSettings> | undefined): AppSettings {
+  const raw = saved ?? {};
+  // Legacy settings stored before English comparison support defaulted to 2 Thai translations
+  // with compareTranslations=true and had no englishTranslation field.
+  const isLegacySettings = raw.englishTranslation === undefined;
+  const firstThai: TranslationKey =
+    Array.isArray(raw.activeTranslations) && raw.activeTranslations[0] === 'th_rowwad'
+      ? 'th_rowwad'
+      : 'th_kfgqpc';
+  const englishTranslation: EnglishTranslationKey =
+    raw.englishTranslation && VALID_ENGLISH_KEYS.includes(raw.englishTranslation)
+      ? raw.englishTranslation
+      : DEFAULT_SETTINGS.englishTranslation;
+
   return {
     ...DEFAULT_SETTINGS,
-    ...saved,
+    ...raw,
     mushafRenderMode: 'qcf-v2',
     mushafFontSize:
-      typeof saved.mushafFontSize === 'number'
-        ? saved.mushafFontSize
-        : saved.arabicFontSize ?? DEFAULT_SETTINGS.mushafFontSize,
-    activeTranslations:
-      Array.isArray(saved.activeTranslations) && saved.activeTranslations.length > 0
-        ? saved.activeTranslations
-        : DEFAULT_SETTINGS.activeTranslations,
+      typeof raw.mushafFontSize === 'number'
+        ? raw.mushafFontSize
+        : raw.arabicFontSize ?? DEFAULT_SETTINGS.mushafFontSize,
+    activeTranslations: isLegacySettings ? DEFAULT_SETTINGS.activeTranslations : [firstThai],
+    compareTranslations: isLegacySettings ? false : Boolean(raw.compareTranslations),
+    englishTranslation,
   };
+}
+
+export function loadSettings(): AppSettings {
+  const saved = readJson<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
+  return normalizeSavedSettings(saved);
 }
 
 export function saveSettings(settings: AppSettings): void {
@@ -322,6 +357,268 @@ export function saveReadingLog(log: ReadingLog): void {
   writeJson(STORAGE_KEYS.READING, log);
 }
 
+const VALID_AWAMM_CATEGORIES: AwammCategory[] = [
+  'live_lecture',
+  'mosque_event',
+  'book_reading',
+  'online_study',
+  'other',
+];
+
+export function sortAwammEntries(entries: AwammEntry[]): AwammEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+  });
+}
+
+export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const list: AwammEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<AwammEntry>;
+    if (typeof e.id !== 'string' || !e.id.trim()) continue;
+    const title = typeof e.title === 'string' ? e.title.trim() : '';
+    const keyTakeaways = typeof e.keyTakeaways === 'string' ? e.keyTakeaways.trim() : '';
+    if (!title && !keyTakeaways) continue;
+    const category: AwammCategory =
+      e.category && VALID_AWAMM_CATEGORIES.includes(e.category) ? e.category : 'other';
+    const date =
+      typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date)
+        ? e.date
+        : getLocalDateKey();
+    const createdAt = typeof e.createdAt === 'number' ? e.createdAt : Date.now();
+    const updatedAt = typeof e.updatedAt === 'number' ? e.updatedAt : createdAt;
+
+    const clean: AwammEntry = {
+      id: e.id.trim(),
+      date,
+      category,
+      title: title || 'บันทึกการเรียนรู้',
+      keyTakeaways,
+      createdAt,
+      updatedAt,
+    };
+    if (typeof e.source === 'string' && e.source.trim()) {
+      clean.source = e.source.trim();
+    }
+    if (
+      typeof e.durationMinutes === 'number' &&
+      Number.isFinite(e.durationMinutes) &&
+      e.durationMinutes > 0
+    ) {
+      clean.durationMinutes = Math.round(e.durationMinutes);
+    }
+    if (Array.isArray(e.tags)) {
+      const tags = Array.from(
+        new Set(
+          e.tags
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter(Boolean)
+        )
+      );
+      if (tags.length > 0) clean.tags = tags;
+    }
+    if (typeof e.linkedDonationId === 'string' && e.linkedDonationId.trim()) {
+      clean.linkedDonationId = e.linkedDonationId.trim();
+    }
+    list.push(clean);
+  }
+  return sortAwammEntries(list);
+}
+
+export function loadAwammEntries(): AwammEntry[] {
+  return normalizeAwammEntries(readJson<unknown>(STORAGE_KEYS.AWAMM_LOGS, []));
+}
+
+export function saveAwammEntries(entries: AwammEntry[]): void {
+  writeJson(STORAGE_KEYS.AWAMM_LOGS, sortAwammEntries(entries));
+}
+
+const VALID_DONATION_TYPES: DonationType[] = [
+  'mosque_charity',
+  'other_donation',
+  'goal_saving',
+  'goal_withdraw',
+];
+
+const VALID_DONATION_FREQUENCIES: DonationFrequency[] = ['one_time', 'monthly'];
+
+export function sortDonationEntries(entries: DonationEntry[]): DonationEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+  });
+}
+
+export function normalizeDonationEntries(raw: unknown): DonationEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const list: DonationEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<DonationEntry>;
+    if (typeof e.id !== 'string' || !e.id.trim()) continue;
+    const type: DonationType =
+      e.type && VALID_DONATION_TYPES.includes(e.type) ? e.type : 'other_donation';
+    const date =
+      typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date)
+        ? e.date
+        : getLocalDateKey();
+    const createdAt = typeof e.createdAt === 'number' ? e.createdAt : Date.now();
+    const updatedAt = typeof e.updatedAt === 'number' ? e.updatedAt : createdAt;
+
+    let directAmount: number | undefined;
+    let foodAmount: number | undefined;
+    let amount =
+      typeof e.amount === 'number' && Number.isFinite(e.amount) && e.amount > 0
+        ? Math.round(e.amount)
+        : 0;
+
+    if (type === 'mosque_charity') {
+      const d =
+        typeof e.directAmount === 'number' && Number.isFinite(e.directAmount) && e.directAmount > 0
+          ? Math.round(e.directAmount)
+          : 0;
+      const f =
+        typeof e.foodAmount === 'number' && Number.isFinite(e.foodAmount) && e.foodAmount > 0
+          ? Math.round(e.foodAmount)
+          : 0;
+      if (d > 0) directAmount = d;
+      if (f > 0) foodAmount = f;
+      if (d + f > 0) {
+        amount = d + f;
+      } else if (amount > 0) {
+        directAmount = amount;
+      }
+    }
+
+    if (amount <= 0) continue;
+
+    if ((type === 'goal_saving' || type === 'goal_withdraw') && (!e.goalId || typeof e.goalId !== 'string')) {
+      continue;
+    }
+
+    const title =
+      typeof e.title === 'string' && e.title.trim()
+        ? e.title.trim()
+        : type === 'mosque_charity'
+          ? 'งานมัสยิด / การกุศล'
+          : type === 'goal_saving'
+            ? 'สะสมตามเป้าหมาย'
+            : type === 'goal_withdraw'
+              ? 'เบิกใช้จากเป้าหมาย'
+              : 'บริจาค';
+
+    const clean: DonationEntry = {
+      id: e.id.trim(),
+      date,
+      type,
+      title,
+      amount,
+      createdAt,
+      updatedAt,
+    };
+
+    if (directAmount !== undefined) clean.directAmount = directAmount;
+    if (foodAmount !== undefined) clean.foodAmount = foodAmount;
+    if (type === 'other_donation') {
+      clean.frequency =
+        e.frequency && VALID_DONATION_FREQUENCIES.includes(e.frequency)
+          ? e.frequency
+          : 'one_time';
+    }
+    if ((type === 'goal_saving' || type === 'goal_withdraw') && typeof e.goalId === 'string') {
+      clean.goalId = e.goalId.trim();
+    }
+    if (typeof e.note === 'string' && e.note.trim()) {
+      clean.note = e.note.trim();
+    }
+    if (typeof e.linkedAwammId === 'string' && e.linkedAwammId.trim()) {
+      clean.linkedAwammId = e.linkedAwammId.trim();
+    }
+
+    list.push(clean);
+  }
+  return sortDonationEntries(list);
+}
+
+export function loadDonationEntries(): DonationEntry[] {
+  return normalizeDonationEntries(readJson<unknown>(STORAGE_KEYS.DONATION_LOGS, []));
+}
+
+export function saveDonationEntries(entries: DonationEntry[]): void {
+  writeJson(STORAGE_KEYS.DONATION_LOGS, sortDonationEntries(entries));
+}
+
+export function normalizeSavingsGoals(raw: unknown): SavingsGoal[] {
+  if (!Array.isArray(raw)) return ensureDefaultSavingsGoals([]);
+  const list: SavingsGoal[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const g = item as Partial<SavingsGoal>;
+    if (typeof g.id !== 'string' || !g.id.trim()) continue;
+    const name = typeof g.name === 'string' ? g.name.trim() : '';
+    const targetAmount =
+      typeof g.targetAmount === 'number' && Number.isFinite(g.targetAmount) && g.targetAmount > 0
+        ? Math.round(g.targetAmount)
+        : 0;
+    if (!name || targetAmount <= 0) continue;
+    const createdAt = typeof g.createdAt === 'number' ? g.createdAt : Date.now();
+    const updatedAt = typeof g.updatedAt === 'number' ? g.updatedAt : createdAt;
+
+    const clean: SavingsGoal = {
+      id: g.id.trim(),
+      name,
+      targetAmount,
+      isAnnual: Boolean(g.isAnnual),
+      stopWhenReached: Boolean(g.stopWhenReached),
+      createdAt,
+      updatedAt,
+    };
+    if (typeof g.description === 'string' && g.description.trim()) {
+      clean.description = g.description.trim();
+    }
+    if (typeof g.perPerson === 'number' && g.perPerson > 0) {
+      clean.perPerson = Math.round(g.perPerson);
+    }
+    if (typeof g.peopleCount === 'number' && g.peopleCount > 0) {
+      clean.peopleCount = Math.round(g.peopleCount);
+    }
+    if (g.isPreset) clean.isPreset = true;
+    if (
+      g.milestone &&
+      typeof g.milestone === 'object' &&
+      typeof g.milestone.label === 'string' &&
+      g.milestone.label.trim() &&
+      typeof g.milestone.amount === 'number' &&
+      g.milestone.amount > 0
+    ) {
+      clean.milestone = {
+        label: g.milestone.label.trim(),
+        amount: Math.round(g.milestone.amount),
+        ...(typeof g.milestone.perPerson === 'number' && g.milestone.perPerson > 0
+          ? { perPerson: Math.round(g.milestone.perPerson) }
+          : {}),
+        ...(typeof g.milestone.peopleCount === 'number' && g.milestone.peopleCount > 0
+          ? { peopleCount: Math.round(g.milestone.peopleCount) }
+          : {}),
+      };
+    }
+    list.push(clean);
+  }
+  return ensureDefaultSavingsGoals(list);
+}
+
+export function loadSavingsGoals(): SavingsGoal[] {
+  return normalizeSavingsGoals(readJson<unknown>(STORAGE_KEYS.SAVINGS_GOALS, []));
+}
+
+export function saveSavingsGoals(goals: SavingsGoal[]): void {
+  writeJson(STORAGE_KEYS.SAVINGS_GOALS, ensureDefaultSavingsGoals(goals));
+}
+
 function generateDeviceId(): string {
   try {
     if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -407,6 +704,9 @@ export function exportUserData(): string {
     hifzProgress: loadHifzProgress(),
     mushafPage: loadMushafPage(),
     readingLog: loadReadingLog(),
+    awammLogs: loadAwammEntries(),
+    donationLogs: loadDonationEntries(),
+    savingsGoals: loadSavingsGoals(),
     customSurahNamesTh: loadCustomSurahNames(),
   };
   return JSON.stringify(payload, null, 2);
@@ -422,16 +722,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
     throw new Error('รูปแบบไฟล์สำรองข้อมูล NoorPath ไม่ถูกต้อง');
   }
 
-  const nextSettings: AppSettings = {
-    ...DEFAULT_SETTINGS,
-    ...(parsed.settings ?? {}),
-    mushafRenderMode: 'qcf-v2',
-    activeTranslations:
-      Array.isArray(parsed.settings?.activeTranslations) &&
-      parsed.settings.activeTranslations.length > 0
-        ? parsed.settings.activeTranslations
-        : DEFAULT_SETTINGS.activeTranslations,
-  };
+  const nextSettings: AppSettings = normalizeSavedSettings(parsed.settings);
   const nextLastRead: LastReadState = parsed.lastRead
     ? {
         surah: parsed.lastRead.surah ?? 1,
@@ -450,6 +741,15 @@ export function importUserData(rawJson: string): UserBackupPayload {
   const nextReadingLog: ReadingLog = parsed.readingLog
     ? normalizeReadingLog(parsed.readingLog)
     : loadReadingLog();
+  const nextAwammLogs: AwammEntry[] = Array.isArray(parsed.awammLogs)
+    ? normalizeAwammEntries(parsed.awammLogs)
+    : loadAwammEntries();
+  const nextDonationLogs: DonationEntry[] = Array.isArray(parsed.donationLogs)
+    ? normalizeDonationEntries(parsed.donationLogs)
+    : loadDonationEntries();
+  const nextSavingsGoals: SavingsGoal[] = Array.isArray(parsed.savingsGoals)
+    ? normalizeSavingsGoals(parsed.savingsGoals)
+    : loadSavingsGoals();
   const nextCustomSurahNames: Record<string, string> =
     parsed.customSurahNamesTh && typeof parsed.customSurahNamesTh === 'object'
       ? normalizeCustomSurahNames(parsed.customSurahNamesTh)
@@ -461,6 +761,9 @@ export function importUserData(rawJson: string): UserBackupPayload {
   saveHifzProgress(nextHifz);
   saveMushafPage(nextMushafPage);
   saveReadingLog(nextReadingLog);
+  saveAwammEntries(nextAwammLogs);
+  saveDonationEntries(nextDonationLogs);
+  saveSavingsGoals(nextSavingsGoals);
   saveCustomSurahNames(nextCustomSurahNames);
 
   return {
@@ -472,6 +775,9 @@ export function importUserData(rawJson: string): UserBackupPayload {
     hifzProgress: nextHifz,
     mushafPage: nextMushafPage,
     readingLog: nextReadingLog,
+    awammLogs: nextAwammLogs,
+    donationLogs: nextDonationLogs,
+    savingsGoals: nextSavingsGoals,
     customSurahNamesTh: nextCustomSurahNames,
   };
 }

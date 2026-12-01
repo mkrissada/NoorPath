@@ -9,46 +9,63 @@ import React, {
 import { bookmarkCoversAyah } from '../lib/bookmarks';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
 import {
+  ensureDefaultSavingsGoals,
+  validateGoalContribution,
+} from '../lib/donationStats';
+import {
   exportUserData,
   getLocalDateKey,
   importUserData,
+  loadAwammEntries,
   loadBookmarks,
+  loadDonationEntries,
   loadHifzProgress,
   loadLastRead,
   loadMushafPage,
   loadReadingLog,
+  loadSavingsGoals,
   loadSettings,
   loadSyncConfig,
   loadSyncOutbox,
   loadSyncTombstones,
+  saveAwammEntries,
   saveBookmarks,
+  saveDonationEntries,
   saveHifzProgress,
   saveLastRead,
   saveMushafPage,
   saveReadingLog,
+  saveSavingsGoals,
   saveSettings,
   saveSyncConfig,
+  sortAwammEntries,
+  sortDonationEntries,
 } from '../lib/storage';
 import {
   type LocalSyncState,
   type SyncRunResult,
   buildInitialOutboxFromLocalState,
   enqueueSyncRecords,
+  makeAwammRecord,
   makeBookmarkRecord,
   makeDailyRecord,
+  makeDonationRecord,
   makeHifzRecord,
   makeKhatmRecord,
   makeLastReadRecord,
   makeMushafPageRecord,
   makeReadAyahRecord,
   makeReadHadithRecord,
+  makeSavingsGoalRecord,
   pingSyncEndpoint,
   syncNow as runSyncNow,
 } from '../lib/sync';
 import type {
   AppSettings,
   AppTab,
+  AwammEntry,
   BookmarkItem,
+  DonationEntry,
   HifzProgressEntry,
   HifzStatus,
   JuzInfo,
@@ -56,6 +73,7 @@ import type {
   MushafPageInfo,
   MushafPageState,
   ReadingLog,
+  SavingsGoal,
   SurahMeta,
   SyncConfig,
   SyncRecord,
@@ -92,6 +110,9 @@ interface HadithTarget {
 interface AppContextValue {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
+  isFullscreen: boolean;
+  toggleFullscreen: () => void;
+  exitFullscreen: () => void;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   lastRead: LastReadState;
@@ -113,13 +134,30 @@ interface AppContextValue {
   hifzProgress: Record<string, HifzProgressEntry>;
   getHifzStatus: (key: string) => HifzStatus;
   setHifzStatus: (key: string, status: HifzStatus) => void;
+  setHifzStatusBatch: (keys: string[], status: HifzStatus) => void;
   readingLog: ReadingLog;
   isAyahRead: (surah: number, ayah: number) => boolean;
   markAyahsRead: (ayahKeys: string[]) => void;
+  recordQuranAyahsReadFromAzkar: (ayahKeys: string[], repeatCount?: number) => void;
   markSurahRead: (surahNumber: number, ayahCount: number) => void;
   isHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => boolean;
   markHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
   completeKhatmAndReset: () => void;
+  awammEntries: AwammEntry[];
+  saveAwammEntry: (
+    input: Omit<AwammEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => AwammEntry;
+  removeAwammEntry: (id: string) => void;
+  donationEntries: DonationEntry[];
+  savingsGoals: SavingsGoal[];
+  saveDonationEntry: (
+    input: Omit<DonationEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => { ok: boolean; entry?: DonationEntry; capped?: boolean; error?: string };
+  removeDonationEntry: (id: string) => void;
+  saveSavingsGoal: (
+    input: Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => SavingsGoal;
+  removeSavingsGoal: (id: string) => void;
   readerTarget: ReaderTarget | null;
   jumpToReader: (surah: number, ayah?: number, highlightAyahs?: number[]) => void;
   mushafTarget: MushafTarget | null;
@@ -149,7 +187,8 @@ const THEME_META_COLOR: Record<AppSettings['theme'], string> = {
 };
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [activeTab, setActiveTab] = useState<AppTab>('reader');
+  const [activeTab, setActiveTabState] = useState<AppTab>('reader');
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [lastRead, setLastRead] = useState<LastReadState>(() => loadLastRead());
   const [mushafPage, setMushafPage] = useState<MushafPageState>(() => loadMushafPage());
@@ -158,6 +197,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadHifzProgress()
   );
   const [readingLog, setReadingLog] = useState<ReadingLog>(() => loadReadingLog());
+  const [awammEntries, setAwammEntries] = useState<AwammEntry[]>(() => loadAwammEntries());
+  const [donationEntries, setDonationEntries] = useState<DonationEntry[]>(() =>
+    loadDonationEntries()
+  );
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>(() => loadSavingsGoals());
   const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
   const [syncState, setSyncState] = useState<SyncStateSnapshot>(() => ({
     status:
@@ -180,10 +224,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncConfigRef = useRef(syncConfig);
   syncConfigRef.current = syncConfig;
 
+  const donationEntriesRef = useRef(donationEntries);
+  donationEntriesRef.current = donationEntries;
+  const savingsGoalsRef = useRef(savingsGoals);
+  savingsGoalsRef.current = savingsGoals;
+
   const localStateRef = useRef<LocalSyncState>({
     hifzProgress,
     bookmarks,
     readingLog,
+    awammEntries,
+    donationEntries,
+    savingsGoals,
     lastRead,
     mushafPage,
     tombstones: loadSyncTombstones(),
@@ -192,6 +244,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     hifzProgress,
     bookmarks,
     readingLog,
+    awammEntries,
+    donationEntries,
+    savingsGoals,
     lastRead,
     mushafPage,
     tombstones: loadSyncTombstones(),
@@ -199,6 +254,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const syncInFlightRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
+
+  const exitFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      if (typeof document !== 'undefined') {
+        if (next) {
+          void document.documentElement.requestFullscreen?.().catch(() => undefined);
+        } else if (document.fullscreenElement) {
+          void document.exitFullscreen?.().catch(() => undefined);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const setActiveTab = useCallback(
+    (tab: AppTab) => {
+      setActiveTabState(tab);
+      if (tab !== 'reader') {
+        exitFullscreen();
+      }
+    },
+    [exitFullscreen]
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen((prev) => (prev ? false : prev));
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
@@ -264,6 +370,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           saveBookmarks(res.mergedState.bookmarks);
           setReadingLog(res.mergedState.readingLog);
           saveReadingLog(res.mergedState.readingLog);
+          if (res.mergedState.awammEntries) {
+            setAwammEntries(res.mergedState.awammEntries);
+            saveAwammEntries(res.mergedState.awammEntries);
+          }
+          if (res.mergedState.donationEntries) {
+            setDonationEntries(res.mergedState.donationEntries);
+            saveDonationEntries(res.mergedState.donationEntries);
+          }
+          if (res.mergedState.savingsGoals) {
+            setSavingsGoals(res.mergedState.savingsGoals);
+            saveSavingsGoals(res.mergedState.savingsGoals);
+          }
           setLastRead(res.mergedState.lastRead);
           saveLastRead(res.mergedState.lastRead);
           setMushafPage(res.mergedState.mushafPage);
@@ -546,6 +664,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [queueSync]
   );
 
+  const setHifzStatusBatch = useCallback(
+    (keys: string[], status: HifzStatus) => {
+      if (keys.length === 0) return;
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const records: SyncRecord[] = [];
+      setHifzProgress((prev) => {
+        const next = { ...prev };
+        for (const key of keys) {
+          if (status === 'none') {
+            if (key in next) {
+              delete next[key];
+              records.push(makeHifzRecord(key, null, devId, now));
+            }
+          } else {
+            const existing = next[key];
+            const updatedEntry: HifzProgressEntry = {
+              status,
+              reviewCount: (existing?.reviewCount ?? 0) + 1,
+              lastReviewedAt: now,
+              updatedAt: now,
+            };
+            next[key] = updatedEntry;
+            records.push(makeHifzRecord(key, updatedEntry, devId, now));
+          }
+        }
+        saveHifzProgress(next);
+        return next;
+      });
+      if (records.length > 0) queueSync(records);
+    },
+    [queueSync]
+  );
+
   const isAyahRead = useCallback(
     (surah: number, ayah: number) => {
       const resetAt = readingLog.khatm?.resetAt || 0;
@@ -580,6 +732,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const nextDailyByDevice = { ...prev.dailyByDevice };
         const dayMap = { ...(nextDailyByDevice[dateKey] ?? {}) };
         const nextDeviceCount = (dayMap[devId] ?? 0) + newCount;
+        dayMap[devId] = nextDeviceCount;
+        nextDailyByDevice[dateKey] = dayMap;
+        emitted.push(makeDailyRecord(dateKey, devId, nextDeviceCount, now));
+
+        const next: ReadingLog = {
+          ...prev,
+          readAyahs: nextReadAyahs,
+          dailyByDevice: nextDailyByDevice,
+        };
+        saveReadingLog(next);
+        return next;
+      });
+
+      if (emitted.length > 0) queueSync(emitted);
+    },
+    [queueSync]
+  );
+
+  const recordQuranAyahsReadFromAzkar = useCallback(
+    (ayahKeys: string[], repeatCount = 1) => {
+      if (ayahKeys.length === 0) return;
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const dateKey = getLocalDateKey(now);
+      const reps = Math.max(1, Math.floor(repeatCount));
+      const addedDailyCount = ayahKeys.length * reps;
+      const emitted: SyncRecord[] = [];
+
+      setReadingLog((prev) => {
+        const resetAt = prev.khatm?.resetAt || 0;
+        const nextReadAyahs = { ...prev.readAyahs };
+
+        for (const k of ayahKeys) {
+          if ((nextReadAyahs[k] ?? 0) <= resetAt) {
+            nextReadAyahs[k] = now;
+            emitted.push(makeReadAyahRecord(k, now, devId));
+          }
+        }
+
+        const nextDailyByDevice = { ...prev.dailyByDevice };
+        const dayMap = { ...(nextDailyByDevice[dateKey] ?? {}) };
+        const nextDeviceCount = (dayMap[devId] ?? 0) + addedDailyCount;
         dayMap[devId] = nextDeviceCount;
         nextDailyByDevice[dateKey] = dayMap;
         emitted.push(makeDailyRecord(dateKey, devId, nextDeviceCount, now));
@@ -662,10 +856,256 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (record) queueSync([record]);
   }, [queueSync]);
 
-  const jumpToReader = useCallback((surah: number, ayah = 1, highlightAyahs?: number[]) => {
-    setReaderTarget({ surah, ayah, highlightAyahs, nonce: Date.now() });
-    setActiveTab('reader');
-  }, []);
+  const saveAwammEntry = useCallback(
+    (input: Omit<AwammEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): AwammEntry => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const entryId =
+        input.id?.trim() ||
+        `awamm-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+      let savedEntry: AwammEntry = {
+        ...input,
+        id: entryId,
+        title: input.title.trim() || 'บันทึกการเรียนรู้',
+        keyTakeaways: input.keyTakeaways.trim(),
+        source: input.source?.trim() || undefined,
+        durationMinutes:
+          typeof input.durationMinutes === 'number' && input.durationMinutes > 0
+            ? Math.round(input.durationMinutes)
+            : undefined,
+        tags:
+          input.tags && input.tags.length > 0
+            ? Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean)))
+            : undefined,
+        linkedDonationId: input.linkedDonationId?.trim() || undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setAwammEntries((prev) => {
+        const existing = prev.find((e) => e.id === entryId);
+        if (existing) {
+          savedEntry = { ...savedEntry, createdAt: existing.createdAt };
+        }
+        const next = sortAwammEntries(
+          existing
+            ? prev.map((e) => (e.id === entryId ? savedEntry : e))
+            : [savedEntry, ...prev]
+        );
+        saveAwammEntries(next);
+        return next;
+      });
+
+      queueSync([makeAwammRecord(entryId, savedEntry, devId, now)]);
+      return savedEntry;
+    },
+    [queueSync]
+  );
+
+  const removeAwammEntry = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let removed = false;
+      setAwammEntries((prev) => {
+        if (!prev.some((e) => e.id === id)) return prev;
+        removed = true;
+        const next = prev.filter((e) => e.id !== id);
+        saveAwammEntries(next);
+        return next;
+      });
+      if (removed) {
+        queueSync([makeAwammRecord(id, null, devId, now)]);
+      }
+    },
+    [queueSync]
+  );
+
+  const saveDonationEntry = useCallback(
+    (
+      input: Omit<DonationEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ): { ok: boolean; entry?: DonationEntry; capped?: boolean; error?: string } => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const entryId =
+        input.id?.trim() ||
+        `don-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const dateKey =
+        input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date)
+          ? input.date
+          : getLocalDateKey();
+
+      let finalAmount =
+        typeof input.amount === 'number' && Number.isFinite(input.amount) && input.amount > 0
+          ? Math.round(input.amount)
+          : 0;
+      let directAmount: number | undefined;
+      let foodAmount: number | undefined;
+      let capped = false;
+
+      if (input.type === 'mosque_charity') {
+        const d =
+          typeof input.directAmount === 'number' && input.directAmount > 0
+            ? Math.round(input.directAmount)
+            : 0;
+        const f =
+          typeof input.foodAmount === 'number' && input.foodAmount > 0
+            ? Math.round(input.foodAmount)
+            : 0;
+        if (d > 0) directAmount = d;
+        if (f > 0) foodAmount = f;
+        finalAmount = d + f;
+        if (finalAmount <= 0) {
+          return {
+            ok: false,
+            error: 'กรุณาระบุยอดบริจาคโดยตรง หรือยอดซื้ออาหารอย่างน้อย 1 รายการ',
+          };
+        }
+      } else if (finalAmount <= 0) {
+        return { ok: false, error: 'กรุณาระบุจำนวนเงินมากกว่า 0 บาท' };
+      }
+
+      if (input.type === 'goal_saving') {
+        const targetGoal = savingsGoalsRef.current.find((g) => g.id === input.goalId);
+        if (!targetGoal) {
+          return { ok: false, error: 'ไม่พบเป้าหมายการสะสมที่เลือก' };
+        }
+        const check = validateGoalContribution(
+          targetGoal,
+          donationEntriesRef.current,
+          finalAmount,
+          dateKey,
+          input.id
+        );
+        if (!check.allowed) {
+          return { ok: false, error: check.reason || 'ไม่สามารถสะสมเพิ่มได้' };
+        }
+        if (check.wasCapped) {
+          finalAmount = check.acceptedAmount;
+          capped = true;
+        }
+      }
+
+      const existing = donationEntriesRef.current.find((e) => e.id === entryId);
+      const savedEntry: DonationEntry = {
+        id: entryId,
+        date: dateKey,
+        type: input.type,
+        title: input.title.trim() || 'บันทึกการบริจาค',
+        amount: finalAmount,
+        ...(directAmount !== undefined ? { directAmount } : {}),
+        ...(foodAmount !== undefined ? { foodAmount } : {}),
+        ...(input.type === 'other_donation'
+          ? { frequency: input.frequency ?? 'one_time' }
+          : {}),
+        ...(input.type === 'goal_saving' || input.type === 'goal_withdraw'
+          ? { goalId: input.goalId }
+          : {}),
+        ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        ...(input.linkedAwammId?.trim() ? { linkedAwammId: input.linkedAwammId.trim() } : {}),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+
+      setDonationEntries((prev) => {
+        const hasPrev = prev.some((e) => e.id === entryId);
+        const next = sortDonationEntries(
+          hasPrev
+            ? prev.map((e) => (e.id === entryId ? savedEntry : e))
+            : [savedEntry, ...prev]
+        );
+        saveDonationEntries(next);
+        return next;
+      });
+
+      queueSync([makeDonationRecord(entryId, savedEntry, devId, now)]);
+      return { ok: true, entry: savedEntry, capped };
+    },
+    [queueSync]
+  );
+
+  const removeDonationEntry = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let removed = false;
+      setDonationEntries((prev) => {
+        if (!prev.some((e) => e.id === id)) return prev;
+        removed = true;
+        const next = prev.filter((e) => e.id !== id);
+        saveDonationEntries(next);
+        return next;
+      });
+      if (removed) {
+        queueSync([makeDonationRecord(id, null, devId, now)]);
+      }
+    },
+    [queueSync]
+  );
+
+  const saveSavingsGoal = useCallback(
+    (
+      input: Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ): SavingsGoal => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const goalId =
+        input.id?.trim() ||
+        `goal-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const existing = savingsGoalsRef.current.find((g) => g.id === goalId);
+      const savedGoal: SavingsGoal = {
+        ...input,
+        id: goalId,
+        name: input.name.trim() || 'เป้าหมายสะสมใหม่',
+        targetAmount: Math.max(1, Math.round(input.targetAmount)),
+        description: input.description?.trim() || undefined,
+        isPreset: existing?.isPreset ?? input.isPreset,
+        milestone: input.milestone ?? existing?.milestone,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+
+      setSavingsGoals((prev) => {
+        const hasPrev = prev.some((g) => g.id === goalId);
+        const next = ensureDefaultSavingsGoals(
+          hasPrev
+            ? prev.map((g) => (g.id === goalId ? savedGoal : g))
+            : [...prev, savedGoal]
+        );
+        saveSavingsGoals(next);
+        return next;
+      });
+
+      queueSync([makeSavingsGoalRecord(goalId, savedGoal, devId, now)]);
+      return savedGoal;
+    },
+    [queueSync]
+  );
+
+  const removeSavingsGoal = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const target = savingsGoalsRef.current.find((g) => g.id === id);
+      if (!target || target.isPreset) return;
+      setSavingsGoals((prev) => {
+        const next = ensureDefaultSavingsGoals(prev.filter((g) => g.id !== id));
+        saveSavingsGoals(next);
+        return next;
+      });
+      queueSync([makeSavingsGoalRecord(id, null, devId, now)]);
+    },
+    [queueSync]
+  );
+
+  const jumpToReader = useCallback(
+    (surah: number, ayah = 1, highlightAyahs?: number[]) => {
+      setReaderTarget({ surah, ayah, highlightAyahs, nonce: Date.now() });
+      setActiveTab('reader');
+    },
+    [setActiveTab]
+  );
 
   const jumpToMushaf = useCallback(
     (target: { page?: number; surah?: number; ayah?: number }) => {
@@ -691,23 +1131,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       setActiveTab('mushaf');
     },
-    [mushafPages, surahsIndex, mushafPage.page]
+    [mushafPages, surahsIndex, mushafPage.page, setActiveTab]
   );
 
-  const jumpToHifz = useCallback((surah: number, startAyah: number, endAyah?: number) => {
-    setHifzTarget({
-      surah,
-      startAyah,
-      endAyah: endAyah ?? startAyah,
-      nonce: Date.now(),
-    });
-    setActiveTab('hifz');
-  }, []);
+  const jumpToHifz = useCallback(
+    (surah: number, startAyah: number, endAyah?: number) => {
+      setHifzTarget({
+        surah,
+        startAyah,
+        endAyah: endAyah ?? startAyah,
+        nonce: Date.now(),
+      });
+      setActiveTab('hifz');
+    },
+    [setActiveTab]
+  );
 
-  const jumpToHadith = useCallback((collection: 'nawawi40' | 'hadeethenc', id: string) => {
-    setHadithTarget({ collection, id, nonce: Date.now() });
-    setActiveTab('hadith');
-  }, []);
+  const jumpToHadith = useCallback(
+    (collection: 'nawawi40' | 'hadeethenc', id: string) => {
+      setHadithTarget({ collection, id, nonce: Date.now() });
+      setActiveTab('hadith');
+    },
+    [setActiveTab]
+  );
 
   const exportBackupJson = useCallback(() => exportUserData(), []);
 
@@ -720,11 +1166,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setHifzProgress(restored.hifzProgress);
       if (restored.mushafPage) setMushafPage(restored.mushafPage);
       if (restored.readingLog) setReadingLog(restored.readingLog);
+      if (restored.awammLogs) setAwammEntries(restored.awammLogs);
+      if (restored.donationLogs) setDonationEntries(restored.donationLogs);
+      if (restored.savingsGoals) setSavingsGoals(restored.savingsGoals);
 
       const snapshot: LocalSyncState = {
         hifzProgress: restored.hifzProgress,
         bookmarks: restored.bookmarks,
         readingLog: restored.readingLog ?? loadReadingLog(),
+        awammEntries: restored.awammLogs ?? loadAwammEntries(),
+        donationEntries: restored.donationLogs ?? loadDonationEntries(),
+        savingsGoals: restored.savingsGoals ?? loadSavingsGoals(),
         lastRead: restored.lastRead,
         mushafPage: restored.mushafPage ?? loadMushafPage(),
         tombstones: loadSyncTombstones(),
@@ -752,6 +1204,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         activeTab,
         setActiveTab,
+        isFullscreen,
+        toggleFullscreen,
+        exitFullscreen,
         settings,
         updateSettings,
         lastRead,
@@ -773,13 +1228,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         hifzProgress,
         getHifzStatus,
         setHifzStatus,
+        setHifzStatusBatch,
         readingLog,
         isAyahRead,
         markAyahsRead,
+        recordQuranAyahsReadFromAzkar,
         markSurahRead,
         isHadithRead,
         markHadithRead,
         completeKhatmAndReset,
+        awammEntries,
+        saveAwammEntry,
+        removeAwammEntry,
+        donationEntries,
+        savingsGoals,
+        saveDonationEntry,
+        removeDonationEntry,
+        saveSavingsGoal,
+        removeSavingsGoal,
         readerTarget,
         jumpToReader,
         mushafTarget,

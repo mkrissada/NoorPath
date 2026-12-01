@@ -1,4 +1,5 @@
 import { AthkarView } from './components/athkar/AthkarView';
+import { AwammView } from './components/awamm/AwammView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { HadithView } from './components/hadith/HadithView';
 import { HifzView } from './components/hifz/HifzView';
@@ -20,6 +21,7 @@ function NoorPathRouter() {
       {activeTab === 'hifz' && <HifzView />}
       {activeTab === 'hadith' && <HadithView />}
       {activeTab === 'athkar' && <AthkarView />}
+      {activeTab === 'awamm' && <AwammView />}
       {activeTab === 'settings' && <SettingsView />}
     </AppShell>
   );

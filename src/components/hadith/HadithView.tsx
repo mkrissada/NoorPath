@@ -31,25 +31,44 @@ const MASK_MODES: Array<{ id: MaskMode; label: string }> = [
 
 /**
  * Renders Hadith Arabic text in Kitab font while switching quoted Quran segments
- * (`{...}` or `﴿...﴾`) to the KFGQPC Quran font.
+ * (`{...}` or `﴿...﴾`) to the Uthmanic Hafs Mushaf font with distinct styling.
  */
 function renderHadithArabicWithQuranQuotes(text: string): ReactNode {
   const parts = text.split(/(\{[^{}]+\}|﴿[^﴾]+﴾)/g);
   if (parts.length <= 1) return text;
   return parts.map((part, idx) => {
     if (!part) return null;
-    const isQuranQuote =
-      (part.startsWith('{') && part.endsWith('}')) ||
-      (part.startsWith('﴿') && part.endsWith('﴾'));
-    if (isQuranQuote) {
+    const isBrace = part.startsWith('{') && part.endsWith('}');
+    const isOrnate = part.startsWith('﴿') && part.endsWith('﴾');
+    if (isBrace || isOrnate) {
+      const inner = part.slice(1, -1).trim();
       return (
-        <span key={idx} className="font-arabic text-[var(--accent-text)]">
-          {part}
+        <span
+          key={idx}
+          className="quran-quote-inline font-arabic mx-1 inline rounded-lg border border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 px-2 py-0.5 text-[var(--accent-text)]"
+          title="ตัวบทอัลกุรอาน (ฟอนต์มุศฮัฟ)"
+        >
+          <span className="text-[var(--gold)]">﴿</span>
+          {inner}
+          <span className="text-[var(--gold)]">﴾</span>
         </span>
       );
     }
     return <Fragment key={idx}>{part}</Fragment>;
   });
+}
+
+function getQuranWordIndices(words: string[]): Set<number> {
+  const indices = new Set<number>();
+  let inQuran = false;
+  words.forEach((w, idx) => {
+    const opens = w.includes('{') || w.includes('﴿');
+    const closes = w.includes('}') || w.includes('﴾');
+    if (opens) inQuran = true;
+    if (inQuran) indices.add(idx);
+    if (closes) inQuran = false;
+  });
+  return indices;
 }
 
 export function HadithView() {
@@ -172,6 +191,11 @@ export function HadithView() {
     : false;
   const bookmarkId = currentItem ? `hadith:${currentItem.collection}:${currentItem.id}` : '';
   const bookmarked = bookmarkId ? isBookmarked(bookmarkId) : false;
+  const hasQuranQuotes = currentItem ? /[{﴿]/.test(currentItem.arabic) : false;
+  const quranWordIndices = useMemo(
+    () => (currentItem ? getQuranWordIndices(currentItem.words) : new Set<number>()),
+    [currentItem]
+  );
 
   usePageDwellTracker(
     settings.autoTrackReading && !loading && Boolean(currentItem),
@@ -519,7 +543,18 @@ export function HadithView() {
                 )}
 
                 {/* Arabic Text / Shared WordMasker */}
-                <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-4">
+                <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-4 space-y-2.5">
+                  {hasQuranQuotes && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)]/70 pb-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 px-2 py-0.5 font-semibold text-[var(--accent-text)]">
+                        <span className="font-arabic text-sm text-[var(--gold)]">﴿...﴾</span>
+                        อายะฮ์จากอัลกุรอาน (ฟอนต์มุศฮัฟ Uthmanic Hafs)
+                      </span>
+                      <span className="text-[var(--text-muted)]">
+                        ตัวบทฮะดีษใช้ฟอนต์ Kitab
+                      </span>
+                    </div>
+                  )}
                   {studyMode === 'memorize' ? (
                     <WordMasker
                       words={currentItem.words}
@@ -527,6 +562,7 @@ export function HadithView() {
                       resetKey={currentItem.id}
                       arabicFontSize={settings.arabicFontSize}
                       fontClassName="font-hadith"
+                      quranWordIndices={quranWordIndices}
                     />
                   ) : (
                     <div

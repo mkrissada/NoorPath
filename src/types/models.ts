@@ -5,6 +5,7 @@ export type AppTab =
   | 'hifz'
   | 'hadith'
   | 'athkar'
+  | 'awamm'
   | 'settings';
 
 export type ThemeMode = 'parchment' | 'light' | 'night';
@@ -12,6 +13,19 @@ export type ThemeMode = 'parchment' | 'light' | 'night';
 export type MushafRenderMode = 'qcf-v2' | 'uthmani';
 
 export type TranslationKey = 'th_kfgqpc' | 'th_rowwad';
+
+export type EnglishTranslationKey = 'en_saheeh' | 'en_rowwad' | 'en_hilali_khan';
+
+export interface EnglishTranslationAyah {
+  t: string;
+  f?: string;
+}
+
+export interface EnglishTranslationPayload {
+  id: EnglishTranslationKey;
+  name: string;
+  surahs: Record<string, EnglishTranslationAyah[]>;
+}
 
 export type MaskMode = 'full' | 'first-words' | 'first-letter' | 'cloze-50' | 'hidden';
 
@@ -162,6 +176,7 @@ export interface AthkarItem {
   repeat: number;
   reference?: string;
   is_quran?: boolean;
+  quran_refs?: AyahRangeSegment[];
 }
 
 export interface AthkarCategory {
@@ -252,6 +267,7 @@ export interface AppSettings {
   autoTrackReading: boolean;
   activeTranslations: TranslationKey[];
   compareTranslations: boolean;
+  englishTranslation: EnglishTranslationKey;
   showFootnotes: boolean;
   primaryReciterId: string;
   fallbackReciterId: string;
@@ -269,12 +285,82 @@ export interface SyncConfig {
   lastPulledAt: number;
 }
 
+export type AwammCategory =
+  | 'live_lecture'
+  | 'mosque_event'
+  | 'book_reading'
+  | 'online_study'
+  | 'other';
+
+export interface AwammEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: AwammCategory;
+  title: string;
+  source?: string;
+  durationMinutes?: number;
+  keyTakeaways: string;
+  tags?: string[];
+  linkedDonationId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type DonationType =
+  | 'mosque_charity'
+  | 'other_donation'
+  | 'goal_saving'
+  | 'goal_withdraw';
+
+export type DonationFrequency = 'one_time' | 'monthly';
+
+export interface DonationEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  type: DonationType;
+  title: string;
+  directAmount?: number;
+  foodAmount?: number;
+  amount: number;
+  frequency?: DonationFrequency;
+  goalId?: string;
+  note?: string;
+  linkedAwammId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SavingsGoalMilestone {
+  label: string;
+  amount: number;
+  perPerson?: number;
+  peopleCount?: number;
+}
+
+export interface SavingsGoal {
+  id: string;
+  name: string;
+  description?: string;
+  targetAmount: number;
+  isAnnual?: boolean;
+  stopWhenReached?: boolean;
+  perPerson?: number;
+  peopleCount?: number;
+  milestone?: SavingsGoalMilestone;
+  isPreset?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type SyncRecordType =
   | 'hifz'
   | 'bookmark'
   | 'read'
   | 'readHadith'
   | 'daily'
+  | 'awamm'
+  | 'donation'
+  | 'savingsGoal'
   | 'singleton';
 
 export interface SyncRecord {
@@ -302,5 +388,8 @@ export interface UserBackupPayload {
   hifzProgress: Record<string, HifzProgressEntry>;
   mushafPage?: MushafPageState;
   readingLog?: ReadingLog;
+  awammLogs?: AwammEntry[];
+  donationLogs?: DonationEntry[];
+  savingsGoals?: SavingsGoal[];
   customSurahNamesTh?: Record<string, string>;
 }

@@ -12,7 +12,9 @@ import {
   Headphones,
   ListChecks,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -29,15 +31,35 @@ import {
   getBookmarkAyahs,
   normalizeAyahNumbers,
 } from '../../lib/bookmarks';
-import { getMushafQcfPages, getSurah } from '../../lib/dataLoader';
+import {
+  getEnglishTranslation,
+  getMushafQcfPages,
+  getSurah,
+} from '../../lib/dataLoader';
 import {
   ensureQcfPageFont,
   getQcfFontFamily,
   isQcfPageFontLoaded,
 } from '../../lib/qcfFontLoader';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
-import type { AyahData, QcfPageData, SurahPayload, TranslationKey } from '../../types/models';
+import type {
+  AyahData,
+  EnglishTranslationKey,
+  EnglishTranslationPayload,
+  QcfPageData,
+  SurahPayload,
+  TranslationKey,
+} from '../../types/models';
 import { ReciterSelector } from '../shared/ReciterSelector';
+
+const ENGLISH_TRANSLATION_OPTIONS: Array<{
+  id: EnglishTranslationKey;
+  label: string;
+}> = [
+  { id: 'en_saheeh', label: 'EN: Saheeh International' },
+  { id: 'en_rowwad', label: 'EN: Rowwad Center' },
+  { id: 'en_hilali_khan', label: 'EN: Hilali & Khan' },
+];
 
 const JUZ_START_MAP: Array<{ juz: number; surah: number; ayah: number }> = [
   { juz: 1, surah: 1, ayah: 1 },
@@ -84,6 +106,8 @@ export function ReaderView() {
   const {
     settings,
     updateSettings,
+    isFullscreen,
+    toggleFullscreen,
     surahsIndex,
     lastRead,
     updateLastRead,
@@ -137,6 +161,8 @@ export function ReaderView() {
   const [rangeEndInput, setRangeEndInput] = useState(1);
   const [multiBookmarkNote, setMultiBookmarkNote] = useState('');
   const [highlightedAyahs, setHighlightedAyahs] = useState<Set<number>>(new Set());
+  const [englishPayload, setEnglishPayload] = useState<EnglishTranslationPayload | null>(null);
+  const [loadingEnglish, setLoadingEnglish] = useState(false);
 
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
 
@@ -203,6 +229,24 @@ export function ReaderView() {
       active = false;
     };
   }, [surahQcfPages]);
+
+  useEffect(() => {
+    if (!settings.compareTranslations) return;
+    let active = true;
+    setLoadingEnglish(true);
+    getEnglishTranslation(settings.englishTranslation)
+      .then((payload) => {
+        if (!active) return;
+        setEnglishPayload(payload);
+        setLoadingEnglish(false);
+      })
+      .catch(() => {
+        if (active) setLoadingEnglish(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings.compareTranslations, settings.englishTranslation]);
 
   useAyahViewportTracker(
     settings.autoTrackReading && !loading && Boolean(surahData),
@@ -291,35 +335,15 @@ export function ReaderView() {
     });
   }, [surahsIndex, searchQuery, onlySheikhAudio]);
 
-  const toggleTranslation = (key: TranslationKey) => {
-    const current = settings.activeTranslations;
-    if (current.includes(key)) {
-      if (current.length === 1) return; // keep at least one active
-      updateSettings({
-        activeTranslations: current.filter((k) => k !== key),
-        compareTranslations: false,
-      });
-    } else {
-      const next: TranslationKey[] = [...current, key];
-      updateSettings({
-        activeTranslations: next,
-        compareTranslations: next.length === 2,
-      });
-    }
+  const activeThaiTranslation: TranslationKey =
+    settings.activeTranslations[0] === 'th_rowwad' ? 'th_rowwad' : 'th_kfgqpc';
+
+  const selectThaiTranslation = (key: TranslationKey) => {
+    updateSettings({ activeTranslations: [key] });
   };
 
-  const toggleCompareMode = () => {
-    if (settings.compareTranslations) {
-      updateSettings({
-        compareTranslations: false,
-        activeTranslations: [settings.activeTranslations[0] ?? 'th_kfgqpc'],
-      });
-    } else {
-      updateSettings({
-        compareTranslations: true,
-        activeTranslations: ['th_kfgqpc', 'th_rowwad'],
-      });
-    }
+  const toggleEnglishCompare = () => {
+    updateSettings({ compareTranslations: !settings.compareTranslations });
   };
 
   const toggleTafsir = (ayahNum: number) => {
@@ -561,40 +585,68 @@ export function ReaderView() {
 
           {/* Translation controls */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <button
-              type="button"
-              onClick={() => toggleTranslation('th_kfgqpc')}
-              className={`min-h-[36px] rounded-lg border px-2.5 font-medium transition-colors ${
-                settings.activeTranslations.includes('th_kfgqpc')
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-              }`}
+            <div
+              className="inline-flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5"
+              role="group"
+              aria-label="เลือกคำแปลภาษาไทย"
             >
-              แปล: กษัตริย์ฟะฮัดฯ
-            </button>
+              <button
+                type="button"
+                onClick={() => selectThaiTranslation('th_kfgqpc')}
+                className={`min-h-[32px] rounded-md px-2.5 font-medium transition-colors ${
+                  activeThaiTranslation === 'th_kfgqpc'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                แปลไทย: กษัตริย์ฟะฮัดฯ
+              </button>
+              <button
+                type="button"
+                onClick={() => selectThaiTranslation('th_rowwad')}
+                className={`min-h-[32px] rounded-md px-2.5 font-medium transition-colors ${
+                  activeThaiTranslation === 'th_rowwad'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                ศูนย์ร็อยวาด
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => toggleTranslation('th_rowwad')}
-              className={`min-h-[36px] rounded-lg border px-2.5 font-medium transition-colors ${
-                settings.activeTranslations.includes('th_rowwad')
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-              }`}
-            >
-              แปล: ศูนย์ร็อยวาด
-            </button>
-            <button
-              type="button"
-              onClick={toggleCompareMode}
+              onClick={toggleEnglishCompare}
               className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 font-medium ${
                 settings.compareTranslations
                   ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
               }`}
+              title="เทียบคำแปลภาษาอังกฤษควบคู่กับภาษาไทย"
             >
               <Columns2 className="h-3.5 w-3.5" />
-              เทียบ 2 สำนวน
+              เทียบอังกฤษ
             </button>
+
+            {settings.compareTranslations && (
+              <select
+                aria-label="เลือกสำนวนแปลภาษาอังกฤษ"
+                value={settings.englishTranslation}
+                onChange={(e) =>
+                  updateSettings({
+                    englishTranslation: e.target.value as EnglishTranslationKey,
+                  })
+                }
+                className="min-h-[36px] rounded-lg border border-[var(--gold)]/60 bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                {ENGLISH_TRANSLATION_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               type="button"
               onClick={() => updateSettings({ showFootnotes: !settings.showFootnotes })}
@@ -624,6 +676,58 @@ export function ReaderView() {
               <span>เลือกบุ๊กมาร์กหลายอายะฮ์</span>
             </button>
             <ReciterSelector compact />
+
+            {isFullscreen && (
+              <div className="flex items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSettings({
+                      arabicFontSize: Math.max(20, settings.arabicFontSize - 2),
+                    })
+                  }
+                  className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  title="ลดขนาดตัวอักษรอาหรับ"
+                >
+                  ع-
+                </button>
+                <span className="px-1 text-[11px] tabular-nums text-[var(--text-muted)]">
+                  {settings.arabicFontSize}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSettings({
+                      arabicFontSize: Math.min(48, settings.arabicFontSize + 2),
+                    })
+                  }
+                  className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  title="เพิ่มขนาดตัวอักษรอาหรับ"
+                >
+                  ع+
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 font-medium transition-colors ${
+                isFullscreen
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+              }`}
+              title={isFullscreen ? 'ออกจากโหมดเต็มจอ (Esc)' : 'เปิดโหมดอ่านเต็มจอ'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {isFullscreen ? 'ออกจากเต็มจอ' : 'เต็มจอ'}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -857,8 +961,12 @@ export function ReaderView() {
                 const hifzStatus = getHifzStatus(`${surahData.number}:${ayah.number}`);
                 const tafsirOpen = openTafsirAyahs.has(ayah.number);
 
-                const showKfgqpc = settings.activeTranslations.includes('th_kfgqpc');
-                const showRowwad = settings.activeTranslations.includes('th_rowwad');
+                const showEnglishCompare = settings.compareTranslations;
+                const englishAyah =
+                  showEnglishCompare &&
+                  englishPayload?.id === settings.englishTranslation
+                    ? englishPayload.surahs[String(surahData.number)]?.[ayah.number - 1]
+                    : undefined;
 
                 return (
                   <article
@@ -1041,7 +1149,7 @@ export function ReaderView() {
                               <Fragment key={idx}>
                                 {idx > 0 ? ' ' : ''}
                                 <span
-                                  className={w.isEnd ? 'text-[var(--gold)]' : undefined}
+                                  className={w.isEnd ? 'text-[var(--ayah-marker)]' : undefined}
                                   style={{
                                     fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
                                   }}
@@ -1061,50 +1169,76 @@ export function ReaderView() {
                           style={{ fontSize: `${settings.arabicFontSize}px` }}
                         >
                           {ayah.arabic}{' '}
-                          <span className="mx-1 inline-block text-[0.78em] text-[var(--gold)]">
+                          <span className="mx-1 inline-block text-[0.78em] text-[var(--ayah-marker)]">
                             ﴿{toArabicDigits(ayah.number)}﴾
                           </span>
                         </div>
                       );
                     })()}
 
-                    {/* Thai Translations (Single or Side-by-Side Comparison) */}
+                    {/* Thai Translation (+ Optional English Comparison) */}
                     <div
                       className={`mt-4 grid gap-3 ${
-                        settings.compareTranslations && showKfgqpc && showRowwad
-                          ? 'md:grid-cols-2'
-                          : 'grid-cols-1'
+                        showEnglishCompare ? 'md:grid-cols-2' : 'grid-cols-1'
                       }`}
                       style={{ fontSize: `${settings.thaiFontSize}px` }}
                     >
-                      {showKfgqpc && (
-                        <div className="font-thai rounded-xl bg-[var(--bg-subtle)]/55 p-3">
-                          <div className="mb-1 text-[11px] font-semibold tracking-wide text-[var(--accent-text)]">
-                            สำนวนกษัตริย์ฟะฮัดฯ (สมาคมศิษย์เก่าอาหรับฯ)
-                          </div>
-                          <p className="m-0 text-[var(--text-primary)]">
-                            {ayah.translations.th_kfgqpc}
-                          </p>
+                      <div className="font-thai rounded-xl bg-[var(--bg-subtle)]/55 p-3">
+                        <div className="mb-1 text-[11px] font-semibold tracking-wide text-[var(--accent-text)]">
+                          {activeThaiTranslation === 'th_kfgqpc'
+                            ? 'สำนวนกษัตริย์ฟะฮัดฯ (สมาคมศิษย์เก่าอาหรับฯ)'
+                            : 'สำนวนศูนย์แปลร็อยวาด (Rowwad)'}
                         </div>
-                      )}
+                        <p className="m-0 text-[var(--text-primary)]">
+                          {activeThaiTranslation === 'th_kfgqpc'
+                            ? ayah.translations.th_kfgqpc
+                            : ayah.translations.th_rowwad}
+                        </p>
+                      </div>
 
-                      {showRowwad && (
-                        <div className="font-thai rounded-xl bg-[var(--bg-subtle)]/55 p-3">
+                      {showEnglishCompare && (
+                        <div
+                          dir="ltr"
+                          className="rounded-xl border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/70 p-3 text-left leading-relaxed"
+                        >
                           <div className="mb-1 text-[11px] font-semibold tracking-wide text-[var(--gold)]">
-                            สำนวนศูนย์แปลร็อยวาด (Rowwad)
+                            {ENGLISH_TRANSLATION_OPTIONS.find(
+                              (o) => o.id === settings.englishTranslation
+                            )?.label ?? 'English Translation'}
                           </div>
-                          <p className="m-0 text-[var(--text-primary)]">
-                            {ayah.translations.th_rowwad}
-                          </p>
+                          {loadingEnglish && !englishAyah ? (
+                            <p className="m-0 text-xs text-[var(--text-muted)]">
+                              Loading English translation...
+                            </p>
+                          ) : (
+                            <p className="m-0 text-[var(--text-primary)]">
+                              {englishAyah?.t ?? '—'}
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
 
-                    {/* Rowwad Footnotes */}
-                    {settings.showFootnotes && ayah.footnotes && (
-                      <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
-                        <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        <span className="leading-relaxed">{ayah.footnotes}</span>
+                    {/* Footnotes (Rowwad Thai + Selected English when comparing) */}
+                    {settings.showFootnotes && (ayah.footnotes || englishAyah?.f) && (
+                      <div className="mt-2.5 space-y-1.5">
+                        {ayah.footnotes && (
+                          <div className="flex items-start gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <span className="leading-relaxed">{ayah.footnotes}</span>
+                          </div>
+                        )}
+                        {showEnglishCompare && englishAyah?.f && (
+                          <div
+                            dir="ltr"
+                            className="flex items-start gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-left text-xs text-[var(--text-secondary)]"
+                          >
+                            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--gold)]" />
+                            <span className="leading-relaxed whitespace-pre-line">
+                              {englishAyah.f}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
 

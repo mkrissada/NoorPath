@@ -2,8 +2,11 @@ import type {
   AthkarCategory,
   AthkarDataset,
   AthkarDailyLog,
+  AthkarItem,
   AthkarMemoryStatus,
   AthkarStatsState,
+  AyahRangeSegment,
+  HifzProgressEntry,
 } from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
 import { getLocalDateKey } from './storage.ts';
@@ -106,6 +109,94 @@ export function updateAthkarMemoryStatus(
   };
 }
 
+/**
+ * Expands quran_refs segments into deduplicated "surah:ayah" keys.
+ */
+export function expandQuranRefs(refs?: AyahRangeSegment[]): string[] {
+  if (!refs || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const seg of refs) {
+    const start = Math.max(1, Math.floor(seg.from));
+    const end = Math.max(start, Math.floor(seg.to));
+    for (let a = start; a <= end; a++) {
+      const k = `${seg.surah}:${a}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        keys.push(k);
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Resolves the effective Azkar memorization status for an item, synchronizing
+ * with Quran/Hifz memorization when the item links to full Quran ayahs.
+ */
+export function getEffectiveAthkarMemoryStatus(
+  state: AthkarStatsState,
+  categoryId: string,
+  item: Pick<AthkarItem, 'id' | 'quran_refs'>,
+  hifzProgress?: Record<string, HifzProgressEntry>
+): AthkarMemoryStatus {
+  const stored = state.memoryStatus[athkarItemKey(categoryId, item.id)] ?? 'learning';
+  const linkedKeys = expandQuranRefs(item.quran_refs);
+  if (!hifzProgress || linkedKeys.length === 0) {
+    return stored;
+  }
+
+  let allMemorized = true;
+  let anyReview = false;
+  for (const k of linkedKeys) {
+    const entry = hifzProgress[k];
+    const valid = entry && !entry.deleted && entry.status !== 'none';
+    if (!valid || entry.status !== 'memorized') {
+      allMemorized = false;
+    }
+    if (valid && entry.status === 'review') {
+      anyReview = true;
+    }
+  }
+
+  if (allMemorized) return 'memorized';
+  if (stored === 'memorized') {
+    return anyReview ? 'review' : 'learning';
+  }
+  return stored;
+}
+
+/**
+ * Synchronizes memoryStatus across all Azkar items in the dataset that share
+ * any of the target Quran ayah keys.
+ */
+export function syncAthkarMemoryStatusForQuranRefs(
+  state: AthkarStatsState,
+  dataset: AthkarDataset | null,
+  targetKeys: string[],
+  status: AthkarMemoryStatus
+): AthkarStatsState {
+  if (!dataset || targetKeys.length === 0) return state;
+  const targetSet = new Set(targetKeys);
+  const nextMemoryStatus = { ...state.memoryStatus };
+  let changed = false;
+
+  for (const cat of dataset.categories) {
+    for (const it of cat.items) {
+      const refs = expandQuranRefs(it.quran_refs);
+      if (refs.length > 0 && refs.every((k) => targetSet.has(k))) {
+        const key = athkarItemKey(cat.id, it.id);
+        if (nextMemoryStatus[key] !== status) {
+          nextMemoryStatus[key] = status;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return changed ? { ...state, memoryStatus: nextMemoryStatus } : state;
+}
+
 function isDayActive(log: AthkarDailyLog | undefined): boolean {
   if (!log) return false;
   return (
@@ -166,7 +257,8 @@ const THAI_WEEKDAYS_MON_FIRST = [
 export function computeAthkarDashboardStats(
   state: AthkarStatsState,
   dataset: AthkarDataset | null,
-  todayKey = getLocalDateKey()
+  todayKey = getLocalDateKey(),
+  hifzProgress?: Record<string, HifzProgressEntry>
 ): AthkarDashboardStats {
   // 1. Streak calculation
   const activeDates = Object.keys(state.daily)
@@ -239,7 +331,7 @@ export function computeAthkarDashboardStats(
     let catRev = 0;
     let catLearn = 0;
     for (const item of cat.items) {
-      const status = state.memoryStatus[athkarItemKey(cat.id, item.id)] ?? 'learning';
+      const status = getEffectiveAthkarMemoryStatus(state, cat.id, item, hifzProgress);
       if (status === 'memorized') catMem++;
       else if (status === 'review') catRev++;
       else catLearn++;

@@ -1,5 +1,6 @@
 import {
   Award,
+  BookOpen,
   Brain,
   Check,
   CheckCircle2,
@@ -10,20 +11,24 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   athkarItemKey,
   computeAthkarDashboardStats,
+  expandQuranRefs,
+  getEffectiveAthkarMemoryStatus,
   loadAthkarStats,
   recordAthkarTap,
   saveAthkarStats,
+  syncAthkarMemoryStatusForQuranRefs,
   updateAthkarMemoryStatus,
 } from '../../lib/athkarStats';
 import { getAthkarDataset } from '../../lib/dataLoader';
 import type {
   AthkarCategory,
   AthkarDataset,
+  AthkarItem,
   AthkarMemoryStatus,
   AthkarStatsState,
 } from '../../types/models';
@@ -95,7 +100,13 @@ function itemKey(categoryId: string, itemId: number): string {
 }
 
 export function AthkarView() {
-  const { settings, updateSettings } = useApp();
+  const {
+    settings,
+    updateSettings,
+    hifzProgress,
+    setHifzStatusBatch,
+    recordQuranAyahsReadFromAzkar,
+  } = useApp();
   const [dataset, setDataset] = useState<AthkarDataset | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +115,7 @@ export function AthkarView() {
   const [counts, setCounts] = useState<Record<string, number>>(loadCounts);
   const [stats, setStats] = useState<AthkarStatsState>(loadAthkarStats);
   const [revealedFullCards, setRevealedFullCards] = useState<Record<string, boolean>>({});
+  const didBackfillHifzRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -153,9 +165,35 @@ export function AthkarView() {
   }, [categories, prefs.selectedCategoryId]);
 
   const summaryStats = useMemo(
-    () => computeAthkarDashboardStats(stats, dataset),
-    [stats, dataset]
+    () => computeAthkarDashboardStats(stats, dataset, undefined, hifzProgress),
+    [stats, dataset, hifzProgress]
   );
+
+  // One-time backfill if an Azkar item with quran_refs was already memorized prior to sync support
+  useEffect(() => {
+    if (!dataset || didBackfillHifzRef.current) return;
+    didBackfillHifzRef.current = true;
+    const keysToMark: string[] = [];
+    for (const cat of dataset.categories) {
+      for (const item of cat.items) {
+        const linked = expandQuranRefs(item.quran_refs);
+        if (linked.length === 0) continue;
+        const stored = stats.memoryStatus[athkarItemKey(cat.id, item.id)];
+        if (stored === 'memorized') {
+          const allUnset = linked.every((k) => {
+            const entry = hifzProgress[k];
+            return !entry || entry.deleted || entry.status === 'none';
+          });
+          if (allUnset) {
+            keysToMark.push(...linked);
+          }
+        }
+      }
+    }
+    if (keysToMark.length > 0) {
+      setHifzStatusBatch(Array.from(new Set(keysToMark)), 'memorized');
+    }
+  }, [dataset, stats.memoryStatus, hifzProgress, setHifzStatusBatch]);
 
   const getRemaining = useCallback(
     (categoryId: string, itemId: number, defaultRepeat: number): number => {
@@ -167,8 +205,8 @@ export function AthkarView() {
   );
 
   const handleCompleteItem = useCallback(
-    (category: AthkarCategory, itemId: number) => {
-      const key = itemKey(category.id, itemId);
+    (category: AthkarCategory, item: AthkarItem) => {
+      const key = itemKey(category.id, item.id);
       const current = counts[key];
       if (current === 0) return;
 
@@ -183,10 +221,15 @@ export function AthkarView() {
       });
 
       setStats((prev) =>
-        recordAthkarTap(prev, category, itemId, 0, allCompleted)
+        recordAthkarTap(prev, category, item.id, 0, allCompleted)
       );
+
+      const linkedKeys = expandQuranRefs(item.quran_refs);
+      if (linkedKeys.length > 0) {
+        recordQuranAyahsReadFromAzkar(linkedKeys, item.repeat);
+      }
     },
-    [counts]
+    [counts, recordQuranAyahsReadFromAzkar]
   );
 
   const handleResetItem = useCallback(
@@ -208,12 +251,21 @@ export function AthkarView() {
   }, []);
 
   const handleMemoryStatusChange = useCallback(
-    (categoryId: string, itemId: number, status: AthkarMemoryStatus) => {
-      setStats((prev) => updateAthkarMemoryStatus(prev, categoryId, itemId, status));
-      const k = athkarItemKey(categoryId, itemId);
+    (categoryId: string, item: AthkarItem, status: AthkarMemoryStatus) => {
+      const linkedKeys = expandQuranRefs(item.quran_refs);
+      setStats((prev) => {
+        const updated = updateAthkarMemoryStatus(prev, categoryId, item.id, status);
+        return linkedKeys.length > 0
+          ? syncAthkarMemoryStatusForQuranRefs(updated, dataset, linkedKeys, status)
+          : updated;
+      });
+      if (linkedKeys.length > 0) {
+        setHifzStatusBatch(linkedKeys, status);
+      }
+      const k = athkarItemKey(categoryId, item.id);
       setRevealedFullCards((prev) => ({ ...prev, [k]: false }));
     },
-    []
+    [dataset, setHifzStatusBatch]
   );
 
   const adjustArabicSize = (delta: number) => {
@@ -462,8 +514,13 @@ export function AthkarView() {
           const isDone = remaining === 0;
           const k = athkarItemKey(activeCategory.id, item.id);
           const readCount = stats.readCounts[k] ?? 0;
-          const memStatus: AthkarMemoryStatus =
-            stats.memoryStatus[k] ?? 'learning';
+          const memStatus: AthkarMemoryStatus = getEffectiveAthkarMemoryStatus(
+            stats,
+            activeCategory.id,
+            item,
+            hifzProgress
+          );
+          const hasQuranSync = Boolean(item.quran_refs && item.quran_refs.length > 0);
           const forceFullText = Boolean(revealedFullCards[k]);
           const isMaskActive =
             !forceFullText &&
@@ -503,6 +560,15 @@ export function AthkarView() {
                         อ่านครบ {readCount} ครั้ง
                       </span>
                     )}
+                    {hasQuranSync && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--gold-soft)]/75 px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]"
+                        title="การท่องจำเชื่อมโยงกับอัลกุรอาน และเมื่ออ่านบทนี้จะนับเพิ่มในสถิติอัลกุรอานด้วย"
+                      >
+                        <BookOpen className="h-3 w-3 text-[var(--gold)]" />
+                        ซิงก์อัลกุรอาน
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -522,7 +588,7 @@ export function AthkarView() {
                           onClick={() =>
                             handleMemoryStatusChange(
                               activeCategory.id,
-                              item.id,
+                              item,
                               lvl.id
                             )
                           }
@@ -591,13 +657,13 @@ export function AthkarView() {
                 </div>
               ) : (
                 <div
-                  onClick={() => handleCompleteItem(activeCategory, item.id)}
+                  onClick={() => handleCompleteItem(activeCategory, item)}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      handleCompleteItem(activeCategory, item.id);
+                      handleCompleteItem(activeCategory, item);
                     }
                   }}
                   aria-label={`บันทึกว่าอ่าน ${item.title_th || 'บทอัซการ'} แล้ว (${item.repeat} ครั้ง)`}
@@ -659,7 +725,7 @@ export function AthkarView() {
                 {/* Single-tap Checkmark Button */}
                 <button
                   type="button"
-                  onClick={() => handleCompleteItem(activeCategory, item.id)}
+                  onClick={() => handleCompleteItem(activeCategory, item)}
                   disabled={isDone}
                   className={`flex min-h-[52px] min-w-[152px] shrink-0 items-center justify-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-bold transition-all active:scale-95 ${
                     isDone
