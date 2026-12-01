@@ -89,7 +89,7 @@ export function SettingsView() {
 
   const handleSyncNowClick = async () => {
     setSyncMessage(null);
-    const res = await syncNow();
+    const res = await syncNow({ full: true });
     if (res.ok) {
       setSyncMessage(
         `ซิงก์สำเร็จ — ส่งออก ${res.pushedCount} รายการ / รับเข้า ${res.pulledCount} รายการ`
@@ -407,8 +407,9 @@ export function SettingsView() {
         </div>
 
         <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          เก็บสถิติการอ่าน ท่องจำ ฮะดีษ และบุ๊กมาร์กไว้ใน Google Sheet ส่วนตัวของคุณ เพื่อซิงก์ข้าม iPad
-          และมือถือ (URL และ Token เก็บเฉพาะในเครื่องนี้ ไม่ฝังในโค้ด)
+          เก็บสถิติการอ่าน ท่องจำ ฮะดีษ บุ๊กมาร์ก และข้อมูล Awamm+ (บันทึกการเรียนรู้ การบริจาค
+          และเป้าหมายสะสม) ไว้ใน Google Sheet ส่วนตัวของคุณ เพื่อซิงก์ข้าม iPad และมือถือ (URL และ Token
+          เก็บเฉพาะในเครื่องนี้ ไม่ฝังในโค้ด)
         </p>
 
         <div className="flex flex-wrap gap-4 text-xs text-[var(--text-primary)]">

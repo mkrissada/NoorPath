@@ -270,7 +270,7 @@ export function DashboardView() {
             <button
               type="button"
               disabled={syncState.status === 'syncing'}
-              onClick={() => void syncNow()}
+              onClick={() => void syncNow({ full: true })}
               className="inline-flex min-h-[30px] items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
             >
               <RefreshCw

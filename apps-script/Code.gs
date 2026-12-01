@@ -33,9 +33,11 @@ function ensureSheets_() {
   let recSheet = ss.getSheetByName(RECORDS_SHEET);
   if (!recSheet) {
     recSheet = ss.insertSheet(RECORDS_SHEET);
-    recSheet.appendRow(['key', 'type', 'value', 'updatedAt', 'deviceId', 'deleted']);
+    recSheet.appendRow(['key', 'type', 'value', 'updatedAt', 'deviceId', 'deleted', 'syncedAt']);
     recSheet.setFrozenRows(1);
-    recSheet.getRange('A1:F1').setFontWeight('bold');
+    recSheet.getRange('A1:G1').setFontWeight('bold');
+  } else if (!String(recSheet.getRange('G1').getValue() || '').trim()) {
+    recSheet.getRange('G1').setValue('syncedAt').setFontWeight('bold');
   }
 
   let sumSheet = ss.getSheetByName(SUMMARY_SHEET);
@@ -66,7 +68,7 @@ function ensureSheets_() {
 function readAllRecords_(recSheet) {
   const lastRow = recSheet.getLastRow();
   if (lastRow < 2) return [];
-  const values = recSheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  const values = recSheet.getRange(2, 1, lastRow - 1, 7).getValues();
   const out = [];
   for (let i = 0; i < values.length; i++) {
     const row = values[i];
@@ -85,6 +87,7 @@ function readAllRecords_(recSheet) {
       updatedAt: Number(row[3] || 0),
       deviceId: String(row[4] || ''),
       deleted: row[5] === true || String(row[5]).toUpperCase() === 'TRUE',
+      syncedAt: Number(row[6] || 0),
     });
   }
   return out;
@@ -108,7 +111,7 @@ function doGet(e) {
     }
     const since = Number(params.since || 0);
     const records = readAllRecords_(recSheet).filter(function (r) {
-      return r.updatedAt > since;
+      return Math.max(r.updatedAt, r.syncedAt || 0) > since;
     });
     return jsonOut_({ ok: true, serverTime: now, records: records });
   } catch (err) {
@@ -137,14 +140,16 @@ function doPost(e) {
     const returnPull = body.pull === true;
 
     const lastRow = recSheet.getLastRow();
-    const existingValues = lastRow >= 2 ? recSheet.getRange(2, 1, lastRow - 1, 6).getValues() : [];
+    const existingValues = lastRow >= 2 ? recSheet.getRange(2, 1, lastRow - 1, 7).getValues() : [];
     const rowIndexByKey = {};
     for (let i = 0; i < existingValues.length; i++) {
       const k = String(existingValues[i][0] || '');
       if (k) rowIndexByKey[k] = i;
     }
 
+    const now = Date.now();
     let applied = 0;
+    let existingDirty = false;
     const toAppend = [];
     for (let i = 0; i < incoming.length; i++) {
       const rec = incoming[i];
@@ -158,14 +163,25 @@ function doPost(e) {
         updatedAt,
         String(rec.deviceId || body.deviceId || ''),
         Boolean(rec.deleted),
+        now,
       ];
 
       if (Object.prototype.hasOwnProperty.call(rowIndexByKey, key)) {
         const idx = rowIndexByKey[key];
-        const prevUpdatedAt = Number(existingValues[idx][3] || 0);
-        if (updatedAt >= prevUpdatedAt) {
-          existingValues[idx] = rowData;
-          applied++;
+        if (idx < existingValues.length) {
+          const prevUpdatedAt = Number(existingValues[idx][3] || 0);
+          if (updatedAt >= prevUpdatedAt) {
+            existingValues[idx] = rowData;
+            existingDirty = true;
+            applied++;
+          }
+        } else {
+          const appendIdx = idx - existingValues.length;
+          const prevUpdatedAt = Number(toAppend[appendIdx][3] || 0);
+          if (updatedAt >= prevUpdatedAt) {
+            toAppend[appendIdx] = rowData;
+            applied++;
+          }
         }
       } else {
         rowIndexByKey[key] = existingValues.length + toAppend.length;
@@ -174,14 +190,13 @@ function doPost(e) {
       }
     }
 
-    if (existingValues.length > 0 && applied > 0) {
-      recSheet.getRange(2, 1, existingValues.length, 6).setValues(existingValues);
+    if (existingValues.length > 0 && existingDirty) {
+      recSheet.getRange(2, 1, existingValues.length, 7).setValues(existingValues);
     }
     if (toAppend.length > 0) {
-      recSheet.getRange(2 + existingValues.length, 1, toAppend.length, 6).setValues(toAppend);
+      recSheet.getRange(2 + existingValues.length, 1, toAppend.length, 7).setValues(toAppend);
     }
 
-    const now = Date.now();
     sumSheet.getRange('B9:B10').setValues([
       [deviceLabel],
       [Utilities.formatDate(new Date(now), Session.getScriptTimeZone() || 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss')],
@@ -203,10 +218,11 @@ function doPost(e) {
           updatedAt: Number(row[3] || 0),
           deviceId: String(row[4] || ''),
           deleted: row[5] === true || String(row[5]).toUpperCase() === 'TRUE',
+          syncedAt: Number(row[6] || 0),
         };
       });
       response.records = all.filter(function (r) {
-        return r.updatedAt > since;
+        return Math.max(r.updatedAt, r.syncedAt || 0) > since;
       });
     }
     return jsonOut_(response);

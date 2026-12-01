@@ -283,6 +283,7 @@ export interface SyncConfig {
   deviceName: string;
   lastSyncedAt: number;
   lastPulledAt: number;
+  syncSchemaVersion?: number;
 }
 
 export type AwammCategory =

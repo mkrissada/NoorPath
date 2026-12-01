@@ -13,6 +13,7 @@ import {
   validateGoalContribution,
 } from '../lib/donationStats';
 import {
+  CURRENT_SYNC_SCHEMA_VERSION,
   exportUserData,
   getLocalDateKey,
   importUserData,
@@ -43,6 +44,7 @@ import {
 } from '../lib/storage';
 import {
   type LocalSyncState,
+  type SyncNowOptions,
   type SyncRunResult,
   buildInitialOutboxFromLocalState,
   enqueueSyncRecords,
@@ -171,7 +173,7 @@ interface AppContextValue {
   syncConfig: SyncConfig;
   updateSyncConfig: (patch: Partial<SyncConfig>) => void;
   syncState: SyncStateSnapshot;
-  syncNow: () => Promise<SyncRunResult>;
+  syncNow: (options?: SyncNowOptions) => Promise<SyncRunResult>;
   pingSync: (
     webAppUrl?: string,
     token?: string
@@ -344,7 +346,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const syncNow = useCallback(async (): Promise<SyncRunResult> => {
+  const syncNow = useCallback(async (options?: SyncNowOptions): Promise<SyncRunResult> => {
     if (syncInFlightRef.current) {
       return {
         ok: false,
@@ -361,7 +363,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     syncInFlightRef.current = true;
     setSyncState((prev) => ({ ...prev, status: 'syncing', lastError: null }));
     try {
-      const res = await runSyncNow(syncConfigRef.current, localStateRef.current);
+      const res = await runSyncNow(syncConfigRef.current, localStateRef.current, options);
       if (res.ok) {
         if (res.stateChanged) {
           setHifzProgress(res.mergedState.hifzProgress);
@@ -391,6 +393,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateSyncConfig({
           lastSyncedAt: syncedAt,
           lastPulledAt: res.nextLastPulledAt,
+          syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
         });
         setSyncState({
           status: 'idle',

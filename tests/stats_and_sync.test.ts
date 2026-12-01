@@ -5,21 +5,29 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computeContentStats, computePersonalStats } from '../src/lib/stats.ts';
 import {
+  CURRENT_SYNC_SCHEMA_VERSION,
   DEFAULT_SETTINGS,
+  STORAGE_KEYS,
   createEmptyReadingLog,
   exportUserData,
   getLocalDateKey,
   importUserData,
+  loadSyncConfig,
   saveSyncConfig,
 } from '../src/lib/storage.ts';
 import {
   buildInitialOutboxFromLocalState,
+  makeAwammRecord,
   makeBookmarkRecord,
+  makeDonationRecord,
   makeHifzRecord,
+  makeSavingsGoalRecord,
   mergeRemoteRecords,
+  syncNow,
   type LocalSyncState,
 } from '../src/lib/sync.ts';
-import type { JuzInfo, MushafPageInfo, SurahMeta } from '../src/types/models.ts';
+import { APPS_SCRIPT_CODE } from '../src/lib/syncCodeTemplate.ts';
+import type { JuzInfo, MushafPageInfo, SurahMeta, SyncRecord } from '../src/types/models.ts';
 
 function createMockLocalStorage(): Storage {
   const store = new Map<string, string>();
@@ -402,4 +410,274 @@ test('QCF V2 dataset and 604 offline woff2 font files are complete and valid', (
     const buf = fs.readFileSync(path.join(rootDir, rel));
     assert.equal(buf.subarray(0, 4).toString('ascii'), 'wOF2', `${rel} must be valid wOFF2`);
   }
+});
+
+test('loadSyncConfig migrates v1 to CURRENT_SYNC_SCHEMA_VERSION by resetting lastPulledAt once', () => {
+  const prevStorage = globalThis.localStorage;
+  const mockStorage = createMockLocalStorage();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // Legacy v1 config (no syncSchemaVersion) with non-zero lastPulledAt
+    mockStorage.setItem(
+      STORAGE_KEYS.SYNC_CONFIG,
+      JSON.stringify({
+        enabled: true,
+        autoSync: true,
+        webAppUrl: 'https://script.google.com/macros/s/TEST/exec',
+        token: 'tok-1',
+        deviceId: 'ipad-1',
+        deviceName: 'iPad',
+        lastSyncedAt: 900000,
+        lastPulledAt: 900000,
+      })
+    );
+
+    const migrated = loadSyncConfig();
+    assert.equal(migrated.syncSchemaVersion, CURRENT_SYNC_SCHEMA_VERSION);
+    assert.equal(migrated.lastPulledAt, 0);
+    assert.equal(migrated.lastSyncedAt, 900000);
+
+    // Subsequent loads with current version preserve lastPulledAt
+    saveSyncConfig({
+      ...migrated,
+      lastPulledAt: 950000,
+      syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+    });
+    const reloaded = loadSyncConfig();
+    assert.equal(reloaded.syncSchemaVersion, CURRENT_SYNC_SCHEMA_VERSION);
+    assert.equal(reloaded.lastPulledAt, 950000);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('syncNow({ full: true }) recovers older Awamm+ records and pushes only missing/newer local records', async () => {
+  const prevStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  const remoteRecords: SyncRecord[] = [
+    // Older Awamm+, Donation, and SavingsGoal created before iPad's lastPulledAt (500_000)
+    makeAwammRecord(
+      'aw-remote-old',
+      {
+        id: 'aw-remote-old',
+        date: '2026-11-20',
+        category: 'live_lecture',
+        title: 'คุฏบะฮ์ย้อนหลัง',
+        keyTakeaways: 'เนื้อหาสำคัญ',
+        createdAt: 100000,
+        updatedAt: 100000,
+      },
+      'pc',
+      100000
+    ),
+    makeDonationRecord(
+      'don-remote-old',
+      {
+        id: 'don-remote-old',
+        date: '2026-11-21',
+        type: 'other_donation',
+        title: 'ซอดาเกาะฮ์',
+        amount: 500,
+        frequency: 'one_time',
+        createdAt: 120000,
+        updatedAt: 120000,
+      },
+      'pc',
+      120000
+    ),
+    makeSavingsGoalRecord(
+      'goal-custom-remote',
+      {
+        id: 'goal-custom-remote',
+        name: 'วากัฟมัสยิด',
+        targetAmount: 10000,
+        createdAt: 130000,
+        updatedAt: 130000,
+      },
+      'pc',
+      130000
+    ),
+    // Remote already has matching daily count and newer deleted tombstone for aw-deleted
+    {
+      key: 'daily:2026-11-19:ipad-1',
+      type: 'daily',
+      value: { count: 12 },
+      updatedAt: 50000,
+      deviceId: 'ipad-1',
+      deleted: false,
+    },
+    makeAwammRecord('aw-deleted-remote', null, 'pc', 400000),
+    // Remote has an older version of aw-local-newer
+    makeAwammRecord(
+      'aw-local-newer',
+      {
+        id: 'aw-local-newer',
+        date: '2026-11-25',
+        category: 'book_reading',
+        title: 'ฉบับเก่า',
+        keyTakeaways: 'เดิม',
+        createdAt: 200000,
+        updatedAt: 200000,
+      },
+      'pc',
+      200000
+    ),
+  ];
+
+  const fetchCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+    fetchCalls.push({ url, method, body });
+
+    if (method === 'GET') {
+      const parsed = new URL(url);
+      const since = Number(parsed.searchParams.get('since') ?? 0);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          serverTime: 800000,
+          records: remoteRecords.filter((r) => r.updatedAt > since),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        serverTime: 800500,
+        applied: Array.isArray(body?.records) ? body.records.length : 0,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const local: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: {
+        ...createEmptyReadingLog(),
+        dailyByDevice: { '2026-11-19': { 'ipad-1': 12 } },
+      },
+      awammEntries: [
+        {
+          id: 'aw-local-missing',
+          date: '2026-12-01',
+          category: 'online_study',
+          title: 'บันทึกใหม่บนเครื่อง',
+          keyTakeaways: 'ยังไม่เคยขึ้นชีต',
+          createdAt: 300000,
+          updatedAt: 300000,
+        },
+        {
+          id: 'aw-local-newer',
+          date: '2026-11-25',
+          category: 'book_reading',
+          title: 'ฉบับแก้ไขใหม่',
+          keyTakeaways: 'อัปเดตแล้ว',
+          createdAt: 200000,
+          updatedAt: 600000,
+        },
+        {
+          id: 'aw-deleted-remote',
+          date: '2026-11-18',
+          category: 'other',
+          title: 'ถูกลบจากเครื่องอื่นแล้ว',
+          keyTakeaways: 'ไม่ควรถูกส่งซ้ำ',
+          createdAt: 100000,
+          updatedAt: 100000,
+        },
+      ],
+      donationEntries: [],
+      savingsGoals: [],
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+
+    const config = {
+      enabled: true,
+      autoSync: true,
+      webAppUrl: 'https://script.google.com/macros/s/TEST/exec',
+      token: 'secret-token',
+      deviceId: 'ipad-1',
+      deviceName: 'iPad',
+      lastSyncedAt: 500000,
+      lastPulledAt: 500000,
+      syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+    };
+
+    // Incremental sync uses since = 500_000 - 60_000 = 440_000 and misses older Awamm+ records
+    const incRes = await syncNow(config, local);
+    assert.equal(incRes.ok, true);
+    assert.equal(incRes.pulledCount, 0);
+    assert.match(fetchCalls[0].url, /since=440000/);
+
+    // Full sync pulls with since=0, recovers older Awamm+/donation/savingsGoal, deletes aw-deleted-remote,
+    // and pushes only aw-local-missing & aw-local-newer (not historical daily or deleted record)
+    fetchCalls.length = 0;
+    const fullRes = await syncNow(config, local, { full: true });
+    assert.equal(fullRes.ok, true);
+    assert.equal(fullRes.stateChanged, true);
+    assert.equal(fullRes.pulledCount, remoteRecords.length);
+    assert.equal(fullRes.nextLastPulledAt, 800000);
+    assert.match(fetchCalls[0].url, /since=0/);
+
+    assert.ok(fullRes.mergedState.awammEntries?.some((e) => e.id === 'aw-remote-old'));
+    assert.ok(fullRes.mergedState.awammEntries?.some((e) => e.id === 'aw-local-missing'));
+    assert.equal(
+      fullRes.mergedState.awammEntries?.find((e) => e.id === 'aw-local-newer')?.title,
+      'ฉบับแก้ไขใหม่'
+    );
+    assert.equal(
+      fullRes.mergedState.awammEntries?.some((e) => e.id === 'aw-deleted-remote'),
+      false
+    );
+    assert.ok(fullRes.mergedState.donationEntries?.some((e) => e.id === 'don-remote-old'));
+    assert.ok(fullRes.mergedState.savingsGoals?.some((g) => g.id === 'goal-custom-remote'));
+
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[1].method, 'POST');
+    const pushedRecords = (fetchCalls[1].body?.records ?? []) as SyncRecord[];
+    const pushedKeys = pushedRecords.map((r) => r.key).sort();
+    assert.deepEqual(pushedKeys, ['awamm:aw-local-missing', 'awamm:aw-local-newer']);
+    assert.equal(fullRes.pushedCount, 2);
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('apps-script/Code.gs and syncCodeTemplate.ts match and track server syncedAt', () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const codeGs = fs.readFileSync(path.join(rootDir, 'apps-script', 'Code.gs'), 'utf8');
+  assert.equal(
+    codeGs.replace(/\r\n/g, '\n').trim(),
+    APPS_SCRIPT_CODE.replace(/\r\n/g, '\n').trim(),
+    'apps-script/Code.gs and APPS_SCRIPT_CODE must stay identical'
+  );
+  assert.ok(codeGs.includes("'syncedAt'"));
+  assert.ok(codeGs.includes('Math.max(r.updatedAt, r.syncedAt || 0) > since'));
 });

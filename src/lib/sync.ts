@@ -49,6 +49,10 @@ export interface SyncRunResult {
   pendingCount: number;
 }
 
+export interface SyncNowOptions {
+  full?: boolean;
+}
+
 const BATCH_SIZE = 400;
 
 export function makeHifzRecord(
@@ -315,6 +319,95 @@ export function buildInitialOutboxFromLocalState(
   }
 
   return records;
+}
+
+function makeTombstoneRecord(
+  key: string,
+  ts: number,
+  deviceId: string
+): SyncRecord | null {
+  if (key.startsWith('hifz:')) {
+    return makeHifzRecord(key.slice('hifz:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('bookmark:')) {
+    return makeBookmarkRecord(key.slice('bookmark:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('awamm:')) {
+    return makeAwammRecord(key.slice('awamm:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('donation:')) {
+    return makeDonationRecord(key.slice('donation:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('savingsGoal:')) {
+    return makeSavingsGoalRecord(key.slice('savingsGoal:'.length), null, deviceId, ts);
+  }
+  return null;
+}
+
+export function computeMissingOrNewerLocalRecords(
+  local: LocalSyncState,
+  remoteRecords: SyncRecord[],
+  deviceId: string,
+  alreadyPushedKeys?: Set<string>
+): SyncRecord[] {
+  const remoteByKey = new Map<string, SyncRecord>();
+  for (const rec of remoteRecords) {
+    if (!rec || typeof rec.key !== 'string') continue;
+    const prev = remoteByKey.get(rec.key);
+    if (!prev || (rec.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+      remoteByKey.set(rec.key, rec);
+    }
+  }
+
+  const out: SyncRecord[] = [];
+  const emittedKeys = new Set<string>();
+  const localRecords = buildInitialOutboxFromLocalState(local, deviceId);
+
+  for (const rec of localRecords) {
+    if (alreadyPushedKeys?.has(rec.key)) continue;
+    const remote = remoteByKey.get(rec.key);
+    if (!remote) {
+      out.push(rec);
+      emittedKeys.add(rec.key);
+      continue;
+    }
+
+    if (rec.type === 'daily') {
+      const localCount =
+        typeof (rec.value as { count?: number } | null)?.count === 'number'
+          ? (rec.value as { count: number }).count
+          : 0;
+      const remoteCount =
+        !remote.deleted && typeof (remote.value as { count?: number } | null)?.count === 'number'
+          ? (remote.value as { count: number }).count
+          : 0;
+      if (localCount > remoteCount) {
+        out.push(rec);
+        emittedKeys.add(rec.key);
+      }
+      continue;
+    }
+
+    if (rec.updatedAt > (remote.updatedAt ?? 0)) {
+      out.push(rec);
+      emittedKeys.add(rec.key);
+    }
+  }
+
+  for (const [key, tombstoneTs] of Object.entries(local.tombstones ?? {})) {
+    if (alreadyPushedKeys?.has(key) || emittedKeys.has(key)) continue;
+    const remote = remoteByKey.get(key);
+    if (!remote || remote.deleted) continue;
+    if (tombstoneTs > (remote.updatedAt ?? 0)) {
+      const delRec = makeTombstoneRecord(key, tombstoneTs, deviceId);
+      if (delRec) {
+        out.push(delRec);
+        emittedKeys.add(key);
+      }
+    }
+  }
+
+  return out;
 }
 
 export function mergeRemoteRecords(
@@ -631,7 +724,8 @@ export async function pingSyncEndpoint(
 
 export async function syncNow(
   config: SyncConfig,
-  currentLocal: LocalSyncState
+  currentLocal: LocalSyncState,
+  options?: SyncNowOptions
 ): Promise<SyncRunResult> {
   const url = config.webAppUrl.trim();
   const tok = config.token.trim();
@@ -665,23 +759,16 @@ export async function syncNow(
   }
 
   try {
-    // On first sync from a device, seed outbox with existing local data without clobbering newer outbox edits
-    if (config.lastPulledAt === 0) {
-      const seed = buildInitialOutboxFromLocalState(currentLocal, config.deviceId);
-      for (const rec of seed) {
-        if (!pendingOutbox[rec.key]) {
-          pendingOutbox[rec.key] = rec;
-        }
-      }
-      saveSyncOutbox(pendingOutbox);
-    }
-
+    const isFullSync = Boolean(options?.full) || config.lastPulledAt === 0;
+    const since = isFullSync ? 0 : Math.max(0, config.lastPulledAt - 60_000);
     const recordsToPush = Object.values(pendingOutbox);
-    const since = Math.max(0, config.lastPulledAt - 60_000);
+    const pushedKeys = new Set<string>(recordsToPush.map((r) => r.key));
     let serverTime = Date.now();
+    let pullServerTime = serverTime;
     let pulledRecords: SyncRecord[] = [];
     let pushedCount = 0;
 
+    // Step 1: Push pending outbox (if any) and pull remote records since `since`
     if (recordsToPush.length === 0) {
       const sep = url.includes('?') ? '&' : '?';
       const res = await fetch(
@@ -693,6 +780,7 @@ export async function syncNow(
         throw new Error(data.error || 'ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ');
       }
       serverTime = data.serverTime ?? serverTime;
+      pullServerTime = serverTime;
       pulledRecords = data.records ?? [];
     } else {
       for (let i = 0; i < recordsToPush.length; i += BATCH_SIZE) {
@@ -718,8 +806,11 @@ export async function syncNow(
         }
         serverTime = data.serverTime ?? serverTime;
         pushedCount += chunk.length;
-        if (isLast && Array.isArray(data.records)) {
-          pulledRecords = data.records;
+        if (isLast) {
+          pullServerTime = serverTime;
+          if (Array.isArray(data.records)) {
+            pulledRecords = data.records;
+          }
         }
       }
 
@@ -734,6 +825,38 @@ export async function syncNow(
       saveSyncOutbox(freshOutbox);
     }
 
+    // Step 2 (Full Sync only): Push local records missing from remote or newer than remote
+    if (isFullSync) {
+      const missingOrNewer = computeMissingOrNewerLocalRecords(
+        currentLocal,
+        pulledRecords,
+        config.deviceId,
+        pushedKeys
+      );
+      for (let i = 0; i < missingOrNewer.length; i += BATCH_SIZE) {
+        const chunk = missingOrNewer.slice(i, i + BATCH_SIZE);
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          redirect: 'follow',
+          body: JSON.stringify({
+            token: tok,
+            deviceId: config.deviceId,
+            deviceName: config.deviceName,
+            records: chunk,
+            pull: false,
+          }),
+        });
+        const data = (await res.json()) as AppsScriptResponse;
+        if (!data.ok) {
+          throw new Error(data.error || 'ส่งข้อมูลไป Google Sheets ไม่สำเร็จ');
+        }
+        serverTime = data.serverTime ?? serverTime;
+        pushedCount += chunk.length;
+      }
+    }
+
+    // Step 3: Merge pulled records into local state
     const { next, changed } = mergeRemoteRecords(currentLocal, pulledRecords);
     if (changed) {
       saveSyncTombstones(next.tombstones);
@@ -746,7 +869,7 @@ export async function syncNow(
       pulledCount: pulledRecords.length,
       mergedState: next,
       stateChanged: changed,
-      nextLastPulledAt: serverTime,
+      nextLastPulledAt: pullServerTime,
       pendingCount: Object.keys(loadSyncOutbox()).length,
     };
   } catch (err) {

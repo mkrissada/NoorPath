@@ -644,9 +644,17 @@ function detectDefaultDeviceName(): string {
   return 'อุปกรณ์ของฉัน';
 }
 
+export const CURRENT_SYNC_SCHEMA_VERSION = 2;
+
 export function loadSyncConfig(): SyncConfig {
   const saved = readJson<Partial<SyncConfig>>(STORAGE_KEYS.SYNC_CONFIG, {});
   const hasDeviceId = typeof saved.deviceId === 'string' && saved.deviceId.trim().length > 0;
+  const savedVersion =
+    typeof saved.syncSchemaVersion === 'number' && Number.isFinite(saved.syncSchemaVersion)
+      ? saved.syncSchemaVersion
+      : 1;
+  const needsSchemaMigration = savedVersion < CURRENT_SYNC_SCHEMA_VERSION;
+
   const config: SyncConfig = {
     enabled: Boolean(saved.enabled),
     autoSync: saved.autoSync !== undefined ? Boolean(saved.autoSync) : true,
@@ -658,9 +666,14 @@ export function loadSyncConfig(): SyncConfig {
         ? saved.deviceName
         : detectDefaultDeviceName(),
     lastSyncedAt: typeof saved.lastSyncedAt === 'number' ? saved.lastSyncedAt : 0,
-    lastPulledAt: typeof saved.lastPulledAt === 'number' ? saved.lastPulledAt : 0,
+    lastPulledAt: needsSchemaMigration
+      ? 0
+      : typeof saved.lastPulledAt === 'number'
+        ? saved.lastPulledAt
+        : 0,
+    syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
   };
-  if (!hasDeviceId && getStorage()) {
+  if ((!hasDeviceId || needsSchemaMigration) && getStorage()) {
     writeJson(STORAGE_KEYS.SYNC_CONFIG, config);
   }
   return config;
