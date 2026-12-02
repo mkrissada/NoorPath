@@ -641,15 +641,27 @@ SALAWAT_WRAPPED_RE = re.compile(
     rf"(?:\(\s*{SALAWAT_CORE}\s*\)|[-–—]\s*{SALAWAT_CORE}\s*[-–—]|{SALAWAT_CORE})"
 )
 
+THAI_SALAWAT_CORE = (
+    r"(?:ศ็?อล|ซ็?อล|ส็?อล|ศ๊อล|ศ็ล|ศ็ฮล|ษ็อล)"
+    r"[\u0E00-\u0E7F \t\-]{5,42}?"
+    r"(?:วะ|วั|สะ|วอะ)?[สซ]ัลลัม"
+)
+THAI_SALAWAT_RE = re.compile(
+    rf"(?:\(\s*{THAI_SALAWAT_CORE}\s*\)|\[\s*{THAI_SALAWAT_CORE}\s*\]|{THAI_SALAWAT_CORE})"
+)
+
 
 def normalize_hadith_salawat(text: str) -> str:
     if not text:
         return ""
-    out = SALAWAT_WRAPPED_RE.sub("ﷺ", text)
+    out = SALAWAT_WRAPPED_RE.sub(" ﷺ ", text)
+    out = THAI_SALAWAT_RE.sub(" ﷺ ", out)
     out = re.sub(r"[ \t]*ﷺ[ \t]*", " ﷺ ", out)
     out = re.sub(r" {2,}", " ", out)
-    out = re.sub(r" ([،.؛:؟!\)»\}])", r"\1", out)
-    out = re.sub(r"([\(«\{]) ", r"\1", out)
+    out = re.sub(r" ([،.؛:؟!\)»\}”’\",;])", r"\1", out)
+    out = re.sub(r"([\(«\{“‘]) ", r"\1", out)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n[ \t]+", "\n", out)
     return out.strip()
 
 

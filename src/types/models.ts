@@ -141,6 +141,22 @@ export interface ReciterConfig {
   isPartial: boolean;
 }
 
+export interface HadithTypoFix {
+  from: string;
+  to: string;
+  rule: 'ห→ฮ' | 'ส→ซ' | 'ห→ฮ, ส→ซ';
+  fields: string[];
+  count: number;
+}
+
+export interface HadeethCategory {
+  id: string;
+  title: string;
+  hadeethsCount: number;
+  parentId: string | null;
+  typoFixes?: HadithTypoFix[];
+}
+
 export interface HadithItem {
   id: string;
   collection: 'nawawi40' | 'hadeethenc';
@@ -157,6 +173,19 @@ export interface HadithItem {
   takhrijTh: string;
   link?: string;
   matchedHadeethEncId?: string | null;
+  categoryIds?: string[];
+  hints?: string[];
+  referenceTh?: string;
+  appNotes?: string[];
+  typoFixes?: HadithTypoFix[];
+}
+
+export interface HadeethEncDataset {
+  source: string;
+  language: string;
+  updatedAt: string;
+  categories: HadeethCategory[];
+  items: HadithItem[];
 }
 
 export interface HadeethEncIndexItem {

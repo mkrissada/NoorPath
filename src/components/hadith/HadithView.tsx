@@ -1,23 +1,37 @@
 import {
+  AlertCircle,
   Bookmark,
   BookOpen,
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ExternalLink,
   Eye,
   EyeOff,
+  FolderTree,
   Loader2,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Shuffle,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { getHadeethEncFull, getNawawi40 } from '../../lib/dataLoader';
+import { getHadeethEncDataset, getNawawi40 } from '../../lib/dataLoader';
+import {
+  buildCategoryIndex,
+  getCategoryPath,
+  getHadithCategoryPaths,
+  matchesHadithGrade,
+  type HadithGradeFilter,
+} from '../../lib/hadithCategories';
 import {
   getEffectiveHadithReadCount,
   incrementHadithReadCount,
@@ -31,9 +45,15 @@ import {
   splitHadithArabic,
   type HadithPartKind,
 } from '../../lib/hadithParts';
+import { applyTypoFixesPreview, formatTypoFixFields } from '../../lib/hadithTypos';
 import { usePageDwellTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
-import type { HadithItem, HifzStatus, MaskMode } from '../../types/models';
+import type {
+  HadeethEncDataset,
+  HadithItem,
+  HifzStatus,
+  MaskMode,
+} from '../../types/models';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 import { WordMasker } from '../shared/WordMasker';
 
@@ -87,11 +107,19 @@ function getQuranWordIndices(words: string[]): Set<number> {
   return indices;
 }
 
-function matchesGradeFilter(item: HadithItem, gradeFilter: 'all' | 'sahih' | 'hasan'): boolean {
-  if (gradeFilter === 'sahih' && !item.gradeTh.includes('เศาะฮีห')) return false;
-  if (gradeFilter === 'hasan' && !item.gradeTh.includes('ฮะซัน')) return false;
-  return true;
+function filterEncPool(
+  items: HadithItem[],
+  grade: HadithGradeFilter,
+  categoryId: string | null
+): HadithItem[] {
+  return items.filter((item) => {
+    if (!matchesHadithGrade(item.gradeTh, grade)) return false;
+    if (categoryId && !(item.categoryIds ?? []).includes(categoryId)) return false;
+    return true;
+  });
 }
+
+const DEFAULT_VISIBLE_LIMIT = 120;
 
 export function HadithView() {
   const {
@@ -110,7 +138,8 @@ export function HadithView() {
 
   const [collection, setCollection] = useState<'nawawi40' | 'hadeethenc'>('nawawi40');
   const [nawawiItems, setNawawiItems] = useState<HadithItem[]>([]);
-  const [encItems, setEncItems] = useState<HadithItem[] | null>(null);
+  const [encDataset, setEncDataset] = useState<HadeethEncDataset | null>(null);
+  const encItems = encDataset?.items ?? null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -119,7 +148,12 @@ export function HadithView() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [gradeFilter, setGradeFilter] = useState<'all' | 'sahih' | 'hasan'>('all');
+  const [gradeFilter, setGradeFilter] = useState<HadithGradeFilter>('all');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [categoryBrowserOpen, setCategoryBrowserOpen] = useState<boolean>(true);
+  const [visibleLimit, setVisibleLimit] = useState<number>(DEFAULT_VISIBLE_LIMIT);
+  const [previewTypoFix, setPreviewTypoFix] = useState<boolean>(false);
+
   const [hadithReadCounts, setHadithReadCounts] = useState<Record<string, number>>(() =>
     loadHadithReadCounts()
   );
@@ -139,6 +173,8 @@ export function HadithView() {
   hadithTargetRef.current = hadithTarget;
   const gradeFilterRef = useRef(gradeFilter);
   gradeFilterRef.current = gradeFilter;
+  const selectedCategoryRef = useRef(selectedCategoryId);
+  selectedCategoryRef.current = selectedCategoryId;
 
   // Load Nawawi40 immediately
   useEffect(() => {
@@ -160,28 +196,32 @@ export function HadithView() {
     };
   }, []);
 
-  // Lazy-load HadeethEnc 846 hadiths when switched
+  // Lazy-load HadeethEnc dataset (categories + 846 hadiths) when switched
   useEffect(() => {
-    if (collection !== 'hadeethenc' || encItems !== null) return;
+    if (collection !== 'hadeethenc' || encDataset !== null) return;
     let active = true;
     setLoading(true);
-    getHadeethEncFull()
-      .then((list) => {
+    getHadeethEncDataset()
+      .then((dataset) => {
         if (!active) return;
-        setEncItems(list);
+        setEncDataset(dataset);
         setLoading(false);
-        const gradeItems = list.filter((i) => matchesGradeFilter(i, gradeFilterRef.current));
-        const sampled = sampleRandomUnreadIds(gradeItems, readHadithRef.current, 3);
+        const pool = filterEncPool(
+          dataset.items,
+          gradeFilterRef.current,
+          selectedCategoryRef.current
+        );
+        const sampled = sampleRandomUnreadIds(pool, readHadithRef.current, 3);
         setRandomUnreadIds(sampled);
         const ordered = orderHadeethEncList({
-          items: gradeItems,
+          items: pool,
           readMap: readHadithRef.current,
           readCounts: readCountsRef.current,
           randomUnreadIds: sampled,
         });
         const targetIsEnc = hadithTargetRef.current?.collection === 'hadeethenc';
         if (!targetIsEnc && (!selectedId || selectedId.startsWith('nawawi-'))) {
-          const firstItem = ordered.orderedItems[0] ?? list[0];
+          const firstItem = ordered.orderedItems[0] ?? dataset.items[0];
           if (firstItem) setSelectedId(firstItem.id);
         }
       })
@@ -193,7 +233,7 @@ export function HadithView() {
     return () => {
       active = false;
     };
-  }, [collection, encItems, selectedId]);
+  }, [collection, encDataset, selectedId]);
 
   useEffect(() => {
     if (hadithTarget) {
@@ -207,6 +247,35 @@ export function HadithView() {
     [collection, nawawiItems, encItems]
   );
 
+  const gradeFilteredEncItems = useMemo(
+    () =>
+      encItems
+        ? encItems.filter((item) => matchesHadithGrade(item.gradeTh, gradeFilter))
+        : [],
+    [encItems, gradeFilter]
+  );
+
+  const categoryIndex = useMemo(
+    () =>
+      buildCategoryIndex(encDataset?.categories ?? [], gradeFilteredEncItems),
+    [encDataset, gradeFilteredEncItems]
+  );
+
+  const selectedCategoryPath = useMemo(
+    () =>
+      selectedCategoryId
+        ? getCategoryPath(selectedCategoryId, categoryIndex.byId)
+        : [],
+    [selectedCategoryId, categoryIndex.byId]
+  );
+
+  const visibleCategories = useMemo(() => {
+    const raw = selectedCategoryId
+      ? categoryIndex.childrenByParent.get(selectedCategoryId) ?? []
+      : categoryIndex.roots;
+    return raw.filter((cat) => (categoryIndex.itemCountById.get(cat.id) ?? 0) > 0);
+  }, [selectedCategoryId, categoryIndex]);
+
   const surahAyahLookup = useMemo(
     () => parseSurahAyahQuery(searchQuery, surahsIndex),
     [searchQuery, surahsIndex]
@@ -214,19 +283,52 @@ export function HadithView() {
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const rawQ = searchQuery.trim();
     return activeList.filter((item) => {
-      if (!matchesGradeFilter(item, gradeFilter)) return false;
+      if (!matchesHadithGrade(item.gradeTh, gradeFilter)) return false;
+      if (
+        collection === 'hadeethenc' &&
+        selectedCategoryId &&
+        !(item.categoryIds ?? []).includes(selectedCategoryId)
+      ) {
+        return false;
+      }
       if (!q) return true;
-      return (
+      if (
         String(item.number) === q ||
+        String(item.id) === q ||
         item.titleTh.toLowerCase().includes(q) ||
         item.thaiText.toLowerCase().includes(q) ||
-        item.arabic.includes(searchQuery.trim())
-      );
+        item.arabic.includes(rawQ) ||
+        item.explanationTh.toLowerCase().includes(q) ||
+        item.takhrijTh.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if ((item.hints ?? []).some((h) => h.toLowerCase().includes(q))) {
+        return true;
+      }
+      if (
+        collection === 'hadeethenc' &&
+        (item.categoryIds ?? []).some((cid) =>
+          categoryIndex.byId.get(cid)?.title.toLowerCase().includes(q)
+        )
+      ) {
+        return true;
+      }
+      return false;
     });
-  }, [activeList, searchQuery, gradeFilter]);
+  }, [
+    activeList,
+    searchQuery,
+    gradeFilter,
+    collection,
+    selectedCategoryId,
+    categoryIndex.byId,
+  ]);
 
-  const isOrderedHadeethEnc = collection === 'hadeethenc' && searchQuery.trim() === '';
+  const isOrderedHadeethEnc =
+    collection === 'hadeethenc' && searchQuery.trim() === '';
 
   const hadeethEncOrdering = useMemo(() => {
     if (!isOrderedHadeethEnc) return null;
@@ -254,16 +356,17 @@ export function HadithView() {
     (currentIdx >= 0 ? displayList[currentIdx] : displayList[0]) ?? null;
 
   const refreshHadeethEncRandom = (
-    grade: 'all' | 'sahih' | 'hasan',
+    grade: HadithGradeFilter,
+    categoryId: string | null,
     selectFirst: boolean
   ) => {
     if (!encItems || encItems.length === 0) return;
-    const gradeItems = encItems.filter((i) => matchesGradeFilter(i, grade));
-    const sampled = sampleRandomUnreadIds(gradeItems, readingLog.readHadith, 3);
+    const pool = filterEncPool(encItems, grade, categoryId);
+    const sampled = sampleRandomUnreadIds(pool, readingLog.readHadith, 3);
     setRandomUnreadIds(sampled);
     if (selectFirst) {
       const ordered = orderHadeethEncList({
-        items: gradeItems,
+        items: pool,
         readMap: readingLog.readHadith,
         readCounts: hadithReadCounts,
         randomUnreadIds: sampled,
@@ -277,17 +380,37 @@ export function HadithView() {
   const handleCollectionSwitch = (next: 'nawawi40' | 'hadeethenc') => {
     setCollection(next);
     setSearchQuery('');
+    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
     if (next === 'nawawi40' && nawawiItems[0]) {
       setSelectedId(nawawiItems[0].id);
     } else if (next === 'hadeethenc' && encItems && encItems.length > 0) {
-      refreshHadeethEncRandom(gradeFilter, true);
+      refreshHadeethEncRandom(gradeFilter, selectedCategoryId, true);
     }
   };
 
-  const handleGradeFilterChange = (nextGrade: 'all' | 'sahih' | 'hasan') => {
+  const handleGradeFilterChange = (nextGrade: HadithGradeFilter) => {
     setGradeFilter(nextGrade);
+    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
     if (collection === 'hadeethenc' && encItems && encItems.length > 0) {
-      refreshHadeethEncRandom(nextGrade, true);
+      refreshHadeethEncRandom(nextGrade, selectedCategoryId, true);
+    }
+  };
+
+  const handleCategorySelect = (
+    nextCategoryId: string | null,
+    preserveCurrentIfIncluded = false
+  ) => {
+    setSelectedCategoryId(nextCategoryId);
+    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+    if (collection === 'hadeethenc' && encItems && encItems.length > 0) {
+      const keepCurrent =
+        preserveCurrentIfIncluded &&
+        Boolean(
+          currentItem &&
+            (!nextCategoryId ||
+              (currentItem.categoryIds ?? []).includes(nextCategoryId))
+        );
+      refreshHadeethEncRandom(gradeFilter, nextCategoryId, !keepCurrent);
     }
   };
 
@@ -320,6 +443,17 @@ export function HadithView() {
         : { matn: 'none' as HifzStatus, sanad: 'none' as HifzStatus, details: 'none' as HifzStatus, overall: 'none' as HifzStatus },
     [currentItem, getHifzStatus]
   );
+  const itemCategoryPaths = useMemo(
+    () =>
+      currentItem && currentItem.collection === 'hadeethenc'
+        ? getHadithCategoryPaths(currentItem, categoryIndex.byId)
+        : [],
+    [currentItem, categoryIndex.byId]
+  );
+  const displayText = (raw: string): string =>
+    previewTypoFix && currentItem?.typoFixes?.length
+      ? applyTypoFixesPreview(raw, currentItem.typoFixes)
+      : raw;
 
   const cyclePartStatus = (part: HadithPartKind) => {
     if (!currentItem) return;
@@ -447,7 +581,10 @@ export function HadithView() {
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && surahAyahLookup.kind === 'valid') {
                     e.preventDefault();
@@ -456,34 +593,140 @@ export function HadithView() {
                     if (window.innerWidth < 1024) setSidebarOpen(false);
                   }
                 }}
-                placeholder="ค้นหาฮะดีษ หรือ ซูเราะฮ์:อายะฮ์ (เช่น 2:285)..."
+                placeholder="ค้นหาฮะดีษ หมวดหมู่ หรือ ซูเราะฮ์:อายะฮ์..."
                 className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
 
             {collection === 'hadeethenc' && (
-              <div className="flex gap-1 text-[11px]">
-                {(
-                  [
-                    { id: 'all', label: 'ทั้งหมด' },
-                    { id: 'sahih', label: 'เศาะฮีหฺ' },
-                    { id: 'hasan', label: 'ฮะซัน' },
-                  ] as const
-                ).map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => handleGradeFilterChange(g.id)}
-                    className={`flex-1 rounded-lg border py-1 font-medium ${
-                      gradeFilter === g.id
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="grid grid-cols-4 gap-1 text-[11px]">
+                  {(
+                    [
+                      { id: 'all', label: 'ทั้งหมด' },
+                      { id: 'sahih', label: 'เศาะฮีหฺ' },
+                      { id: 'hasan', label: 'ฮะซัน' },
+                      { id: 'daif', label: 'เฎาะอีฟ' },
+                    ] as const
+                  ).map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => handleGradeFilterChange(g.id)}
+                      className={`rounded-lg border py-1 font-medium ${
+                        gradeFilter === g.id
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Hierarchical Category Browser */}
+                {encDataset && (
+                  <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/80">
+                    <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCategoryBrowserOpen((v) => !v)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-bold text-[var(--text-primary)]"
+                      >
+                        <FolderTree className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate">
+                          {selectedCategoryPath.length > 0
+                            ? selectedCategoryPath[selectedCategoryPath.length - 1].title
+                            : 'หมวดหมู่หะดีษ (ทั้งหมด)'}
+                        </span>
+                        {categoryBrowserOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        )}
+                      </button>
+                      {selectedCategoryId && (
+                        <button
+                          type="button"
+                          onClick={() => handleCategorySelect(null)}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                          title="ล้างการกรองหมวดหมู่"
+                        >
+                          <X className="h-3 w-3" />
+                          ล้างหมวด
+                        </button>
+                      )}
+                    </div>
+
+                    {categoryBrowserOpen && (
+                      <div className="max-h-48 space-y-1 overflow-y-auto border-t border-[var(--border-color)]/70 p-2">
+                        {selectedCategoryPath.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pb-1 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => handleCategorySelect(null)}
+                              className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-[var(--accent-text)] hover:underline"
+                            >
+                              ทั้งหมด
+                            </button>
+                            {selectedCategoryPath.map((cat, idx) => {
+                              const isLast = idx === selectedCategoryPath.length - 1;
+                              return (
+                                <Fragment key={cat.id}>
+                                  <span className="text-[var(--text-muted)]">›</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCategorySelect(cat.id, true)}
+                                    className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 font-medium ${
+                                      isLast
+                                        ? 'bg-[var(--accent)] text-white'
+                                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--accent-text)]'
+                                    }`}
+                                    title={cat.title}
+                                  >
+                                    {cat.title}
+                                  </button>
+                                </Fragment>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {visibleCategories.length > 0 ? (
+                          <div className="space-y-0.5">
+                            {visibleCategories.map((cat) => {
+                              const count = categoryIndex.itemCountById.get(cat.id) ?? 0;
+                              const hasChildren = (
+                                categoryIndex.childrenByParent.get(cat.id) ?? []
+                              ).some((ch) => (categoryIndex.itemCountById.get(ch.id) ?? 0) > 0);
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={() => handleCategorySelect(cat.id)}
+                                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                >
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {cat.title}
+                                  </span>
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--text-muted)]">
+                                    {count}
+                                    {hasChildren && <ChevronRight className="h-2.5 w-2.5" />}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : selectedCategoryId ? (
+                          <div className="px-1.5 py-1 text-[10px] text-[var(--text-muted)]">
+                            ไม่มีหมวดย่อยเพิ่มเติมในระดับนี้
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -566,11 +809,11 @@ export function HadithView() {
               if (hadeethEncOrdering) {
                 const { randomUnread, frequentRead, remainingUnread, effectiveCounts } =
                   hadeethEncOrdering;
-                const frequentBudget = Math.max(0, 250 - randomUnread.length);
+                const frequentBudget = Math.max(0, visibleLimit - randomUnread.length);
                 const visibleFrequent = frequentRead.slice(0, frequentBudget);
                 const remainingBudget = Math.max(
                   0,
-                  250 - randomUnread.length - visibleFrequent.length
+                  visibleLimit - randomUnread.length - visibleFrequent.length
                 );
                 const visibleRemaining = remainingUnread.slice(0, remainingBudget);
 
@@ -582,7 +825,9 @@ export function HadithView() {
                           <span>สุ่มแนะนำ (ยังไม่อ่าน)</span>
                           <button
                             type="button"
-                            onClick={() => refreshHadeethEncRandom(gradeFilter, true)}
+                            onClick={() =>
+                              refreshHadeethEncRandom(gradeFilter, selectedCategoryId, true)
+                            }
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                             title="สุ่มฮะดีษที่ยังไม่อ่านชุดใหม่ 3 บท"
                           >
@@ -624,12 +869,26 @@ export function HadithView() {
                 );
               }
 
-              return displayList.slice(0, 250).map((item) => renderSidebarItem(item));
+              if (displayList.length === 0) {
+                return (
+                  <div className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+                    ไม่พบฮะดีษที่ตรงกับเงื่อนไข
+                  </div>
+                );
+              }
+
+              return displayList.slice(0, visibleLimit).map((item) => renderSidebarItem(item));
             })()}
 
-            {displayList.length > 250 && (
-              <div className="px-3 py-2 text-center text-xs text-[var(--text-muted)]">
-                แสดง 250 จาก {displayList.length} รายการ — พิมพ์คำค้นเพื่อกรองให้แคบลง
+            {displayList.length > visibleLimit && (
+              <div className="px-2 py-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((v) => v + DEFAULT_VISIBLE_LIMIT)}
+                  className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                >
+                  แสดงเพิ่มอีก {Math.min(DEFAULT_VISIBLE_LIMIT, displayList.length - visibleLimit)} รายการ (แสดงแล้ว {visibleLimit}/{displayList.length})
+                </button>
               </div>
             )}
           </div>
@@ -735,13 +994,43 @@ export function HadithView() {
                       </span>
                       {currentItem.gradeTh && (
                         <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 font-medium text-[var(--text-primary)]">
-                          {currentItem.gradeTh}
+                          {displayText(currentItem.gradeTh)}
                         </span>
                       )}
                     </div>
                     <h2 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-                      {currentItem.titleTh}
+                      {displayText(currentItem.titleTh)}
                     </h2>
+                    {itemCategoryPaths.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {itemCategoryPaths.map((path, pIdx) => (
+                          <div
+                            key={pIdx}
+                            className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px]"
+                          >
+                            <FolderTree className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                            {path.map((cat, cIdx) => (
+                              <Fragment key={cat.id}>
+                                {cIdx > 0 && (
+                                  <span className="text-[var(--text-muted)]">›</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCategorySelect(cat.id, true)}
+                                  className={`hover:text-[var(--accent)] hover:underline ${
+                                    selectedCategoryId === cat.id
+                                      ? 'font-bold text-[var(--accent-text)]'
+                                      : 'text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  {cat.title}
+                                </button>
+                              </Fragment>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -988,7 +1277,9 @@ export function HadithView() {
                       className="font-thai m-0 rounded-xl bg-[var(--bg-subtle)]/55 p-3.5 text-[var(--text-primary)] whitespace-pre-line"
                       style={{ fontSize: `${settings.thaiFontSize}px` }}
                     >
-                      {currentItem.thaiText || 'ไม่มีคำแปลภาษาไทยสำหรับรายการนี้'}
+                      {currentItem.thaiText
+                        ? displayText(currentItem.thaiText)
+                        : 'ไม่มีคำแปลภาษาไทยสำหรับรายการนี้'}
                     </p>
                     {showEnglish && currentItem.englishText && (
                       <p className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -1006,7 +1297,60 @@ export function HadithView() {
                   </button>
                 )}
 
-                {/* Explanation & Benefits */}
+                {/* Non-destructive Typo Fix Callout */}
+                {currentItem.typoFixes && currentItem.typoFixes.length > 0 && (
+                  <div className="rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/55 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-[var(--gold)]" />
+                        <span>หมายเหตุการสะกดคำทับศัพท์ (ห→ฮ / ส→ซ)</span>
+                        <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-text)]">
+                          พบ {currentItem.typoFixes.length} คำ
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTypoFix((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          previewTypoFix
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]'
+                        }`}
+                      >
+                        {previewTypoFix
+                          ? 'กลับไปแสดงข้อความต้นฉบับ'
+                          : 'พรีวิวแบบปรับคำสะกด'}
+                      </button>
+                    </div>
+                    <p className="m-0 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      คงข้อความต้นฉบับจาก HadeethEnc.com โดยไม่แก้ไข และแสดงรายการปรับคำทับศัพท์กำกับไว้เพื่อให้ผู้อ่านตรวจสอบได้ชัดเจน
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {currentItem.typoFixes.map((fix) => (
+                        <div
+                          key={fix.from}
+                          className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
+                        >
+                          <span className="text-[var(--text-muted)] line-through">
+                            {fix.from}
+                          </span>
+                          <span className="text-[var(--text-muted)]">→</span>
+                          <span className="font-bold text-[var(--accent-text)]">
+                            {fix.to}
+                          </span>
+                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                            {fix.rule}
+                          </span>
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            ({formatTypoFixFields(fix.fields)} ×{fix.count})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Explanation & Benefits / Hints */}
                 {currentItem.explanationTh && (
                   <div className="rounded-xl border border-[var(--gold)]/30 bg-[var(--gold-soft)]/45 p-4 space-y-1.5">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--gold)]">
@@ -1017,12 +1361,28 @@ export function HadithView() {
                       className="font-thai m-0 whitespace-pre-line text-[var(--text-primary)]"
                       style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
                     >
-                      {currentItem.explanationTh}
+                      {displayText(currentItem.explanationTh)}
                     </p>
                   </div>
                 )}
 
-                {currentItem.benefitsTh && (
+                {currentItem.hints && currentItem.hints.length > 0 ? (
+                  <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)]/45 p-4 space-y-2">
+                    <div className="text-xs font-bold text-[var(--accent-text)]">
+                      ข้อคิดและประโยชน์ที่ได้รับ ({currentItem.hints.length} ข้อ)
+                    </div>
+                    <ol
+                      className="font-thai m-0 list-decimal space-y-1.5 pl-5 text-[var(--text-secondary)]"
+                      style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                    >
+                      {currentItem.hints.map((hint, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          {displayText(hint)}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ) : currentItem.benefitsTh ? (
                   <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)]/45 p-4 space-y-1.5">
                     <div className="text-xs font-bold text-[var(--accent-text)]">
                       ประโยชน์และบทเรียนที่ได้รับ
@@ -1031,14 +1391,59 @@ export function HadithView() {
                       className="font-thai m-0 whitespace-pre-line text-[var(--text-secondary)]"
                       style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
                     >
-                      {currentItem.benefitsTh}
+                      {displayText(currentItem.benefitsTh)}
                     </p>
+                  </div>
+                ) : null}
+
+                {currentItem.appNotes && currentItem.appNotes.length > 0 && (
+                  <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/55 p-4 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--accent-text)]">
+                      <NotebookPen className="h-3.5 w-3.5" />
+                      หมายเหตุเพิ่มเติม
+                    </div>
+                    <ul
+                      className="font-thai m-0 list-disc space-y-1 pl-5 text-[var(--text-primary)]"
+                      style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                    >
+                      {currentItem.appNotes.map((note, idx) => (
+                        <li key={idx}>{note}</li>
+                      ))}
+                    </ul>
                   </div>
                 )}
 
-                {currentItem.takhrijTh && (
-                  <div className="text-xs text-[var(--text-muted)]">
-                    <strong>ที่มา (ตัครีจญ์):</strong> {currentItem.takhrijTh}
+                {(currentItem.takhrijTh || currentItem.referenceTh || currentItem.collection === 'hadeethenc') && (
+                  <div className="space-y-1 border-t border-[var(--border-color)]/70 pt-3 text-xs text-[var(--text-muted)]">
+                    {currentItem.takhrijTh && (
+                      <div>
+                        <strong>ผู้บันทึกหะดีษ (ตัครีจญ์):</strong> {displayText(currentItem.takhrijTh)}
+                      </div>
+                    )}
+                    {currentItem.referenceTh && (
+                      <div>
+                        <strong>เลขอ้างอิง:</strong> {currentItem.referenceTh}
+                      </div>
+                    )}
+                    {currentItem.collection === 'hadeethenc' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                        <span>
+                          ที่มาข้อมูล: {encDataset?.source || 'HadeethEnc.com'} (ต้นฉบับภาษาไทย)
+                          {encDataset?.updatedAt ? ` • อัปเดต ${encDataset.updatedAt}` : ''}
+                        </span>
+                        {currentItem.link && (
+                          <a
+                            href={currentItem.link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
+                          >
+                            ดูต้นฉบับบน HadeethEnc
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </article>

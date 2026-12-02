@@ -13,6 +13,8 @@ export interface HadithParts {
 
 const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 const SINGLE_DIACRITIC_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/;
+const SALAWAT_PATTERN =
+  '(?:ﷺ|(?:\\(\\s*)?صلى\\s+الله\\s+عليه(?:\\s+وآله)?\\s+وسلم(?:\\s*\\))?)';
 
 function stripDiacritics(input: string): string {
   return input.replace(ARABIC_DIACRITICS_RE, '');
@@ -72,17 +74,20 @@ export function splitHadithArabic(arabic: string): HadithParts {
   let splitRawIdx = 0;
 
   // Companion blessing marker (longest-first to include هما / هم / ها / ه)
-  const radRe =
-    /^[\s\S]{3,160}?رضي\s+الله\s+عن(?:هما|هم|ها|ه)(?:\s+أيضا)?(?:\s+خادم\s+رسول\s+الله\s+ﷺ)?\s*[،,:.]?\s*/;
+  const radRe = new RegExp(
+    `^[\\s\\S]{3,160}?رضي\\s+الله\\s+عن(?:هما|هم|ها|ه)(?:\\s+أيضا)?(?:\\s+خادم\\s+رسول\\s+الله\\s+${SALAWAT_PATTERN})?\\s*[،,:.]?\\s*`
+  );
   const radMatch = normBody.match(radRe);
 
   if (radMatch) {
     const afterRad = normBody.slice(radMatch[0].length);
-    const propRe =
-      /^(?:(?:قال|قالت)\s*[:：]?\s*)?(?:(?:سمعت|حدثنا|حفظت\s+من|عن|أن)\s+)?(?:رسول\s+الله|النبي|نبي\s+الله)\s+ﷺ(?:\s*-\s*[^-]{3,55}-)?(?:\s*فيما\s+يرويه\s+عن\s+ربه(?:\s+تبارك\s+وتعالى)?\s*[،,]?)?(?:\s*(?:أنه\s+)?(?:قال|يقول))?\s*[:：]?\s*/;
+    const propRe = new RegExp(
+      `^(?:(?:قال|قالت)\\s*[:：]?\\s*)?(?:(?:سمعت|حدثنا|حفظت\\s+من|عن|أن)\\s+)?(?:رسول\\s+الله|النبي|نبي\\s+الله)\\s+${SALAWAT_PATTERN}(?:\\s*-\\s*[^-]{3,55}-)?(?:\\s*فيما\\s+يرويه\\s+عن\\s+ربه(?:\\s+تبارك\\s+وتعالى)?\\s*[،,]?)?(?:\\s*(?:أنه\\s+)?(?:قال|يقول))?\\s*[:：]?\\s*`
+    );
     const propMatch = afterRad.match(propRe);
-    const doubleQalRe =
-      /^(?:قال|قالت)\s*[:：]?\s*(?:قال|قالت)\s*[:：]?\s*(?:رسول\s+الله|النبي)\s+ﷺ\s*[:：]?\s*/;
+    const doubleQalRe = new RegExp(
+      `^(?:قال|قالت)\\s*[:：]?\\s*(?:قال|قالت)\\s*[:：]?\\s*(?:رسول\\s+الله|النبي)\\s+${SALAWAT_PATTERN}\\s*[:：]?\\s*`
+    );
     const dqMatch = afterRad.match(doubleQalRe);
 
     const chosenProp =
@@ -110,8 +115,10 @@ export function splitHadithArabic(arabic: string): HadithParts {
     if (chainMatch && chainMatch[0].length < normBody.length * 0.7) {
       splitRawIdx = mapNormalizedIdxToRaw(body, chainMatch[0].length, true);
     } else {
-      // Fallback 2: up to first ﷺ قال:
-      const prophetFallbackRe = /^[\s\S]{3,180}?ﷺ\s*(?:أنه\s+)?(?:قال|يقول)?\s*[:：]?\s*/;
+      // Fallback 2: up to first ﷺ / صلى الله عليه وسلم قال:
+      const prophetFallbackRe = new RegExp(
+        `^[\\s\\S]{3,180}?${SALAWAT_PATTERN}\\s*(?:أنه\\s+)?(?:قال|يقول)?\\s*[:：]?\\s*`
+      );
       const pfMatch = normBody.match(prophetFallbackRe);
       if (pfMatch && pfMatch[0].length < normBody.length * 0.75) {
         splitRawIdx = mapNormalizedIdxToRaw(body, pfMatch[0].length, true);
