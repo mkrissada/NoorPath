@@ -49,33 +49,3 @@ export async function ensureQcfPageFont(page: number): Promise<string> {
   inFlightLoads.set(clamped, promise);
   return promise;
 }
-
-/**
- * Fetches all 604 QCF V2 woff2 files in smooth batches so the Service Worker
- * stores them in persistent offline CacheStorage on iPad without flooding document.fonts RAM.
- */
-export async function prefetchAllQcfFontFiles(
-  onBatchProgress?: (completedFonts: number, lastPage: number) => void
-): Promise<void> {
-  const BATCH_SIZE = 16;
-  let done = 0;
-
-  for (let start = 1; start <= 604; start += BATCH_SIZE) {
-    const pages: number[] = [];
-    for (let p = start; p < start + BATCH_SIZE && p <= 604; p++) {
-      pages.push(p);
-    }
-    await Promise.all(
-      pages.map(async (p) => {
-        const res = await fetch(getQcfFontUrl(p));
-        if (!res.ok) {
-          throw new Error(`โหลดฟอนต์มุศฮัฟหน้า ${p} ไม่สำเร็จ (${res.status})`);
-        }
-        // Consume body so browser/Workbox commits the response to CacheStorage
-        await res.arrayBuffer();
-      })
-    );
-    done += pages.length;
-    onBatchProgress?.(done, pages[pages.length - 1]);
-  }
-}

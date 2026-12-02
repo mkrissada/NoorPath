@@ -1,7 +1,32 @@
-import { defineConfig } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const SW_CACHE_VERSION = 'noorpath-layout-v5';
+
+function swCacheBustVersionPlugin(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'noorpath-sw-cache-bust-version',
+    apply: 'build',
+    enforce: 'post',
+    configResolved(config) {
+      outDir = config.build.outDir;
+    },
+    closeBundle() {
+      const swPath = path.resolve(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+      const existing = fs.readFileSync(swPath, 'utf8');
+      const banner = `// NoorPath SW Cache Version: ${SW_CACHE_VERSION}\n`;
+      if (!existing.startsWith(banner)) {
+        fs.writeFileSync(swPath, banner + existing, 'utf8');
+      }
+    },
+  };
+}
 
 export default defineConfig({
   base: './',
@@ -9,23 +34,13 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
-      includeAssets: [
-        'icons/icon.svg',
-        'icons/icon-192.png',
-        'icons/icon-512.png',
-        'icons/apple-touch-icon.png',
-        'fonts/UthmanicHafs1Ver18.woff2',
-        'fonts/UthmanicHafs1Ver16.ttf',
-        'fonts/Kitab-Regular.ttf',
-        'fonts/Kitab-Bold.ttf',
-        'data/athkar.json',
-      ],
+      selfDestroying: true,
+      injectRegister: false,
       manifest: {
         name: 'NoorPath — คลังอัลกุรอาน ท่องจำ และฮะดีษ',
         short_name: 'NoorPath',
         description:
-          'เว็บแอปส่วนตัวสำหรับอ่าน ศึกษา ท่องจำอัลกุรอาน เสียงอ่าน และฮะดีษแบบ Offline บน iPad',
+          'เว็บแอปส่วนตัวสำหรับอ่าน ศึกษา ท่องจำอัลกุรอาน เสียงอ่าน และฮะดีษบน iPad และมือถือ',
         theme_color: '#0F6B53',
         background_color: '#FBF7EE',
         display: 'standalone',
@@ -54,55 +69,7 @@ export default defineConfig({
           },
         ],
       },
-      workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ttf,woff2,webmanifest}'],
-        globIgnores: ['**/fonts/qcf-v2/**'],
-        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-        runtimeCaching: [
-          {
-            urlPattern: /\/data\/.*\.json$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'noorpath-data-v6',
-              expiration: {
-                maxEntries: 450,
-                maxAgeSeconds: 365 * 24 * 60 * 60,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-          {
-            urlPattern: /\/fonts\/qcf-v2\/.*\.woff2$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'noorpath-qcf-v2-fonts-v1',
-              expiration: {
-                maxEntries: 650,
-                maxAgeSeconds: 365 * 24 * 60 * 60,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-          {
-            urlPattern: /\.mp3$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'noorpath-audio-v1',
-              expiration: {
-                maxEntries: 300,
-                maxAgeSeconds: 365 * 24 * 60 * 60,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-        ],
-      },
     }),
+    swCacheBustVersionPlugin(),
   ],
 });

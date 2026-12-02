@@ -1,12 +1,10 @@
 import {
   Bookmark,
-  CheckCircle2,
   Cloud,
   Copy,
   Download,
   Eye,
   EyeOff,
-  HardDriveDownload,
   Headphones,
   KeyRound,
   Moon,
@@ -22,7 +20,6 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
 import { getBookmarkAyahs } from '../../lib/bookmarks';
-import { prefetchAllOfflineData } from '../../lib/dataLoader';
 import { APPS_SCRIPT_CODE } from '../../lib/syncCodeTemplate';
 import type { ThemeMode } from '../../types/models';
 import { AudioLibraryView } from '../audio/AudioLibraryView';
@@ -46,13 +43,6 @@ export function SettingsView() {
   const { reciters, switchReciter } = useAudio();
 
   const [settingsTab, setSettingsTab] = useState<'general' | 'audio'>('general');
-  const [prefetching, setPrefetching] = useState(false);
-  const [prefetchProgress, setPrefetchProgress] = useState<{
-    done: number;
-    total: number;
-    label: string;
-  } | null>(null);
-  const [prefetchDone, setPrefetchDone] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
 
   const [showToken, setShowToken] = useState(false);
@@ -91,8 +81,10 @@ export function SettingsView() {
     setSyncMessage(null);
     const res = await syncNow({ full: true });
     if (res.ok) {
+      const awammCount = res.mergedState.awammEntries?.length ?? 0;
+      const donCount = res.mergedState.donationEntries?.length ?? 0;
       setSyncMessage(
-        `ซิงก์สำเร็จ — ส่งออก ${res.pushedCount} รายการ / รับเข้า ${res.pulledCount} รายการ`
+        `ซิงก์สำเร็จ — ส่งออก ${res.pushedCount} / รับเข้า ${res.pulledCount} รายการ (Awamm+ ${awammCount} / บริจาค ${donCount})`
       );
     } else {
       setSyncMessage(`ซิงก์ไม่สำเร็จ: ${res.error ?? 'กรุณาลองใหม่'}`);
@@ -106,21 +98,6 @@ export function SettingsView() {
       setTimeout(() => setCopiedScript(false), 3000);
     } catch {
       setSyncMessage('เบราว์เซอร์ไม่อนุญาตให้คัดลอกอัตโนมัติ สามารถดูโค้ดได้จากไฟล์ apps-script/Code.gs');
-    }
-  };
-
-  const handlePrefetch = async () => {
-    setPrefetching(true);
-    setPrefetchDone(false);
-    try {
-      await prefetchAllOfflineData((done, total, label) => {
-        setPrefetchProgress({ done, total, label });
-      });
-      setPrefetchDone(true);
-    } catch {
-      setBackupMessage('ไม่สามารถดาวน์โหลดข้อมูล Offline ได้ครบ กรุณาลองใหม่');
-    } finally {
-      setPrefetching(false);
     }
   };
 
@@ -569,59 +546,16 @@ export function SettingsView() {
         </details>
       </section>
 
-      {/* Offline Cache & Backup */}
+      {/* Browser Cache & Backup */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
         <h2 className="text-base font-bold text-[var(--text-primary)]">
-          ใช้งานแบบ Offline บน iPad และสำรองข้อมูล
+          สำรองข้อมูลและแคชเบราว์เซอร์
         </h2>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)]/50 p-4">
-          <div className="space-y-1">
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              ดาวน์โหลดคลังข้อมูลทั้งหมดลง Cache ของเครื่อง
-            </div>
-            <div className="text-xs text-[var(--text-secondary)]">
-              รวม 114 ซูเราะฮ์ + ฟอนต์มุศฮัฟ QCF V2 ครบ 604 หน้า (~93 MB) + คำแปลไทย 2 สำนวน + ตัฟซีร + ฮะดีษ 888 บท เพื่อเปิดอ่านแม้ไม่มีเน็ตบน iPad
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={prefetching}
-            onClick={handlePrefetch}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
-          >
-            <HardDriveDownload className="h-4 w-4" />
-            {prefetching ? 'กำลังดาวน์โหลด...' : prefetchDone ? 'โหลดครบแล้ว!' : 'โหลดไว้ใช้ Offline'}
-          </button>
-        </div>
-
-        {prefetchProgress && (
-          <div className="space-y-1.5">
-            <div className="flex justify-between text-xs text-[var(--text-secondary)]">
-              <span>{prefetchProgress.label}</span>
-              <span>
-                {prefetchProgress.done} / {prefetchProgress.total} (
-                {Math.round((prefetchProgress.done / prefetchProgress.total) * 100)}%)
-              </span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-              <div
-                className="h-full rounded-full bg-[var(--accent)] transition-all"
-                style={{
-                  width: `${Math.round((prefetchProgress.done / prefetchProgress.total) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {prefetchDone && (
-          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent-text)]">
-            <CheckCircle2 className="h-4 w-4" />
-            บันทึกข้อมูลทั้งหมดลง Service Worker Cache สำเร็จ พร้อมใช้งานแบบ Offline!
-          </div>
-        )}
+        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+          แอปใช้การแคชตามปกติของเบราว์เซอร์ (Browser HTTP Cache) แทนการแคชไฟล์ทั้งหมดลง Service Worker
+          เพื่อให้ iPad อัปเดตเวอร์ชันใหม่และซิงก์ข้อมูลได้ทันทีโดยไม่ค้างหน้าเดิม
+        </p>
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
@@ -740,8 +674,7 @@ export function SettingsView() {
             <strong> Cloudflare Pages</strong> หรือ <strong>GitHub Pages</strong> (แบบ Private/ไม่แชร์ลิงก์สาธารณะ)
           </li>
           <li>
-            เปิดลิงก์ด้วย <strong>Safari</strong> บน iPad → แนะนำให้กดปุ่ม{' '}
-            <strong>&ldquo;โหลดไว้ใช้ Offline&rdquo;</strong> ด้านบนหนึ่งครั้งเพื่อให้ข้อมูลทั้ง 114 ซูเราะฮ์ถูกแคชไว้ในเครื่อง
+            เปิดลิงก์ด้วย <strong>Safari</strong> บน iPad (แอปจะใช้แคชตามปกติของเบราว์เซอร์และดึงอัปเดตล่าสุดให้อัตโนมัติ)
           </li>
           <li>
             กดไอคอน <strong>Share (สี่เหลี่ยมมีลูกศรชี้ขึ้น)</strong> มุมขวาบนของ Safari → เลือก{' '}

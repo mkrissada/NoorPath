@@ -694,6 +694,40 @@ interface AppsScriptResponse {
   records?: SyncRecord[];
 }
 
+async function parseAppsScriptResponse(res: Response): Promise<AppsScriptResponse> {
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`เซิร์ฟเวอร์ตอบกลับสถานะ ${res.status} — กรุณาตรวจสอบสิทธิ์ Web App (Anyone)`);
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('เซิร์ฟเวอร์ตอบกลับว่างเปล่า');
+  }
+  try {
+    return JSON.parse(trimmed) as AppsScriptResponse;
+  } catch {
+    throw new Error(
+      'Web App ไม่ได้ส่งกลับเป็น JSON (อาจติดหน้าอนุญาตสิทธิ์ Google หรือ Deploy เวอร์ชันเก่า)'
+    );
+  }
+}
+
+async function postAppsScript(
+  url: string,
+  payload: Record<string, unknown>
+): Promise<AppsScriptResponse> {
+  // Important: text/plain avoids CORS OPTIONS preflight which Apps Script rejects
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    cache: 'no-store',
+    credentials: 'omit',
+    body: JSON.stringify(payload),
+  });
+  return parseAppsScriptResponse(res);
+}
+
 export async function pingSyncEndpoint(
   webAppUrl: string,
   token: string
@@ -706,10 +740,10 @@ export async function pingSyncEndpoint(
   try {
     const sep = url.includes('?') ? '&' : '?';
     const res = await fetch(
-      `${url}${sep}action=ping&token=${encodeURIComponent(tok)}`,
-      { method: 'GET', redirect: 'follow' }
+      `${url}${sep}action=ping&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
+      { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
     );
-    const data = (await res.json()) as AppsScriptResponse;
+    const data = await parseAppsScriptResponse(res);
     if (!data.ok) {
       return { ok: false, error: data.error || 'การตอบกลับไม่ถูกต้อง' };
     }
@@ -770,12 +804,25 @@ export async function syncNow(
 
     // Step 1: Push pending outbox (if any) and pull remote records since `since`
     if (recordsToPush.length === 0) {
-      const sep = url.includes('?') ? '&' : '?';
-      const res = await fetch(
-        `${url}${sep}action=pull&since=${since}&token=${encodeURIComponent(tok)}`,
-        { method: 'GET', redirect: 'follow' }
-      );
-      const data = (await res.json()) as AppsScriptResponse;
+      let data: AppsScriptResponse;
+      try {
+        const sep = url.includes('?') ? '&' : '?';
+        const res = await fetch(
+          `${url}${sep}action=pull&since=${since}&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
+          { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
+        );
+        data = await parseAppsScriptResponse(res);
+      } catch {
+        // Fallback to POST pull (more reliable across Safari ITP / redirect / cache quirks)
+        data = await postAppsScript(url, {
+          token: tok,
+          deviceId: config.deviceId,
+          deviceName: config.deviceName,
+          records: [],
+          pull: true,
+          since,
+        });
+      }
       if (!data.ok) {
         throw new Error(data.error || 'ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ');
       }
@@ -786,21 +833,14 @@ export async function syncNow(
       for (let i = 0; i < recordsToPush.length; i += BATCH_SIZE) {
         const chunk = recordsToPush.slice(i, i + BATCH_SIZE);
         const isLast = i + BATCH_SIZE >= recordsToPush.length;
-        // Important: text/plain avoids CORS OPTIONS preflight which Apps Script rejects
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          redirect: 'follow',
-          body: JSON.stringify({
-            token: tok,
-            deviceId: config.deviceId,
-            deviceName: config.deviceName,
-            records: chunk,
-            pull: isLast,
-            since: isLast ? since : undefined,
-          }),
+        const data = await postAppsScript(url, {
+          token: tok,
+          deviceId: config.deviceId,
+          deviceName: config.deviceName,
+          records: chunk,
+          pull: isLast,
+          since: isLast ? since : undefined,
         });
-        const data = (await res.json()) as AppsScriptResponse;
         if (!data.ok) {
           throw new Error(data.error || 'ส่งข้อมูลไป Google Sheets ไม่สำเร็จ');
         }
@@ -835,19 +875,13 @@ export async function syncNow(
       );
       for (let i = 0; i < missingOrNewer.length; i += BATCH_SIZE) {
         const chunk = missingOrNewer.slice(i, i + BATCH_SIZE);
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          redirect: 'follow',
-          body: JSON.stringify({
-            token: tok,
-            deviceId: config.deviceId,
-            deviceName: config.deviceName,
-            records: chunk,
-            pull: false,
-          }),
+        const data = await postAppsScript(url, {
+          token: tok,
+          deviceId: config.deviceId,
+          deviceName: config.deviceName,
+          records: chunk,
+          pull: false,
         });
-        const data = (await res.json()) as AppsScriptResponse;
         if (!data.ok) {
           throw new Error(data.error || 'ส่งข้อมูลไป Google Sheets ไม่สำเร็จ');
         }

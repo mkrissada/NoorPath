@@ -20,7 +20,11 @@ function formatTime(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function AudioDock() {
+export function AudioDock({
+  isBottomMostOnMobile = false,
+}: {
+  isBottomMostOnMobile?: boolean;
+}) {
   const { surahsIndex } = useApp();
   const {
     sheikhManifest,
@@ -66,7 +70,13 @@ export function AudioDock() {
   };
 
   return (
-    <div className="border-t border-[var(--border-color)] bg-[var(--bg-surface)]/95 backdrop-blur-md px-3 py-2.5 shadow-lg">
+    <div
+      className={`border-t border-[var(--border-color)] bg-[var(--bg-surface)]/95 backdrop-blur-md px-3 pt-2.5 shadow-lg ${
+        isBottomMostOnMobile
+          ? 'safe-bottom-dock'
+          : 'pb-2.5 md:pb-[max(0.625rem,env(safe-area-inset-bottom))]'
+      }`}
+    >
       <div className="mx-auto max-w-6xl space-y-1.5">
         {fallbackReason && (
           <div className="flex items-center gap-1.5 rounded-lg bg-[var(--gold-soft)] px-2.5 py-1 text-xs text-[var(--text-primary)]">

@@ -8,6 +8,8 @@ export type AppTab =
   | 'awamm'
   | 'settings';
 
+export type QuranViewMode = 'reader' | 'mushaf';
+
 export type ThemeMode = 'parchment' | 'light' | 'night';
 
 export type MushafRenderMode = 'qcf-v2' | 'uthmani';

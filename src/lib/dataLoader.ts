@@ -12,7 +12,6 @@ import type {
   SurahMeta,
   SurahPayload,
 } from '../types/models.ts';
-import { prefetchAllQcfFontFiles } from './qcfFontLoader.ts';
 
 const BASE = import.meta.env.BASE_URL || './';
 
@@ -136,54 +135,6 @@ export async function getEnglishTranslation(
   const payload = await fetchJson<EnglishTranslationPayload>(`data/translations/${key}.json`);
   englishTranslationCache.set(key, payload);
   return payload;
-}
-
-export async function prefetchAllOfflineData(
-  onProgress?: (completed: number, total: number, label: string) => void
-): Promise<void> {
-  const coreJobs: Array<{ label: string; run: () => Promise<unknown> }> = [
-    { label: 'สารบัญซูเราะฮ์', run: () => getSurahsIndex() },
-    { label: 'ดัชนีหน้ามุศฮัฟ (604 หน้า)', run: () => getMushafPages() },
-    { label: 'โครงสร้างบรรทัดมุศฮัฟ QCF V2 (604 หน้า)', run: () => getMushafQcfPages() },
-    { label: 'ดัชนีญุซอ์ (30 ญุซอ์)', run: () => getJuzIndex() },
-    { label: 'ข้อมูลเสียงอ่าน', run: () => getAudioCatalog() },
-    { label: '40 ฮะดีษ นะวาวีย์', run: () => getNawawi40() },
-    { label: 'สารานุกรมฮะดีษไทย (846 บท)', run: () => getHadeethEncFull() },
-    { label: 'อัซการประจำวัน (ฮิศนุลมุสลิม)', run: () => getAthkarDataset() },
-    { label: 'คำแปลภาษาอังกฤษ (Saheeh International)', run: () => getEnglishTranslation('en_saheeh') },
-    { label: 'คำแปลภาษาอังกฤษ (Rowwad)', run: () => getEnglishTranslation('en_rowwad') },
-    { label: 'คำแปลภาษาอังกฤษ (Hilali & Khan)', run: () => getEnglishTranslation('en_hilali_khan') },
-  ];
-
-  const total = coreJobs.length + 114 + 604;
-  let completed = 0;
-
-  for (const job of coreJobs) {
-    await job.run();
-    completed++;
-    onProgress?.(completed, total, job.label);
-  }
-
-  // Fetch 114 surahs in batches of 8 so iPad Safari stays responsive
-  for (let start = 1; start <= 114; start += 8) {
-    const batch: number[] = [];
-    for (let s = start; s < start + 8 && s <= 114; s++) {
-      batch.push(s);
-    }
-    await Promise.all(batch.map((s) => getSurah(s)));
-    completed += batch.length;
-    onProgress?.(completed, total, `ตัวบทและคำแปล ซูเราะฮ์ที่ ${batch[batch.length - 1]} / 114`);
-  }
-
-  // Cache all 604 QCF V2 page font files into persistent Service Worker storage
-  const baseBeforeFonts = completed;
-  await prefetchAllQcfFontFiles((doneFonts, lastPage) => {
-    onProgress?.(
-      baseBeforeFonts + doneFonts,
-      total,
-      `ฟอนต์มุศฮัฟ QCF V2 หน้า ${lastPage} / 604`
-    );
-  });
 }
 
 export function getDataFileUrl(relativePath: string): string {

@@ -5,8 +5,6 @@ import {
   Brain,
   Check,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Columns2,
   FileText,
   Headphones,
@@ -15,16 +13,20 @@ import {
   Maximize2,
   MessageSquarePlus,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Moon,
+  MoveHorizontal,
   Play,
   Search,
+  Settings,
   Sparkles,
+  Sun,
+  SwatchBook,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { useHeaderSlot } from '../../context/HeaderSlotContext';
 import {
   buildQuranBookmarkItem,
   formatAyahSelectionLabel,
@@ -41,6 +43,10 @@ import {
   getQcfFontFamily,
   isQcfPageFontLoaded,
 } from '../../lib/qcfFontLoader';
+import {
+  computeScrollTopForTarget,
+  pickCurrentReadingAyah,
+} from '../../lib/readingScroll';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import type {
   AyahData,
@@ -48,9 +54,21 @@ import type {
   EnglishTranslationPayload,
   QcfPageData,
   SurahPayload,
+  ThemeMode,
   TranslationKey,
 } from '../../types/models';
+import { QuranHeaderBar } from '../quran/QuranHeaderBar';
 import { ReciterSelector } from '../shared/ReciterSelector';
+
+const THEME_OPTIONS: Array<{
+  id: ThemeMode;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'parchment', label: 'กระดาษ', icon: SwatchBook },
+  { id: 'light', label: 'สว่าง', icon: Sun },
+  { id: 'night', label: 'กลางคืน', icon: Moon },
+];
 
 const ENGLISH_TRANSLATION_OPTIONS: Array<{
   id: EnglishTranslationKey;
@@ -108,6 +126,8 @@ export function ReaderView() {
     updateSettings,
     isFullscreen,
     toggleFullscreen,
+    isFullWidth,
+    toggleFullWidth,
     surahsIndex,
     lastRead,
     updateLastRead,
@@ -139,7 +159,9 @@ export function ReaderView() {
     activeReciterId,
   } = useAudio();
 
-  const [selectedSurah, setSelectedSurah] = useState<number>(() => lastRead.surah || 1);
+  const [selectedSurah, setSelectedSurah] = useState<number>(
+    () => readerTarget?.surah ?? (lastRead.surah || 1)
+  );
   const [surahData, setSurahData] = useState<SurahPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -148,23 +170,39 @@ export function ReaderView() {
   const [qcfFontTick, setQcfFontTick] = useState(0);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [gearOpen, setGearOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [onlySheikhAudio, setOnlySheikhAudio] = useState(false);
+  const { chromeHidden } = useHeaderSlot();
 
   const [openTafsirAyahs, setOpenTafsirAyahs] = useState<Set<number>>(new Set());
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
-  const [scrollToAyah, setScrollToAyah] = useState<number | null>(null);
+  const [scrollToAyah, setScrollToAyah] = useState<number | null>(
+    () => readerTarget?.ayah ?? null
+  );
+  const [focusedAyah, setFocusedAyah] = useState<number | null>(
+    () => readerTarget?.ayah ?? null
+  );
 
   const [multiBookmarkMode, setMultiBookmarkMode] = useState(false);
   const [selectedBookmarkAyahs, setSelectedBookmarkAyahs] = useState<number[]>([]);
   const [rangeStartInput, setRangeStartInput] = useState(1);
   const [rangeEndInput, setRangeEndInput] = useState(1);
   const [multiBookmarkNote, setMultiBookmarkNote] = useState('');
-  const [highlightedAyahs, setHighlightedAyahs] = useState<Set<number>>(new Set());
+  const [highlightedAyahs, setHighlightedAyahs] = useState<Set<number>>(() =>
+    readerTarget?.highlightAyahs && readerTarget.highlightAyahs.length > 0
+      ? new Set(readerTarget.highlightAyahs)
+      : new Set()
+  );
   const [englishPayload, setEnglishPayload] = useState<EnglishTranslationPayload | null>(null);
   const [loadingEnglish, setLoadingEnglish] = useState(false);
 
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const pinnedTargetRef = useRef<{ surah: number; ayah: number } | null>(
+    readerTarget ? { surah: readerTarget.surah, ayah: readerTarget.ayah } : null
+  );
+  const activeJumpRef = useRef<{ surah: number; ayah: number; deadline: number } | null>(null);
+  const jumpCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -257,18 +295,70 @@ export function ReaderView() {
     3000
   );
 
+  const clearJumpStabilizer = useCallback(() => {
+    if (jumpCleanupRef.current) {
+      jumpCleanupRef.current();
+      jumpCleanupRef.current = null;
+    }
+  }, []);
+
+  const alignTargetAyah = useCallback((ayahNum: number) => {
+    const el = ayahRefs.current.get(ayahNum);
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    if (Math.abs(rect.top - 80) > 6) {
+      window.scrollTo({
+        top: computeScrollTopForTarget(window.scrollY, rect.top, 80),
+        behavior: 'auto',
+      });
+    }
+  }, []);
+
+  // Abort automatic scroll stabilization and pinning immediately on user scroll input
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const cancelOnUserScroll = () => {
+      clearJumpStabilizer();
+      activeJumpRef.current = null;
+      pinnedTargetRef.current = null;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'PageDown' ||
+        e.key === ' '
+      ) {
+        cancelOnUserScroll();
+      }
+    };
+    window.addEventListener('wheel', cancelOnUserScroll, { passive: true });
+    window.addEventListener('touchstart', cancelOnUserScroll, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('wheel', cancelOnUserScroll);
+      window.removeEventListener('touchstart', cancelOnUserScroll);
+      window.removeEventListener('keydown', onKeyDown);
+      clearJumpStabilizer();
+    };
+  }, [clearJumpStabilizer]);
+
   // Handle cross-module jumps into Reader
   useEffect(() => {
     if (readerTarget) {
       setSelectedSurah(readerTarget.surah);
       setScrollToAyah(readerTarget.ayah);
+      setFocusedAyah(readerTarget.ayah);
+      pinnedTargetRef.current = { surah: readerTarget.surah, ayah: readerTarget.ayah };
+      updateLastRead(readerTarget.surah, readerTarget.ayah);
       setHighlightedAyahs(
         readerTarget.highlightAyahs && readerTarget.highlightAyahs.length > 0
           ? new Set(readerTarget.highlightAyahs)
           : new Set()
       );
     }
-  }, [readerTarget]);
+  }, [readerTarget, updateLastRead]);
 
   // Load Surah JSON
   useEffect(() => {
@@ -280,6 +370,11 @@ export function ReaderView() {
     setMultiBookmarkNote('');
     setRangeStartInput(1);
     setRangeEndInput(1);
+    if (pinnedTargetRef.current?.surah !== selectedSurah) {
+      pinnedTargetRef.current = null;
+      activeJumpRef.current = null;
+      setFocusedAyah(null);
+    }
     setHighlightedAyahs((prev) =>
       readerTarget && readerTarget.surah === selectedSurah ? prev : new Set()
     );
@@ -288,7 +383,11 @@ export function ReaderView() {
         if (!active) return;
         setSurahData(payload);
         setLoading(false);
-        updateLastRead(selectedSurah, scrollToAyah ?? 1);
+        const targetAyah =
+          pinnedTargetRef.current?.surah === selectedSurah
+            ? pinnedTargetRef.current.ayah
+            : 1;
+        updateLastRead(selectedSurah, targetAyah);
       })
       .catch((err) => {
         if (!active) return;
@@ -300,20 +399,60 @@ export function ReaderView() {
     };
   }, [selectedSurah, updateLastRead]);
 
-  // Scroll to target Ayah or currently playing Ayah
+  // Layout-stabilized instant scroll to target Ayah (handles content-visibility: auto & QCF fonts)
   useEffect(() => {
-    const target =
-      scrollToAyah ??
-      (currentSurah === selectedSurah && currentAyah !== null ? currentAyah : null);
-    if (!target || loading) return;
-    const el = ayahRefs.current.get(target);
+    if (scrollToAyah === null || loading || surahData?.number !== selectedSurah) return;
+    const targetAyah = scrollToAyah;
+    clearJumpStabilizer();
+    activeJumpRef.current = {
+      surah: selectedSurah,
+      ayah: targetAyah,
+      deadline: Date.now() + 2000,
+    };
+
+    alignTargetAyah(targetAyah);
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      alignTargetAyah(targetAyah);
+      raf2 = window.requestAnimationFrame(() => {
+        alignTargetAyah(targetAyah);
+      });
+    });
+    const timer = window.setTimeout(() => {
+      alignTargetAyah(targetAyah);
+    }, 140);
+
+    jumpCleanupRef.current = () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+
+    setScrollToAyah(null);
+  }, [scrollToAyah, loading, surahData, selectedSurah, alignTargetAyah, clearJumpStabilizer]);
+
+  // Re-align jumped target Ayah if QCF V2 page fonts finish loading shortly after jump
+  useEffect(() => {
+    const activeJump = activeJumpRef.current;
+    if (
+      !activeJump ||
+      activeJump.surah !== selectedSurah ||
+      Date.now() > activeJump.deadline
+    ) {
+      return;
+    }
+    alignTargetAyah(activeJump.ayah);
+  }, [qcfFontTick, selectedSurah, alignTargetAyah]);
+
+  // Smoothly follow currently playing audio Ayah when no manual jump is active
+  useEffect(() => {
+    if (loading || activeJumpRef.current) return;
+    if (currentSurah !== selectedSurah || currentAyah === null) return;
+    const el = ayahRefs.current.get(currentAyah);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      if (scrollToAyah !== null) {
-        setScrollToAyah(null);
-      }
     }
-  }, [scrollToAyah, currentSurah, currentAyah, selectedSurah, loading]);
+  }, [currentSurah, currentAyah, selectedSurah, loading]);
 
   const sheikhCount = useMemo(
     () => surahsIndex.filter((s) => s.hasSheikhAbdallahAudio).length,
@@ -411,329 +550,540 @@ export function ReaderView() {
     setMultiBookmarkMode(false);
   };
 
+  useEffect(() => {
+    if (!sidebarOpen && !gearOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidebarOpen(false);
+        setGearOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen, gearOpen]);
+
+  const getVisibleAyahNumber = (): number => {
+    const fallbackAyah = lastRead.surah === selectedSurah ? lastRead.ayah : 1;
+    const pinnedAyah =
+      pinnedTargetRef.current?.surah === selectedSurah ? pinnedTargetRef.current.ayah : null;
+    if (typeof window === 'undefined' || ayahRefs.current.size === 0) {
+      return pinnedAyah ?? fallbackAyah;
+    }
+    const rects = Array.from(ayahRefs.current.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([ayah, el]) => {
+        const rect = el.getBoundingClientRect();
+        return { ayah, top: rect.top, bottom: rect.bottom };
+      });
+    return pickCurrentReadingAyah({
+      rects,
+      scrollY: window.scrollY,
+      viewportHeight: window.innerHeight,
+      pinnedAyah,
+      fallbackAyah,
+    });
+  };
+
   return (
-    <div className="flex h-full min-h-0 overflow-hidden">
-      {/* Surah Sidebar (iPad split panel / toggleable) */}
-      {sidebarOpen && (
-        <aside className="flex w-72 sm:w-80 shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)]">
-          <div className="space-y-2.5 border-b border-[var(--border-color)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[var(--text-primary)]">
-                สารบัญ 114 ซูเราะฮ์
-              </span>
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-                aria-label="ซ่อนรายชื่อซูเราะฮ์"
-              >
-                <PanelLeftClose className="h-4 w-4" />
-              </button>
-            </div>
+    <div className="flex min-w-0 flex-1">
+      <QuranHeaderBar
+        mode="reader"
+        surahLabel={
+          currentMeta
+            ? `${currentMeta.number}. ${currentMeta.nameTh}`
+            : `ซูเราะฮ์ที่ ${selectedSurah}`
+        }
+        prevDisabled={selectedSurah <= 1}
+        nextDisabled={selectedSurah >= 114}
+        prevTitle="ซูเราะฮ์ก่อนหน้า"
+        nextTitle="ซูเราะฮ์ถัดไป"
+        onPrev={() => setSelectedSurah((n) => Math.max(1, n - 1))}
+        onNext={() => setSelectedSurah((n) => Math.min(114, n + 1))}
+        onOpenSurahPicker={() => {
+          setGearOpen(false);
+          setSidebarOpen((v) => !v);
+        }}
+        onSelectReader={() => undefined}
+        onSelectMushaf={() =>
+          jumpToMushaf({ surah: selectedSurah, ayah: getVisibleAyahNumber() })
+        }
+        onOpenSettings={() => {
+          setSidebarOpen(false);
+          setGearOpen((v) => !v);
+        }}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        settingsOpen={gearOpen}
+        hasActiveBadge={multiBookmarkMode || settings.compareTranslations}
+      />
 
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ค้นหาชื่อไทย / อังกฤษ / อาหรับ / เลข..."
-                className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setOnlySheikhAudio((v) => !v)}
-                className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  onlySheikhAudio
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                }`}
-              >
-                เฉพาะมีเสียงเชคฯ ({sheikhCount})
-              </button>
-
-              <select
-                aria-label="ข้ามไปจุซอ์"
-                defaultValue=""
-                onChange={(e) => {
-                  const juzNum = Number(e.target.value);
-                  const entry = JUZ_START_MAP.find((j) => j.juz === juzNum);
-                  if (entry) {
-                    setSelectedSurah(entry.surah);
-                    setScrollToAyah(entry.ayah);
-                  }
-                  e.target.value = '';
-                }}
-                className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
-              >
-                <option value="" disabled>
-                  ข้ามไปจุซอ์...
-                </option>
-                {JUZ_START_MAP.map((j) => (
-                  <option key={j.juz} value={j.juz}>
-                    จุซอ์ {j.juz} ({j.surah}:{j.ayah})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
-            {filteredSurahs.map((s) => {
-              const active = s.number === selectedSurah;
-              return (
-                <button
-                  key={s.number}
-                  type="button"
-                  onClick={() => {
-                    setSelectedSurah(s.number);
-                    if (window.innerWidth < 1024) setSidebarOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    active
-                      ? 'bg-[var(--accent)] text-white shadow-sm'
-                      : 'hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold tabular-nums ${
-                        active
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {s.number}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold">{s.nameTh}</span>
-                        {s.hasSheikhAbdallahAudio && (
-                          <Headphones
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              active ? 'text-white/90' : 'text-[var(--gold)]'
-                            }`}
-                          />
-                        )}
-                      </div>
-                      <div
-                        className={`truncate text-xs ${
-                          active ? 'text-white/80' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        {s.nameEn} • {s.meaningTh} • {s.ayahCount} อายะฮ์
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    dir="rtl"
-                    className={`font-arabic shrink-0 text-base ${
-                      active ? 'text-white' : 'text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {s.nameAr.replace('سُورَةُ ', '')}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+      {/* Fullscreen Floating Controls */}
+      {isFullscreen && (
+        <div
+          className={`fixed right-3 top-3 z-40 safe-top flex items-center gap-1.5 transition-opacity duration-200 ${
+            chromeHidden && !gearOpen && !sidebarOpen
+              ? 'pointer-events-none opacity-0'
+              : 'opacity-100'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={toggleFullWidth}
+            aria-pressed={isFullWidth}
+            title={isFullWidth ? 'กลับสู่เต็มจอปกติ' : 'ขยายเต็มความกว้าง'}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold shadow-lg backdrop-blur-md transition-colors ${
+              isFullWidth
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'border-[var(--border-color)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
+            }`}
+          >
+            <MoveHorizontal className="h-4 w-4" />
+            <span>{isFullWidth ? 'เต็มจอปกติ' : 'ขยายเต็มความกว้าง'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              setGearOpen((v) => !v);
+            }}
+            aria-label="ตั้งค่าการอ่าน"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)] shadow-lg backdrop-blur-md"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="ออกจากโหมดเต็มจอ"
+            title="ออกจากโหมดเต็มจอ (Esc)"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-white shadow-lg"
+          >
+            <Minimize2 className="h-4 w-4" />
+            <span>ออกจากเต็มจอ</span>
+          </button>
+        </div>
       )}
 
-      {/* Main Reader Pane */}
-      <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Reader Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)]/80 px-3 sm:px-5 py-2.5">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((v) => !v)}
-              className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-            >
-              {sidebarOpen ? (
-                <PanelLeftClose className="h-4 w-4" />
-              ) : (
-                <PanelLeftOpen className="h-4 w-4" />
-              )}
-              <span className="hidden sm:inline">รายชื่อซูเราะฮ์</span>
-            </button>
+      {/* Surah Selector Slide-Over Drawer (opened by clicking Surah name in header) */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <button
+            type="button"
+            aria-label="ปิดรายชื่อซูเราะฮ์"
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+          />
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={selectedSurah <= 1}
-                onClick={() => setSelectedSurah((n) => Math.max(1, n - 1))}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] disabled:opacity-40"
-                title="ซูเราะฮ์ก่อนหน้า"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                disabled={selectedSurah >= 114}
-                onClick={() => setSelectedSurah((n) => Math.min(114, n + 1))}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] disabled:opacity-40"
-                title="ซูเราะฮ์ถัดไป"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Translation controls */}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <div
-              className="inline-flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5"
-              role="group"
-              aria-label="เลือกคำแปลภาษาไทย"
-            >
-              <button
-                type="button"
-                onClick={() => selectThaiTranslation('th_kfgqpc')}
-                className={`min-h-[32px] rounded-md px-2.5 font-medium transition-colors ${
-                  activeThaiTranslation === 'th_kfgqpc'
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                แปลไทย: กษัตริย์ฟะฮัดฯ
-              </button>
-              <button
-                type="button"
-                onClick={() => selectThaiTranslation('th_rowwad')}
-                className={`min-h-[32px] rounded-md px-2.5 font-medium transition-colors ${
-                  activeThaiTranslation === 'th_rowwad'
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                ศูนย์ร็อยวาด
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={toggleEnglishCompare}
-              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 font-medium ${
-                settings.compareTranslations
-                  ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-              }`}
-              title="เทียบคำแปลภาษาอังกฤษควบคู่กับภาษาไทย"
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              เทียบอังกฤษ
-            </button>
-
-            {settings.compareTranslations && (
-              <select
-                aria-label="เลือกสำนวนแปลภาษาอังกฤษ"
-                value={settings.englishTranslation}
-                onChange={(e) =>
-                  updateSettings({
-                    englishTranslation: e.target.value as EnglishTranslationKey,
-                  })
-                }
-                className="min-h-[36px] rounded-lg border border-[var(--gold)]/60 bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              >
-                {ENGLISH_TRANSLATION_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="button"
-              onClick={() => updateSettings({ showFootnotes: !settings.showFootnotes })}
-              className={`min-h-[36px] rounded-lg border px-2.5 font-medium ${
-                settings.showFootnotes
-                  ? 'border-[var(--accent)]/50 bg-[var(--bg-subtle)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-              }`}
-            >
-              เชิงอรรถ
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMultiBookmarkMode((v) => !v);
-                setSelectedBookmarkAyahs([]);
-                setMultiBookmarkNote('');
-              }}
-              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 font-medium transition-colors ${
-                multiBookmarkMode
-                  ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-              }`}
-              title="เลือกหลายอายะฮ์เพื่อบันทึกเป็นบุ๊กมาร์กชุดเดียวกัน"
-            >
-              <ListChecks className="h-3.5 w-3.5 text-[var(--gold)]" />
-              <span>เลือกบุ๊กมาร์กหลายอายะฮ์</span>
-            </button>
-            <ReciterSelector compact />
-
-            {isFullscreen && (
-              <div className="flex items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateSettings({
-                      arabicFontSize: Math.max(20, settings.arabicFontSize - 2),
-                    })
-                  }
-                  className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  title="ลดขนาดตัวอักษรอาหรับ"
-                >
-                  ع-
-                </button>
-                <span className="px-1 text-[11px] tabular-nums text-[var(--text-muted)]">
-                  {settings.arabicFontSize}
+          <aside className="relative z-10 flex h-full w-80 max-w-[85vw] shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl safe-top safe-bottom">
+            <div className="space-y-2.5 border-b border-[var(--border-color)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-[var(--text-primary)]">
+                  เลือกซูเราะฮ์ (114)
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    updateSettings({
-                      arabicFontSize: Math.min(48, settings.arabicFontSize + 2),
-                    })
-                  }
-                  className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  title="เพิ่มขนาดตัวอักษรอาหรับ"
+                  onClick={() => setSidebarOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                  aria-label="ปิดหน้าต่างเลือกซูเราะฮ์"
                 >
-                  ع+
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            )}
 
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 font-medium transition-colors ${
-                isFullscreen
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-              }`}
-              title={isFullscreen ? 'ออกจากโหมดเต็มจอ (Esc)' : 'เปิดโหมดอ่านเต็มจอ'}
-            >
-              {isFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {isFullscreen ? 'ออกจากเต็มจอ' : 'เต็มจอ'}
-              </span>
-            </button>
-          </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ค้นหาชื่อไทย / อังกฤษ / อาหรับ / เลข..."
+                  className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOnlySheikhAudio((v) => !v)}
+                  className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    onlySheikhAudio
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  เฉพาะมีเสียงเชคฯ ({sheikhCount})
+                </button>
+
+                <select
+                  aria-label="ข้ามไปจุซอ์"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const juzNum = Number(e.target.value);
+                    const entry = JUZ_START_MAP.find((j) => j.juz === juzNum);
+                    if (entry) {
+                      setSelectedSurah(entry.surah);
+                      setScrollToAyah(entry.ayah);
+                      setSidebarOpen(false);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="" disabled>
+                    ข้ามไปจุซอ์...
+                  </option>
+                  {JUZ_START_MAP.map((j) => (
+                    <option key={j.juz} value={j.juz}>
+                      จุซอ์ {j.juz} ({j.surah}:{j.ayah})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
+              {filteredSurahs.map((s) => {
+                const active = s.number === selectedSurah;
+                return (
+                  <button
+                    key={s.number}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSurah(s.number);
+                      setSidebarOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-white shadow-sm'
+                        : 'hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {s.number}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold">{s.nameTh}</span>
+                          {s.hasSheikhAbdallahAudio && (
+                            <Headphones
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                active ? 'text-white/90' : 'text-[var(--gold)]'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <div
+                          className={`truncate text-xs ${
+                            active ? 'text-white/80' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {s.nameEn} • {s.meaningTh} • {s.ayahCount} อายะฮ์
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      dir="rtl"
+                      className={`font-arabic shrink-0 text-base ${
+                        active ? 'text-white' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {s.nameAr.replace('سُورَةُ ', '')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
         </div>
+      )}
 
-        {/* Scrollable Ayahs */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6 py-5">
-          <div className="mx-auto max-w-4xl space-y-4">
+      {/* Gear Settings Slide-Over Drawer */}
+      {gearOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="ปิดเมนูตั้งค่าการอ่าน"
+            onClick={() => setGearOpen(false)}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+          />
+
+          <aside
+            className="relative z-10 flex h-full w-80 max-w-[88vw] shrink-0 flex-col border-l border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl safe-top safe-bottom"
+            aria-label="ตั้งค่าการอ่านอัลกุรอาน"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Settings className="h-4 w-4 text-[var(--accent)]" />
+                <span className="text-sm font-bold text-[var(--text-primary)]">
+                  ตัวเลือกการอ่าน
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGearOpen(false)}
+                aria-label="ปิด"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+              {/* Theme Switcher */}
+              <div className="space-y-2">
+                <div className="font-semibold text-[var(--text-secondary)]">ธีมการอ่าน</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {THEME_OPTIONS.map((opt) => {
+                    const Icon = opt.icon;
+                    const selected = settings.theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateSettings({ theme: opt.id })}
+                        className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-2 font-medium transition-colors ${
+                          selected
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                            : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Font Sizes */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    ขนาดตัวอักษรอาหรับ
+                  </span>
+                  <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSettings({
+                          arabicFontSize: Math.max(20, settings.arabicFontSize - 2),
+                        })
+                      }
+                      className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      ع-
+                    </button>
+                    <span className="px-2 tabular-nums text-[var(--text-muted)]">
+                      {settings.arabicFontSize}px
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSettings({
+                          arabicFontSize: Math.min(48, settings.arabicFontSize + 2),
+                        })
+                      }
+                      className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      ع+
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    ขนาดตัวอักษรคำแปลไทย
+                  </span>
+                  <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSettings({
+                          thaiFontSize: Math.max(13, settings.thaiFontSize - 1),
+                        })
+                      }
+                      className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      ก-
+                    </button>
+                    <span className="px-2 tabular-nums text-[var(--text-muted)]">
+                      {settings.thaiFontSize}px
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSettings({
+                          thaiFontSize: Math.min(26, settings.thaiFontSize + 1),
+                        })
+                      }
+                      className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      ก+
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Thai Translation */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">
+                  สำนวนคำแปลภาษาไทย
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => selectThaiTranslation('th_kfgqpc')}
+                    className={`flex min-h-[38px] items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                      activeThaiTranslation === 'th_kfgqpc'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>กษัตริย์ฟะฮัดฯ (สมาคมศิษย์เก่าฯ)</span>
+                    {activeThaiTranslation === 'th_kfgqpc' && <Check className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectThaiTranslation('th_rowwad')}
+                    className={`flex min-h-[38px] items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                      activeThaiTranslation === 'th_rowwad'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>ศูนย์แปลร็อยวาด (Rowwad)</span>
+                    {activeThaiTranslation === 'th_rowwad' && <Check className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* English Compare & Footnotes */}
+              <div className="space-y-2.5 border-t border-[var(--border-color)] pt-4">
+                <button
+                  type="button"
+                  onClick={toggleEnglishCompare}
+                  className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 font-medium ${
+                    settings.compareTranslations
+                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)] font-semibold'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Columns2 className="h-4 w-4" />
+                    เทียบคำแปลภาษาอังกฤษ
+                  </span>
+                  <span>{settings.compareTranslations ? 'เปิด' : 'ปิด'}</span>
+                </button>
+
+                {settings.compareTranslations && (
+                  <select
+                    aria-label="เลือกสำนวนแปลภาษาอังกฤษ"
+                    value={settings.englishTranslation}
+                    onChange={(e) =>
+                      updateSettings({
+                        englishTranslation: e.target.value as EnglishTranslationKey,
+                      })
+                    }
+                    className="min-h-[38px] w-full rounded-xl border border-[var(--gold)]/60 bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {ENGLISH_TRANSLATION_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ showFootnotes: !settings.showFootnotes })}
+                  className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 font-medium ${
+                    settings.showFootnotes
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/70 text-[var(--accent-text)] font-semibold'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FileText className="h-4 w-4" />
+                    แสดงเชิงอรรถ
+                  </span>
+                  <span>{settings.showFootnotes ? 'เปิด' : 'ปิด'}</span>
+                </button>
+              </div>
+
+              {/* Reciter */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">นักอ่านเสียง</div>
+                <ReciterSelector />
+              </div>
+
+              {/* Tools: Multi-Bookmark & Fullscreen */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">เครื่องมือ</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMultiBookmarkMode((v) => !v);
+                    setSelectedBookmarkAyahs([]);
+                    setMultiBookmarkNote('');
+                    setGearOpen(false);
+                  }}
+                  className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                    multiBookmarkMode
+                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)] font-semibold'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ListChecks className="h-4 w-4 text-[var(--gold)]" />
+                    เลือกบุ๊กมาร์กหลายอายะฮ์
+                  </span>
+                  <span>{multiBookmarkMode ? 'กำลังเปิด' : 'เลือก'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGearOpen(false);
+                    toggleFullscreen();
+                  }}
+                  className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                    isFullscreen
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {isFullscreen ? (
+                      <Minimize2 className="h-4 w-4" />
+                    ) : (
+                      <Maximize2 className="h-4 w-4" />
+                    )}
+                    {isFullscreen ? 'ออกจากโหมดเต็มจอ' : 'โหมดอ่านเต็มจอ'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Reader Pane */}
+      <section className="flex min-w-0 flex-1 flex-col">
+        {/* Native-Scrolling Ayahs Container */}
+        <div className="py-3 sm:py-5">
+          <div
+            className={`reading-container ${
+              isFullscreen && isFullWidth ? 'is-full-width' : ''
+            } space-y-4`}
+          >
             {/* Resume Last Read Pill */}
             {(lastRead.surah !== selectedSurah || lastRead.ayah > 1) && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs shadow-sm">
@@ -758,7 +1108,7 @@ export function ReaderView() {
 
             {/* Surah Hero Card */}
             {currentMeta && (
-              <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]">
+              <div className="reading-hero rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -941,50 +1291,61 @@ export function ReaderView() {
             )}
 
             {/* Ayah List */}
-            {!loading &&
-              surahData?.ayahs.map((ayah) => {
-                const isActiveAudio =
-                  currentSurah === surahData.number && currentAyah === ayah.number;
-                const bookmarkId = `quran:${surahData.number}:${ayah.number}`;
-                const singleBookmarked = isBookmarked(bookmarkId);
-                const ayahBookmarked = isQuranAyahBookmarked(surahData.number, ayah.number);
-                const matchingBookmarks = getQuranBookmarksForAyah(
-                  surahData.number,
-                  ayah.number
-                );
-                const multiBookmarks = matchingBookmarks.filter(
-                  (b) => getBookmarkAyahs(b).length > 1
-                );
-                const isSelectedForMulti = selectedBookmarkAyahs.includes(ayah.number);
-                const isHighlighted = highlightedAyahs.has(ayah.number);
-                const bookmarkEntry = bookmarks.find((b) => b.id === bookmarkId);
-                const hifzStatus = getHifzStatus(`${surahData.number}:${ayah.number}`);
-                const tafsirOpen = openTafsirAyahs.has(ayah.number);
+            {!loading && surahData && (
+              <div className="reading-list flex flex-col gap-3 lg:gap-4">
+                {surahData.ayahs.map((ayah) => {
+                  const isActiveAudio =
+                    currentSurah === surahData.number && currentAyah === ayah.number;
+                  const bookmarkId = `quran:${surahData.number}:${ayah.number}`;
+                  const singleBookmarked = isBookmarked(bookmarkId);
+                  const ayahBookmarked = isQuranAyahBookmarked(surahData.number, ayah.number);
+                  const matchingBookmarks = getQuranBookmarksForAyah(
+                    surahData.number,
+                    ayah.number
+                  );
+                  const multiBookmarks = matchingBookmarks.filter(
+                    (b) => getBookmarkAyahs(b).length > 1
+                  );
+                  const isSelectedForMulti = selectedBookmarkAyahs.includes(ayah.number);
+                  const isHighlighted =
+                    highlightedAyahs.has(ayah.number) || focusedAyah === ayah.number;
+                  const bookmarkEntry = bookmarks.find((b) => b.id === bookmarkId);
+                  const hifzStatus = getHifzStatus(`${surahData.number}:${ayah.number}`);
+                  const tafsirOpen = openTafsirAyahs.has(ayah.number);
 
-                const showEnglishCompare = settings.compareTranslations;
-                const englishAyah =
-                  showEnglishCompare &&
-                  englishPayload?.id === settings.englishTranslation
-                    ? englishPayload.surahs[String(surahData.number)]?.[ayah.number - 1]
-                    : undefined;
+                  const showEnglishCompare = settings.compareTranslations;
+                  const englishAyah =
+                    showEnglishCompare &&
+                    englishPayload?.id === settings.englishTranslation
+                      ? englishPayload.surahs[String(surahData.number)]?.[ayah.number - 1]
+                      : undefined;
 
-                return (
-                  <article
-                    key={ayah.number}
-                    ref={(el) => {
-                      if (el) ayahRefs.current.set(ayah.number, el);
-                      else ayahRefs.current.delete(ayah.number);
-                    }}
-                    className={`rounded-2xl border p-4 sm:p-5 transition-all shadow-[var(--shadow-card)] ${
-                      isSelectedForMulti
-                        ? 'border-[var(--gold)] bg-[var(--gold-soft)]/35 ring-2 ring-[var(--gold)]'
-                        : isActiveAudio
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/35 ring-1 ring-[var(--accent)]'
-                          : isHighlighted
-                            ? 'border-[var(--gold)] bg-[var(--gold-soft)]/25'
-                            : 'border-[var(--border-color)] bg-[var(--bg-surface)]'
-                    }`}
-                  >
+                  const itemState = isSelectedForMulti
+                    ? 'selected'
+                    : isActiveAudio
+                      ? 'active'
+                      : isHighlighted
+                        ? 'highlighted'
+                        : 'default';
+
+                  return (
+                    <article
+                      key={ayah.number}
+                      data-state={itemState}
+                      ref={(el) => {
+                        if (el) ayahRefs.current.set(ayah.number, el);
+                        else ayahRefs.current.delete(ayah.number);
+                      }}
+                      className={`ayah-list-item reading-item scroll-mt-20 rounded-2xl border p-4 sm:p-5 transition-colors shadow-[var(--shadow-card)] ${
+                        isSelectedForMulti
+                          ? 'border-[var(--gold)] bg-[var(--gold-soft)]/35 ring-2 ring-[var(--gold)]'
+                          : isActiveAudio
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/35 ring-1 ring-[var(--accent)]'
+                            : isHighlighted
+                              ? 'border-[var(--gold)] bg-[var(--gold-soft)]/25'
+                              : 'border-[var(--border-color)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
                     {/* Ayah Top Action Row */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1183,7 +1544,7 @@ export function ReaderView() {
                       }`}
                       style={{ fontSize: `${settings.thaiFontSize}px` }}
                     >
-                      <div className="font-thai rounded-xl bg-[var(--bg-subtle)]/55 p-3">
+                      <div className="font-thai rounded-xl bg-[var(--bg-subtle)]/45 p-3 lg:bg-[var(--bg-subtle)]/55">
                         <div className="mb-1 text-[11px] font-semibold tracking-wide text-[var(--accent-text)]">
                           {activeThaiTranslation === 'th_kfgqpc'
                             ? 'สำนวนกษัตริย์ฟะฮัดฯ (สมาคมศิษย์เก่าอาหรับฯ)'
@@ -1306,12 +1667,14 @@ export function ReaderView() {
                   </article>
                 );
               })}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Sticky Multi-Ayah Bookmark Bar */}
         {multiBookmarkMode && (
-          <div className="shrink-0 border-t border-[var(--gold)]/50 bg-[var(--bg-surface)] px-3 sm:px-5 py-3 shadow-lg">
+          <div className="sticky bottom-0 z-30 safe-bottom border-t border-[var(--gold)]/50 bg-[var(--bg-surface)]/95 backdrop-blur-md px-3 sm:px-5 py-3 shadow-lg">
             <div className="mx-auto max-w-4xl space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">

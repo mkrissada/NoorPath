@@ -237,56 +237,63 @@ export function DashboardView() {
         </div>
 
         {/* Compact Sync Status Pill */}
-        <div className="flex w-full sm:w-auto items-center justify-between sm:justify-end gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 shadow-[var(--shadow-card)]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                syncConfig.enabled
-                  ? syncState.status === 'error'
-                    ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
-                    : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
-              }`}
-            >
-              {syncState.status === 'offline' ? (
-                <CloudOff className="h-3.5 w-3.5" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5" />
-              )}
-            </span>
-            <span
-              className="truncate max-w-[180px] text-xs font-medium text-[var(--text-secondary)]"
-              title={syncState.lastError || syncConfig.deviceName || undefined}
-            >
-              {syncConfig.enabled
-                ? syncState.lastError
-                  ? 'ซิงก์ขัดข้อง'
-                  : syncConfig.deviceName || 'ซิงก์เปิดอยู่'
-                : 'ยังไม่เชื่อมซิงก์'}
-            </span>
-          </div>
+        <div className="flex w-full sm:w-auto flex-col items-stretch sm:items-end gap-1">
+          <div className="flex w-full sm:w-auto items-center justify-between sm:justify-end gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 shadow-[var(--shadow-card)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                  syncConfig.enabled
+                    ? syncState.status === 'error'
+                      ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                      : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                }`}
+              >
+                {syncState.status === 'offline' ? (
+                  <CloudOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" />
+                )}
+              </span>
+              <span
+                className="truncate max-w-[180px] text-xs font-medium text-[var(--text-secondary)]"
+                title={syncState.lastError || syncConfig.deviceName || undefined}
+              >
+                {syncConfig.enabled
+                  ? syncState.lastError
+                    ? 'ซิงก์ขัดข้อง'
+                    : syncConfig.deviceName || 'ซิงก์เปิดอยู่'
+                  : 'ยังไม่เชื่อมซิงก์'}
+              </span>
+            </div>
 
-          {syncConfig.enabled ? (
-            <button
-              type="button"
-              disabled={syncState.status === 'syncing'}
-              onClick={() => void syncNow({ full: true })}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${syncState.status === 'syncing' ? 'animate-spin' : ''}`}
-              />
-              {syncState.status === 'syncing' ? 'ซิงก์...' : 'ซิงก์'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-xl bg-[var(--bg-subtle)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-soft)]"
-            >
-              <Settings className="h-3 w-3 text-[var(--accent)]" />
-              ตั้งค่า
-            </button>
+            {syncConfig.enabled ? (
+              <button
+                type="button"
+                disabled={syncState.status === 'syncing'}
+                onClick={() => void syncNow({ full: true })}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${syncState.status === 'syncing' ? 'animate-spin' : ''}`}
+                />
+                {syncState.status === 'syncing' ? 'ซิงก์...' : 'ซิงก์'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-xl bg-[var(--bg-subtle)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-soft)]"
+              >
+                <Settings className="h-3 w-3 text-[var(--accent)]" />
+                ตั้งค่า
+              </button>
+            )}
+          </div>
+          {syncConfig.enabled && syncState.lastError && (
+            <div className="max-w-full sm:max-w-[320px] rounded-xl bg-[var(--danger-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)] break-words">
+              {syncState.lastError}
+            </div>
           )}
         </div>
       </div>

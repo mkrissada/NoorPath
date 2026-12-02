@@ -496,7 +496,7 @@ export function HifzView() {
               กำลังเตรียมตัวบทฝึกท่องจำ...
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="reading-list mx-auto flex max-w-[820px] flex-col gap-4">
               {visibleAyahs.map((ayah) => {
                 const key = `${selectedSurah}:${ayah.number}`;
                 const status = getHifzStatus(key);
@@ -507,7 +507,8 @@ export function HifzView() {
                 return (
                   <div
                     key={ayah.number}
-                    className={`rounded-2xl border p-4 sm:p-5 transition-all shadow-[var(--shadow-card)] ${
+                    data-state={isLoopingThis ? 'active' : 'default'}
+                    className={`ayah-list-item reading-item rounded-2xl border p-4 sm:p-5 transition-colors shadow-[var(--shadow-card)] ${
                       isLoopingThis
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)]/30 ring-1 ring-[var(--accent)]'
                         : 'border-[var(--border-color)] bg-[var(--bg-surface)]'

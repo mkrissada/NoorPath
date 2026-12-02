@@ -90,7 +90,9 @@ export function HadithView() {
   const [error, setError] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string>('nawawi-1');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<'all' | 'sahih' | 'hasan'>('all');
 
@@ -207,10 +209,20 @@ export function HadithView() {
   );
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden">
+    <div className="flex min-w-0 flex-1">
+      {/* Mobile / Tablet Sidebar Backdrop */}
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="ปิดรายการฮะดีษ"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+        />
+      )}
+
       {/* Hadith List Sidebar */}
       {sidebarOpen && (
-        <aside className="flex w-72 sm:w-80 shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)]">
+        <aside className="fixed inset-y-0 left-0 z-50 flex w-72 sm:w-80 shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl lg:sticky lg:top-0 lg:z-20 lg:h-dvh lg:self-start lg:shadow-none">
           <div className="space-y-2.5 border-b border-[var(--border-color)] p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="grid flex-1 grid-cols-2 gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5 text-xs">
@@ -344,7 +356,7 @@ export function HadithView() {
       )}
 
       {/* Hadith Reader & Memorizer Pane */}
-      <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <section className="flex min-w-0 flex-1 flex-col">
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)]/80 px-3 sm:px-5 py-2.5">
           <div className="flex items-center gap-2">
@@ -418,7 +430,7 @@ export function HadithView() {
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6 py-5">
+        <div className="reading-container py-4 sm:py-6">
           {loading ? (
             <div className="flex items-center justify-center py-16 text-[var(--text-muted)]">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />
@@ -429,9 +441,9 @@ export function HadithView() {
               {error}
             </div>
           ) : currentItem ? (
-            <div className="mx-auto max-w-4xl space-y-4">
+            <div className="space-y-4">
               {/* Hadith Card */}
-              <article className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+              <article className="reading-item rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs">

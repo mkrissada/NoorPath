@@ -74,6 +74,7 @@ import type {
   LastReadState,
   MushafPageInfo,
   MushafPageState,
+  QuranViewMode,
   ReadingLog,
   SavingsGoal,
   SurahMeta,
@@ -112,9 +113,13 @@ interface HadithTarget {
 interface AppContextValue {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
+  quranViewMode: QuranViewMode;
+  setQuranViewMode: (mode: QuranViewMode) => void;
   isFullscreen: boolean;
   toggleFullscreen: () => void;
   exitFullscreen: () => void;
+  isFullWidth: boolean;
+  toggleFullWidth: () => void;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   lastRead: LastReadState;
@@ -183,14 +188,16 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 const THEME_META_COLOR: Record<AppSettings['theme'], string> = {
-  parchment: '#0F6B53',
-  light: '#0D7057',
-  night: '#0D131A',
+  parchment: '#f7f1e3',
+  light: '#f4f6f8',
+  night: '#0d131a',
 };
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [activeTab, setActiveTabState] = useState<AppTab>('reader');
+  const [activeTab, setActiveTabState] = useState<AppTab>('dashboard');
+  const [quranViewMode, setQuranViewMode] = useState<QuranViewMode>('reader');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullWidth, setIsFullWidth] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [lastRead, setLastRead] = useState<LastReadState>(() => loadLastRead());
   const [mushafPage, setMushafPage] = useState<MushafPageState>(() => loadMushafPage());
@@ -255,10 +262,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const syncInFlightRef = useRef(false);
+  const queuedFullSyncRef = useRef<Array<(res: SyncRunResult) => void>>([]);
   const syncTimerRef = useRef<number | null>(null);
 
   const exitFullscreen = useCallback(() => {
     setIsFullscreen(false);
+    setIsFullWidth(false);
     if (typeof document !== 'undefined' && document.fullscreenElement) {
       void document.exitFullscreen?.().catch(() => undefined);
     }
@@ -267,6 +276,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const toggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => {
       const next = !prev;
+      if (!next) {
+        setIsFullWidth(false);
+      }
       if (typeof document !== 'undefined') {
         if (next) {
           void document.documentElement.requestFullscreen?.().catch(() => undefined);
@@ -278,10 +290,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const toggleFullWidth = useCallback(() => {
+    setIsFullWidth((prev) => !prev);
+  }, []);
+
   const setActiveTab = useCallback(
     (tab: AppTab) => {
-      setActiveTabState(tab);
-      if (tab !== 'reader') {
+      if (tab === 'mushaf') {
+        setQuranViewMode('mushaf');
+        setActiveTabState('reader');
+      } else {
+        setActiveTabState(tab);
+      }
+      if (tab !== 'reader' && tab !== 'mushaf') {
         exitFullscreen();
       }
     },
@@ -293,11 +314,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onFsChange = () => {
       if (!document.fullscreenElement) {
         setIsFullscreen((prev) => (prev ? false : prev));
+        setIsFullWidth(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsFullscreen(false);
+        setIsFullWidth(false);
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
@@ -348,6 +371,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const syncNow = useCallback(async (options?: SyncNowOptions): Promise<SyncRunResult> => {
     if (syncInFlightRef.current) {
+      if (options?.full) {
+        return new Promise<SyncRunResult>((resolve) => {
+          queuedFullSyncRef.current.push(resolve);
+        });
+      }
       return {
         ok: false,
         error: 'กำลังซิงก์อยู่แล้ว',
@@ -412,6 +440,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return res;
     } finally {
       syncInFlightRef.current = false;
+      if (queuedFullSyncRef.current.length > 0) {
+        const waiters = queuedFullSyncRef.current.splice(0);
+        void syncNow({ full: true }).then((nextRes) => {
+          for (const resolve of waiters) resolve(nextRes);
+        });
+      }
     }
   }, [updateSyncConfig]);
 
@@ -1105,6 +1139,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const jumpToReader = useCallback(
     (surah: number, ayah = 1, highlightAyahs?: number[]) => {
       setReaderTarget({ surah, ayah, highlightAyahs, nonce: Date.now() });
+      setQuranViewMode('reader');
       setActiveTab('reader');
     },
     [setActiveTab]
@@ -1132,7 +1167,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ayah: target.ayah,
         nonce: Date.now(),
       });
-      setActiveTab('mushaf');
+      setQuranViewMode('mushaf');
+      setActiveTab('reader');
     },
     [mushafPages, surahsIndex, mushafPage.page, setActiveTab]
   );
@@ -1207,9 +1243,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         activeTab,
         setActiveTab,
+        quranViewMode,
+        setQuranViewMode,
         isFullscreen,
         toggleFullscreen,
         exitFullscreen,
+        isFullWidth,
+        toggleFullWidth,
         settings,
         updateSettings,
         lastRead,

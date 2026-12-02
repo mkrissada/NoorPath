@@ -7,16 +7,26 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Headphones,
   Languages,
   ListChecks,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Moon,
+  MoveHorizontal,
   Play,
+  Search,
+  Settings,
   Square,
+  Sun,
+  SwatchBook,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { useHeaderSlot } from '../../context/HeaderSlotContext';
 import {
   buildQuranBookmarkItem,
   formatAyahSelectionLabel,
@@ -36,8 +46,20 @@ import type {
   QcfPageData,
   SurahMeta,
   SurahPayload,
+  ThemeMode,
 } from '../../types/models';
+import { QuranHeaderBar } from '../quran/QuranHeaderBar';
 import { ReciterSelector } from '../shared/ReciterSelector';
+
+const THEME_OPTIONS: Array<{
+  id: ThemeMode;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'parchment', label: 'กระดาษ', icon: SwatchBook },
+  { id: 'light', label: 'สว่าง', icon: Sun },
+  { id: 'night', label: 'กลางคืน', icon: Moon },
+];
 
 function toArabicDigits(n: number): string {
   const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -209,12 +231,12 @@ function MushafPageSheet({
   // Fit 15-line QCF lines cleanly inside actual sheet width while respecting user zoom ratio
   const zoomRatio = fontSize / 30;
   const baseFitPx = innerWidth / (isOpeningPage ? 15.8 : 19.5);
-  const qcfLineFontPx = Math.max(14, Math.min(42, Math.floor(baseFitPx * zoomRatio)));
+  const qcfLineFontPx = Math.max(14, Math.min(64, Math.floor(baseFitPx * zoomRatio)));
 
   const useQcf = renderMode === 'qcf-v2' && qcfPage !== null;
 
   return (
-    <div className="flex h-full flex-col rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-surface)] px-3 sm:px-6 py-4 sm:py-5 shadow-[var(--shadow-card)]">
+    <div className="mushaf-sheet flex flex-col rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-surface)] px-3 sm:px-6 py-4 sm:py-5 shadow-[var(--shadow-card)]">
       <div ref={widthProbeRef} className="h-0 w-full pointer-events-none" aria-hidden="true" />
       {/* Ornate Mushaf Header */}
       <div className="mb-3 flex items-center justify-between gap-2 border-b border-[var(--border-color)] pb-2 text-xs text-[var(--text-secondary)]">
@@ -489,6 +511,10 @@ export function MushafView() {
   const {
     settings,
     updateSettings,
+    isFullscreen,
+    toggleFullscreen,
+    isFullWidth,
+    toggleFullWidth,
     surahsIndex,
     mushafPages,
     juzIndex,
@@ -518,8 +544,17 @@ export function MushafView() {
     activeReciterId,
   } = useAudio();
 
-  const [currentPage, setCurrentPage] = useState<number>(() => mushafPage.page || 1);
-  const [pageInput, setPageInput] = useState<string>(() => String(mushafPage.page || 1));
+  const [currentPage, setCurrentPage] = useState<number>(
+    () => mushafTarget?.page ?? (mushafPage.page || 1)
+  );
+  const [pageInput, setPageInput] = useState<string>(() =>
+    String(mushafTarget?.page ?? (mushafPage.page || 1))
+  );
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(() =>
+    mushafTarget?.surah && mushafTarget?.ayah
+      ? `${mushafTarget.surah}:${mushafTarget.ayah}`
+      : null
+  );
   const [qcfPages, setQcfPages] = useState<QcfPageData[] | null>(null);
   const [payloadMap, setPayloadMap] = useState<Map<number, SurahPayload>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -537,6 +572,10 @@ export function MushafView() {
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
   const [layoutMode, setLayoutMode] = useState<'auto' | 'qcf-v2' | 'uthmani'>('auto');
+  const [surahPickerOpen, setSurahPickerOpen] = useState(false);
+  const [surahSearch, setSurahSearch] = useState('');
+  const [gearOpen, setGearOpen] = useState(false);
+  const { chromeHidden } = useHeaderSlot();
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -577,6 +616,11 @@ export function MushafView() {
       setCurrentPage(clamped);
       setPageInput(String(clamped));
       setSelectedAyah(null);
+      setHighlightedKey(
+        mushafTarget.surah && mushafTarget.ayah
+          ? `${mushafTarget.surah}:${mushafTarget.ayah}`
+          : null
+      );
     }
   }, [mushafTarget]);
 
@@ -601,6 +645,7 @@ export function MushafView() {
   }, [mushafPages, currentPage, twoPageMode]);
 
   const primaryPageInfo = visiblePages[0] ?? null;
+  const activePageInfo = mushafPages[currentPage - 1] ?? primaryPageInfo;
 
   // Persist current page
   useEffect(() => {
@@ -651,6 +696,7 @@ export function MushafView() {
     const clamped = Math.max(1, Math.min(604, Math.floor(pageNum)));
     setCurrentPage(clamped);
     setSelectedAyah(null);
+    setHighlightedKey(null);
     setSelectedAyahNums([]);
     setMultiSelectMode(false);
     setMultiBookmarkNote('');
@@ -755,21 +801,70 @@ export function MushafView() {
     }
   };
 
-  const currentSurahInView = primaryPageInfo?.surahs[0] ?? 1;
-  const currentJuzInView = primaryPageInfo?.juz ?? 1;
+  const currentSurahInView = activePageInfo?.surahs[0] ?? 1;
+  const currentSurahMeta = surahsByNum.get(currentSurahInView);
+  const currentJuzInView = activePageInfo?.juz ?? 1;
+  const filteredSurahs = useMemo(() => {
+    const q = surahSearch.trim().toLowerCase();
+    if (!q) return surahsIndex;
+    return surahsIndex.filter(
+      (s) =>
+        String(s.number) === q ||
+        s.nameTh.toLowerCase().includes(q) ||
+        s.meaningTh.toLowerCase().includes(q) ||
+        s.nameEn.toLowerCase().includes(q) ||
+        s.nameAr.includes(surahSearch.trim())
+    );
+  }, [surahsIndex, surahSearch]);
+
+  useEffect(() => {
+    if (!surahPickerOpen && !gearOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSurahPickerOpen(false);
+        setGearOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [surahPickerOpen, gearOpen]);
+
+  const handleSwitchToReader = () => {
+    if (selectedAyah) {
+      jumpToReader(selectedAyah.surah, selectedAyah.ayah.number);
+      return;
+    }
+    if (highlightedKey) {
+      const [sStr, aStr] = highlightedKey.split(':');
+      const sNum = Number(sStr);
+      const aNum = Number(aStr);
+      const onVisiblePage = visiblePages.some((p) =>
+        p.segments.some((seg) => seg.surah === sNum && aNum >= seg.from && aNum <= seg.to)
+      );
+      if (onVisiblePage && Number.isFinite(sNum) && Number.isFinite(aNum)) {
+        jumpToReader(sNum, aNum);
+        return;
+      }
+    }
+    const firstSeg = activePageInfo?.segments[0];
+    jumpToReader(firstSeg?.surah ?? currentSurahInView, firstSeg?.from ?? 1);
+  };
   const selectedKey = selectedAyah
     ? `${selectedAyah.surah}:${selectedAyah.ayah.number}`
     : null;
   const selectedKeys = useMemo(() => {
     const set = new Set<string>();
-    if (!selectedAyah) return set;
+    if (!selectedAyah) {
+      if (highlightedKey) set.add(highlightedKey);
+      return set;
+    }
     if (selectedAyahNums.length > 0) {
       for (const n of selectedAyahNums) set.add(`${selectedAyah.surah}:${n}`);
     } else {
       set.add(`${selectedAyah.surah}:${selectedAyah.ayah.number}`);
     }
     return set;
-  }, [selectedAyah, selectedAyahNums]);
+  }, [selectedAyah, selectedAyahNums, highlightedKey]);
 
   const effectiveSelectedNums = useMemo(() => {
     if (!selectedAyah) return [];
@@ -790,6 +885,7 @@ export function MushafView() {
 
   const handleSelectAyahFromSheet = useCallback(
     (ctx: SelectedAyahContext) => {
+      setHighlightedKey(null);
       if (multiSelectMode && selectedAyah && ctx.surah === selectedAyah.surah) {
         setSelectedAyahNums((prev) => {
           const exists = prev.includes(ctx.ayah.number);
@@ -838,193 +934,533 @@ export function MushafView() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Mushaf Toolbar (3-Zone Layout with Centered Page Navigator) */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)]/90 px-3 sm:px-5 py-2.5">
-        {/* Left Zone: Surah & Juz Jump */}
-        <div className="flex flex-wrap items-center justify-center xl:justify-start gap-2">
-          {/* Surah Jump */}
-          <select
-            aria-label="เลือกซูเราะฮ์"
-            value={currentSurahInView}
-            onChange={(e) => {
-              const s = surahsIndex.find((item) => item.number === Number(e.target.value));
-              if (s?.startPage) goToPage(s.startPage);
-            }}
-            className="min-h-[38px] max-w-[185px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)]"
-          >
-            {surahsIndex.map((s) => (
-              <option key={s.number} value={s.number}>
-                {s.number}. {s.nameTh} ({s.nameEn}) • หน้า {s.startPage ?? 1}
-              </option>
-            ))}
-          </select>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <QuranHeaderBar
+        mode="mushaf"
+        surahLabel={
+          currentSurahMeta
+            ? `${currentSurahMeta.number}. ${currentSurahMeta.nameTh} • หน้า ${currentPage}`
+            : `หน้า ${currentPage} / 604`
+        }
+        prevDisabled={(visiblePages[0]?.page ?? currentPage) <= 1}
+        nextDisabled={(visiblePages[visiblePages.length - 1]?.page ?? currentPage) >= 604}
+        prevTitle="หน้าก่อนหน้า"
+        nextTitle="หน้าถัดไป"
+        onPrev={() => stepPage(-1)}
+        onNext={() => stepPage(1)}
+        onOpenSurahPicker={() => {
+          setGearOpen(false);
+          setSurahPickerOpen((v) => !v);
+        }}
+        onSelectReader={handleSwitchToReader}
+        onSelectMushaf={() => undefined}
+        onOpenSettings={() => {
+          setSurahPickerOpen(false);
+          setGearOpen((v) => !v);
+        }}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        settingsOpen={gearOpen}
+      />
 
-          {/* Juz Jump */}
-          <select
-            aria-label="เลือกญุซอ์"
-            value={currentJuzInView}
-            onChange={(e) => {
-              const j = juzIndex.find((item) => item.juz === Number(e.target.value));
-              if (j) goToPage(j.startPage);
-            }}
-            className="min-h-[38px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)]"
-          >
-            {(juzIndex.length > 0
-              ? juzIndex
-              : Array.from({ length: 30 }, (_, i) => ({ juz: i + 1, startPage: 1 }))
-            ).map((j) => (
-              <option key={j.juz} value={j.juz}>
-                ญุซอ์ {j.juz} (หน้า {j.startPage})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Center Zone: Prominent Page Navigator (ถัดไป • หน้า X/604 • ก่อนหน้า) */}
-        <div className="flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1 shadow-xs mx-auto">
+      {/* Fullscreen Floating Controls */}
+      {isFullscreen && (
+        <div
+          className={`fixed right-3 top-3 z-40 safe-top flex items-center gap-1.5 transition-opacity duration-200 ${
+            chromeHidden && !gearOpen && !surahPickerOpen
+              ? 'pointer-events-none opacity-0'
+              : 'opacity-100'
+          }`}
+        >
           <button
             type="button"
-            disabled={(visiblePages[visiblePages.length - 1]?.page ?? currentPage) >= 604}
-            onClick={() => stepPage(1)}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-40"
-            title="หน้าถัดไป (ลูกศรซ้าย / ปัดขวา)"
-          >
-            <ChevronLeft className="h-4 w-4" />
-            <span>ถัดไป</span>
-          </button>
-
-          <form onSubmit={commitPageInput} className="flex items-center gap-1 px-1.5">
-            <span className="hidden sm:inline text-xs text-[var(--text-muted)]">หน้า</span>
-            <input
-              type="number"
-              min={1}
-              max={604}
-              value={pageInput}
-              onChange={(e) => setPageInput(e.target.value)}
-              onBlur={commitPageInput}
-              aria-label="ข้ามไปหน้าที่"
-              className="min-h-[34px] w-16 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 text-center text-xs font-bold tabular-nums text-[var(--text-primary)]"
-            />
-            <span className="text-xs text-[var(--text-muted)]">/ 604</span>
-          </form>
-
-          <button
-            type="button"
-            disabled={(visiblePages[0]?.page ?? currentPage) <= 1}
-            onClick={() => stepPage(-1)}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-40"
-            title="หน้าก่อนหน้า (ลูกศรขวา / ปัดซ้าย)"
-          >
-            <span>ก่อนหน้า</span>
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Right Zone: Font, Spread, Mark Read */}
-        <div className="flex flex-wrap items-center justify-center xl:justify-end gap-1.5">
-          <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() =>
-                updateSettings({
-                  mushafFontSize: Math.max(20, settings.mushafFontSize - 2),
-                })
-              }
-              className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              title="ลดขนาดตัวอักษรมุศฮัฟ"
-            >
-              ع-
-            </button>
-            <span className="px-1 text-[11px] tabular-nums text-[var(--text-muted)]">
-              {settings.mushafFontSize}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                updateSettings({
-                  mushafFontSize: Math.min(48, settings.mushafFontSize + 2),
-                })
-              }
-              className="min-h-[32px] px-2 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              title="เพิ่มขนาดตัวอักษรมุศฮัฟ"
-            >
-              ع+
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              setLayoutMode(effectiveRenderMode === 'uthmani' ? 'qcf-v2' : 'uthmani')
-            }
-            className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 text-xs font-medium ${
-              effectiveRenderMode === 'uthmani'
+            onClick={toggleFullWidth}
+            aria-pressed={isFullWidth}
+            title={isFullWidth ? 'กลับสู่เต็มจอปกติ' : 'ขยายเต็มความกว้าง'}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold shadow-lg backdrop-blur-md transition-colors ${
+              isFullWidth
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-            }`}
-            title="สลับโหมดตัดบรรทัดอัตโนมัติ (เหมาะกับมือถือ) หรือ 15 บรรทัดตามหน้าเล่มจริง"
-          >
-            <span>{effectiveRenderMode === 'uthmani' ? 'ตัดบรรทัดอัตโนมัติ' : '15 บรรทัด'}</span>
-          </button>
-
-          {isLargeViewport && (
-            <button
-              type="button"
-              onClick={() =>
-                updateSettings({ mushafTwoPageSpread: !settings.mushafTwoPageSpread })
-              }
-              className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 text-xs font-medium ${
-                settings.mushafTwoPageSpread
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-              }`}
-              title="สลับแสดง 1 หน้า หรือ 2 หน้าคู่เหมือนเล่มจริง"
-            >
-              {settings.mushafTwoPageSpread ? (
-                <Columns2 className="h-3.5 w-3.5" />
-              ) : (
-                <Square className="h-3.5 w-3.5" />
-              )}
-              <span>{settings.mushafTwoPageSpread ? '2 หน้าคู่' : '1 หน้า'}</span>
-            </button>
-          )}
-
-          <ReciterSelector compact />
-
-          <button
-            type="button"
-            onClick={() => playSurah(currentSurahInView)}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-            title="ฟังซูเราะฮ์ในหน้านี้ด้วยนักอ่านที่เลือก"
-          >
-            <Play className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span className="hidden sm:inline">ฟัง</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleMarkPageRead}
-            className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
-              allVisibleRead
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                : 'border-[var(--border-color)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
             }`}
           >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>{allVisibleRead ? 'อ่านหน้านี้แล้ว' : 'บันทึกอ่านหน้านี้'}</span>
+            <MoveHorizontal className="h-4 w-4" />
+            <span>{isFullWidth ? 'เต็มจอปกติ' : 'ขยายเต็มความกว้าง'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSurahPickerOpen(false);
+              setGearOpen((v) => !v);
+            }}
+            aria-label="ตั้งค่ามุศฮัฟ"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)] shadow-lg backdrop-blur-md"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="ออกจากโหมดเต็มจอ"
+            title="ออกจากโหมดเต็มจอ (Esc)"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-white shadow-lg"
+          >
+            <Minimize2 className="h-4 w-4" />
+            <span>ออกจากเต็มจอ</span>
           </button>
         </div>
-      </div>
+      )}
 
-      {/* Scrollable Mushaf Canvas (scrollbarGutter: stable prevents PC scrollbar jitter) */}
+      {/* Surah / Page / Juz Selector Drawer */}
+      {surahPickerOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <button
+            type="button"
+            aria-label="ปิดหน้าต่างเลือกซูเราะฮ์"
+            onClick={() => setSurahPickerOpen(false)}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+          />
+
+          <aside className="relative z-10 flex h-full w-80 max-w-[85vw] shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl safe-top safe-bottom">
+            <div className="space-y-2.5 border-b border-[var(--border-color)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-[var(--text-primary)]">
+                  เลือกซูเราะฮ์ / หน้ามุศฮัฟ
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSurahPickerOpen(false)}
+                  aria-label="ปิด"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={surahSearch}
+                  onChange={(e) => setSurahSearch(e.target.value)}
+                  placeholder="ค้นหาชื่อไทย / อังกฤษ / อาหรับ / เลข..."
+                  className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <form
+                  onSubmit={(e) => {
+                    commitPageInput(e);
+                    setSurahPickerOpen(false);
+                  }}
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1 text-xs"
+                >
+                  <span className="text-[var(--text-muted)]">หน้า</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={604}
+                    value={pageInput}
+                    onChange={(e) => setPageInput(e.target.value)}
+                    aria-label="ข้ามไปหน้าที่"
+                    className="w-12 bg-transparent text-center font-bold tabular-nums text-[var(--text-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent-text)]"
+                  >
+                    ไป
+                  </button>
+                </form>
+
+                <select
+                  aria-label="เลือกญุซอ์"
+                  value={currentJuzInView}
+                  onChange={(e) => {
+                    const j = juzIndex.find((item) => item.juz === Number(e.target.value));
+                    if (j) {
+                      goToPage(j.startPage);
+                      setSurahPickerOpen(false);
+                    }
+                  }}
+                  className="min-h-[32px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {(juzIndex.length > 0
+                    ? juzIndex
+                    : Array.from({ length: 30 }, (_, i) => ({ juz: i + 1, startPage: 1 }))
+                  ).map((j) => (
+                    <option key={j.juz} value={j.juz}>
+                      ญุซอ์ {j.juz} (หน้า {j.startPage})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
+              {filteredSurahs.map((s) => {
+                const active = s.number === currentSurahInView;
+                return (
+                  <button
+                    key={s.number}
+                    type="button"
+                    onClick={() => {
+                      if (s.startPage) goToPage(s.startPage);
+                      setSurahPickerOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-white shadow-sm'
+                        : 'hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {s.number}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold">{s.nameTh}</span>
+                          {s.hasSheikhAbdallahAudio && (
+                            <Headphones
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                active ? 'text-white/90' : 'text-[var(--gold)]'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <div
+                          className={`truncate text-xs ${
+                            active ? 'text-white/80' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {s.nameEn} • หน้า {s.startPage ?? 1}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      dir="rtl"
+                      className={`font-arabic shrink-0 text-base ${
+                        active ? 'text-white' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {s.nameAr.replace('سُورَةُ ', '')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Gear Settings Slide-Over Drawer */}
+      {gearOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="ปิดเมนูตั้งค่ามุศฮัฟ"
+            onClick={() => setGearOpen(false)}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+          />
+
+          <aside
+            className="relative z-10 flex h-full w-80 max-w-[88vw] shrink-0 flex-col border-l border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl safe-top safe-bottom"
+            aria-label="ตั้งค่ามุศฮัฟ"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Settings className="h-4 w-4 text-[var(--accent)]" />
+                <span className="text-sm font-bold text-[var(--text-primary)]">
+                  ตัวเลือกมุศฮัฟ
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGearOpen(false)}
+                aria-label="ปิด"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+              {/* Theme Switcher */}
+              <div className="space-y-2">
+                <div className="font-semibold text-[var(--text-secondary)]">ธีมการอ่าน</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {THEME_OPTIONS.map((opt) => {
+                    const Icon = opt.icon;
+                    const selected = settings.theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateSettings({ theme: opt.id })}
+                        className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-2 font-medium transition-colors ${
+                          selected
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                            : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Font Size */}
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[var(--text-secondary)]">
+                  ขนาดตัวอักษรมุศฮัฟ
+                </span>
+                <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSettings({
+                        mushafFontSize: Math.max(20, settings.mushafFontSize - 2),
+                      })
+                    }
+                    className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    ع-
+                  </button>
+                  <span className="px-2 tabular-nums text-[var(--text-muted)]">
+                    {settings.mushafFontSize}px
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSettings({
+                        mushafFontSize: Math.min(48, settings.mushafFontSize + 2),
+                      })
+                    }
+                    className="min-h-[34px] px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    ع+
+                  </button>
+                </div>
+              </div>
+
+              {/* Layout & Spread */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">รูปแบบหน้ามุศฮัฟ</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setLayoutMode('qcf-v2')}
+                    className={`min-h-[38px] rounded-xl border px-2.5 font-medium transition-colors ${
+                      effectiveRenderMode === 'qcf-v2'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    15 บรรทัด (QCF)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutMode('uthmani')}
+                    className={`min-h-[38px] rounded-xl border px-2.5 font-medium transition-colors ${
+                      effectiveRenderMode === 'uthmani'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    ตัดบรรทัดอัตโนมัติ
+                  </button>
+                </div>
+
+                {isLargeViewport && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSettings({ mushafTwoPageSpread: !settings.mushafTwoPageSpread })
+                    }
+                    className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 font-medium ${
+                      settings.mushafTwoPageSpread
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {settings.mushafTwoPageSpread ? (
+                        <Columns2 className="h-4 w-4" />
+                      ) : (
+                        <Square className="h-4 w-4" />
+                      )}
+                      มุมมอง 2 หน้าคู่
+                    </span>
+                    <span>{settings.mushafTwoPageSpread ? 'เปิด' : 'ปิด'}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Jump to Page / Juz */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">ข้ามไปหน้า / ญุซอ์</div>
+                <form
+                  onSubmit={(e) => {
+                    commitPageInput(e);
+                    setGearOpen(false);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={604}
+                    value={pageInput}
+                    onChange={(e) => setPageInput(e.target.value)}
+                    aria-label="ข้ามไปหน้าที่"
+                    className="min-h-[38px] flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-center font-bold tabular-nums text-[var(--text-primary)]"
+                  />
+                  <span className="text-[var(--text-muted)]">/ 604</span>
+                  <button
+                    type="submit"
+                    className="min-h-[38px] rounded-xl bg-[var(--accent)] px-3.5 font-semibold text-white"
+                  >
+                    ไปหน้านี้
+                  </button>
+                </form>
+
+                <select
+                  aria-label="เลือกญุซอ์"
+                  value={currentJuzInView}
+                  onChange={(e) => {
+                    const j = juzIndex.find((item) => item.juz === Number(e.target.value));
+                    if (j) {
+                      goToPage(j.startPage);
+                      setGearOpen(false);
+                    }
+                  }}
+                  className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 font-medium text-[var(--text-primary)]"
+                >
+                  {(juzIndex.length > 0
+                    ? juzIndex
+                    : Array.from({ length: 30 }, (_, i) => ({ juz: i + 1, startPage: 1 }))
+                  ).map((j) => (
+                    <option key={j.juz} value={j.juz}>
+                      ญุซอ์ {j.juz} (หน้า {j.startPage})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Audio & Actions */}
+              <div className="space-y-2.5 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">เสียงอ่านและสถานะ</div>
+                <ReciterSelector />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    playSurah(currentSurahInView);
+                    setGearOpen(false);
+                  }}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                >
+                  <Play className="h-4 w-4 text-[var(--accent)]" />
+                  <span>ฟังซูเราะฮ์ในหน้านี้</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleMarkPageRead}
+                  className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border px-3 font-semibold transition-colors ${
+                    allVisibleRead
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{allVisibleRead ? 'อ่านหน้านี้แล้ว' : 'บันทึกอ่านหน้านี้'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGearOpen(false);
+                    toggleFullscreen();
+                  }}
+                  className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border px-3 font-semibold transition-colors ${
+                    isFullscreen
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-4 w-4" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4" />
+                  )}
+                  <span>{isFullscreen ? 'ออกจากโหมดเต็มจอ' : 'โหมดอ่านเต็มจอ'}</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Native-Scrolling Mushaf Canvas */}
       <div
-        className="min-h-0 flex-1 overflow-y-auto px-2 sm:px-6 py-4 sm:py-5"
-        style={{ scrollbarGutter: 'stable' }}
+        className="relative py-3 sm:py-5"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        <div className={`mx-auto ${twoPageMode ? 'max-w-6xl' : 'max-w-2xl'} space-y-4`}>
+        {/* Left / Right Side Page-Turn Buttons (RTL book: Left = Next Page, Right = Previous Page) */}
+        {!loading && !loadError && visiblePages.length > 0 && !surahPickerOpen && !gearOpen && (
+          <>
+            <button
+              type="button"
+              disabled={(visiblePages[visiblePages.length - 1]?.page ?? currentPage) >= 604}
+              onClick={() => stepPage(1)}
+              aria-label="หน้าถัดไป"
+              title="หน้าถัดไป (ลูกศรซ้าย / ปัดขวา)"
+              className="fixed left-1.5 sm:left-3 md:left-4 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center gap-0.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)]/90 px-1.5 py-3 sm:px-2.5 sm:py-3.5 text-[var(--text-primary)] shadow-lg backdrop-blur-md transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95 disabled:pointer-events-none disabled:opacity-25"
+            >
+              <ChevronLeft className="h-5 w-5 sm:h-6 sm:w-6" />
+              <span className="hidden sm:block text-[10px] font-semibold leading-none">
+                ถัดไป
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={(visiblePages[0]?.page ?? currentPage) <= 1}
+              onClick={() => stepPage(-1)}
+              aria-label="หน้าก่อนหน้า"
+              title="หน้าก่อนหน้า (ลูกศรขวา / ปัดซ้าย)"
+              className="fixed right-1.5 sm:right-3 md:right-4 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center gap-0.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)]/90 px-1.5 py-3 sm:px-2.5 sm:py-3.5 text-[var(--text-primary)] shadow-lg backdrop-blur-md transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95 disabled:pointer-events-none disabled:opacity-25"
+            >
+              <ChevronRight className="h-5 w-5 sm:h-6 sm:w-6" />
+              <span className="hidden sm:block text-[10px] font-semibold leading-none">
+                ก่อนหน้า
+              </span>
+            </button>
+          </>
+        )}
+
+        <div
+          className={`${
+            twoPageMode
+              ? isFullscreen && isFullWidth
+                ? 'mx-auto max-w-none px-4 sm:px-16'
+                : 'mx-auto max-w-6xl px-4 sm:px-16'
+              : `reading-container ${
+                  isFullscreen && isFullWidth ? 'is-full-width' : ''
+                } sm:px-14`
+          } space-y-4`}
+        >
           {loading && (
             <div className="flex items-center justify-center py-20 text-sm text-[var(--text-muted)]">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />
@@ -1071,48 +1507,15 @@ export function MushafView() {
             </div>
           )}
 
-          {/* Bottom Centered Page Navigator */}
-          {!loading && !loadError && visiblePages.length > 0 && (
-            <div className="flex items-center justify-center gap-3 pt-1">
-              <button
-                type="button"
-                disabled={(visiblePages[visiblePages.length - 1]?.page ?? currentPage) >= 604}
-                onClick={() => stepPage(1)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[var(--accent-hover)] disabled:opacity-40"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>หน้าถัดไป</span>
-              </button>
-
-              <span className="text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
-                หน้า{' '}
-                {visiblePages.length === 2
-                  ? `${visiblePages[0].page}–${visiblePages[1].page}`
-                  : currentPage}{' '}
-                / 604
-              </span>
-
-              <button
-                type="button"
-                disabled={(visiblePages[0]?.page ?? currentPage) <= 1}
-                onClick={() => stepPage(-1)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-primary)] shadow-sm hover:border-[var(--accent)] disabled:opacity-40"
-              >
-                <span>หน้าก่อนหน้า</span>
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
           <div className="pb-2 text-center text-[11px] text-[var(--text-muted)]">
-            ฟอนต์มุศฮัฟ QCF V2 (อุษมาน ฏอฮา • 15 บรรทัดแบบ Quran.com) • แตะคำ/อายะฮ์เพื่อฟังเสียงหรือเปิดคำแปล • ปัดขวาเพื่อไปหน้าถัดไป
+            หน้า {visiblePages.length === 2 ? `${visiblePages[0].page}–${visiblePages[1].page}` : currentPage} / 604 • ฟอนต์มุศฮัฟ QCF V2 • แตะคำ/อายะฮ์เพื่อฟังเสียงหรือเปิดคำแปล • กดปุ่มซ้าย-ขวาหรือปัดเพื่อเปลี่ยนหน้า
           </div>
         </div>
       </div>
 
       {/* Selected Ayah Action Dock */}
       {selectedAyah && (
-        <div className="shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-3 shadow-lg">
+        <div className="sticky bottom-0 z-30 safe-bottom border-t border-[var(--border-color)] bg-[var(--bg-surface)]/95 backdrop-blur-md px-4 py-3 shadow-lg">
           <div className="mx-auto max-w-4xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">

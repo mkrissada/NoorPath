@@ -412,7 +412,7 @@ test('QCF V2 dataset and 604 offline woff2 font files are complete and valid', (
   }
 });
 
-test('loadSyncConfig migrates v1 to CURRENT_SYNC_SCHEMA_VERSION by resetting lastPulledAt once', () => {
+test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting lastPulledAt once', () => {
   const prevStorage = globalThis.localStorage;
   const mockStorage = createMockLocalStorage();
   Object.defineProperty(globalThis, 'localStorage', {
@@ -442,9 +442,22 @@ test('loadSyncConfig migrates v1 to CURRENT_SYNC_SCHEMA_VERSION by resetting las
     assert.equal(migrated.lastPulledAt, 0);
     assert.equal(migrated.lastSyncedAt, 900000);
 
+    // v2 config also migrates to v3 by resetting lastPulledAt once
+    mockStorage.setItem(
+      STORAGE_KEYS.SYNC_CONFIG,
+      JSON.stringify({
+        ...migrated,
+        lastPulledAt: 920000,
+        syncSchemaVersion: 2,
+      })
+    );
+    const migratedFromV2 = loadSyncConfig();
+    assert.equal(migratedFromV2.syncSchemaVersion, CURRENT_SYNC_SCHEMA_VERSION);
+    assert.equal(migratedFromV2.lastPulledAt, 0);
+
     // Subsequent loads with current version preserve lastPulledAt
     saveSyncConfig({
-      ...migrated,
+      ...migratedFromV2,
       lastPulledAt: 950000,
       syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
     });
@@ -539,12 +552,24 @@ test('syncNow({ full: true }) recovers older Awamm+ records and pushes only miss
     ),
   ];
 
-  const fetchCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const fetchCalls: Array<{
+    url: string;
+    method: string;
+    cache?: RequestCache;
+    credentials?: RequestCredentials;
+    body?: Record<string, unknown>;
+  }> = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-    fetchCalls.push({ url, method, body });
+    fetchCalls.push({
+      url,
+      method,
+      cache: init?.cache,
+      credentials: init?.credentials,
+      body,
+    });
 
     if (method === 'GET') {
       const parsed = new URL(url);
@@ -630,6 +655,9 @@ test('syncNow({ full: true }) recovers older Awamm+ records and pushes only miss
     assert.equal(incRes.ok, true);
     assert.equal(incRes.pulledCount, 0);
     assert.match(fetchCalls[0].url, /since=440000/);
+    assert.match(fetchCalls[0].url, /&_t=\d+/);
+    assert.equal(fetchCalls[0].cache, 'no-store');
+    assert.equal(fetchCalls[0].credentials, 'omit');
 
     // Full sync pulls with since=0, recovers older Awamm+/donation/savingsGoal, deletes aw-deleted-remote,
     // and pushes only aw-local-missing & aw-local-newer (not historical daily or deleted record)
@@ -640,6 +668,9 @@ test('syncNow({ full: true }) recovers older Awamm+ records and pushes only miss
     assert.equal(fullRes.pulledCount, remoteRecords.length);
     assert.equal(fullRes.nextLastPulledAt, 800000);
     assert.match(fetchCalls[0].url, /since=0/);
+    assert.match(fetchCalls[0].url, /&_t=\d+/);
+    assert.equal(fetchCalls[0].cache, 'no-store');
+    assert.equal(fetchCalls[0].credentials, 'omit');
 
     assert.ok(fullRes.mergedState.awammEntries?.some((e) => e.id === 'aw-remote-old'));
     assert.ok(fullRes.mergedState.awammEntries?.some((e) => e.id === 'aw-local-missing'));
@@ -656,6 +687,8 @@ test('syncNow({ full: true }) recovers older Awamm+ records and pushes only miss
 
     assert.equal(fetchCalls.length, 2);
     assert.equal(fetchCalls[1].method, 'POST');
+    assert.equal(fetchCalls[1].cache, 'no-store');
+    assert.equal(fetchCalls[1].credentials, 'omit');
     const pushedRecords = (fetchCalls[1].body?.records ?? []) as SyncRecord[];
     const pushedKeys = pushedRecords.map((r) => r.key).sort();
     assert.deepEqual(pushedKeys, ['awamm:aw-local-missing', 'awamm:aw-local-newer']);
@@ -668,6 +701,114 @@ test('syncNow({ full: true }) recovers older Awamm+ records and pushes only miss
       writable: true,
     });
   }
+});
+
+test('syncNow falls back to POST pull when GET fails (iPad Safari HTML/redirect quirk)', async () => {
+  const prevStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  const awammRec = makeAwammRecord(
+    'aw-safari-fallback',
+    {
+      id: 'aw-safari-fallback',
+      date: '2026-12-02',
+      category: 'mosque_event',
+      title: 'ซิงก์ผ่าน POST fallback',
+      keyTakeaways: 'ทำงานได้แม้ GET ติด redirect',
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    'android',
+    1000
+  );
+
+  const calls: Array<{ method: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+    calls.push({ method, body });
+
+    if (method === 'GET') {
+      return new Response('<html><body>Redirecting...</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        serverTime: 5000,
+        records: [awammRec],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const local: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      awammEntries: [],
+      donationEntries: [],
+      savingsGoals: [],
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+
+    const res = await syncNow(
+      {
+        enabled: true,
+        autoSync: true,
+        webAppUrl: 'https://script.google.com/macros/s/TEST/exec',
+        token: 'secret-token',
+        deviceId: 'ipad-1',
+        deviceName: 'iPad',
+        lastSyncedAt: 0,
+        lastPulledAt: 0,
+        syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+      },
+      local,
+      { full: true }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.stateChanged, true);
+    assert.equal(res.mergedState.awammEntries?.length, 1);
+    assert.equal(res.mergedState.awammEntries?.[0]?.id, 'aw-safari-fallback');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].method, 'GET');
+    assert.equal(calls[1].method, 'POST');
+    assert.deepEqual(calls[1].body?.records, []);
+    assert.equal(calls[1].body?.pull, true);
+    assert.equal(calls[1].body?.since, 0);
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('PWA uses selfDestroying normal browser caching without Workbox CacheFirst or registerSW', () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteConfig = fs.readFileSync(path.join(rootDir, 'vite.config.ts'), 'utf8');
+  const mainTsx = fs.readFileSync(path.join(rootDir, 'src', 'main.tsx'), 'utf8');
+
+  assert.ok(viteConfig.includes('selfDestroying: true'));
+  assert.ok(viteConfig.includes('injectRegister: false'));
+  assert.equal(viteConfig.includes('CacheFirst'), false);
+  assert.equal(mainTsx.includes('registerSW'), false);
+  assert.ok(mainTsx.includes('cleanupLegacyServiceWorkers'));
 });
 
 test('apps-script/Code.gs and syncCodeTemplate.ts match and track server syncedAt', () => {

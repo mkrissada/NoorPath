@@ -644,7 +644,7 @@ function detectDefaultDeviceName(): string {
   return 'อุปกรณ์ของฉัน';
 }
 
-export const CURRENT_SYNC_SCHEMA_VERSION = 2;
+export const CURRENT_SYNC_SCHEMA_VERSION = 3;
 
 export function loadSyncConfig(): SyncConfig {
   const saved = readJson<Partial<SyncConfig>>(STORAGE_KEYS.SYNC_CONFIG, {});

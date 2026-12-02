@@ -11,13 +11,13 @@ import { AppProvider, useApp } from './context/AppContext';
 import { AudioProvider } from './context/AudioContext';
 
 function NoorPathRouter() {
-  const { activeTab } = useApp();
+  const { activeTab, quranViewMode } = useApp();
 
   return (
     <AppShell>
       {activeTab === 'dashboard' && <DashboardView />}
-      {activeTab === 'reader' && <ReaderView />}
-      {activeTab === 'mushaf' && <MushafView />}
+      {(activeTab === 'reader' || activeTab === 'mushaf') &&
+        (quranViewMode === 'mushaf' ? <MushafView /> : <ReaderView />)}
       {activeTab === 'hifz' && <HifzView />}
       {activeTab === 'hadith' && <HadithView />}
       {activeTab === 'athkar' && <AthkarView />}

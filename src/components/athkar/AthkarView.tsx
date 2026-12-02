@@ -1,6 +1,7 @@
 import {
   Award,
   BookOpen,
+  BookText,
   Brain,
   Check,
   CheckCircle2,
@@ -11,7 +12,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   athkarItemKey,
@@ -24,13 +25,19 @@ import {
   syncAthkarMemoryStatusForQuranRefs,
   updateAthkarMemoryStatus,
 } from '../../lib/athkarStats';
-import { getAthkarDataset } from '../../lib/dataLoader';
+import { getAthkarDataset, getMushafQcfPages } from '../../lib/dataLoader';
+import {
+  ensureQcfPageFont,
+  getQcfFontFamily,
+  isQcfPageFontLoaded,
+} from '../../lib/qcfFontLoader';
 import type {
   AthkarCategory,
   AthkarDataset,
   AthkarItem,
   AthkarMemoryStatus,
   AthkarStatsState,
+  QcfPageData,
 } from '../../types/models';
 import { WordMasker } from '../shared/WordMasker';
 
@@ -99,6 +106,28 @@ function itemKey(categoryId: string, itemId: number): string {
   return `${categoryId}:${itemId}`;
 }
 
+function resolveAthkarMushafTarget(
+  item: AthkarItem
+): { surah: number; ayah: number } | null {
+  if (item.quran_refs && item.quran_refs.length > 0) {
+    return {
+      surah: item.quran_refs[0].surah,
+      ayah: item.quran_refs[0].from,
+    };
+  }
+  if (item.is_quran && item.reference) {
+    const match = item.reference.match(/\((\d+):(\d+)/);
+    if (match) {
+      const surah = Number(match[1]);
+      const ayah = Number(match[2]);
+      if (Number.isFinite(surah) && Number.isFinite(ayah) && surah >= 1 && ayah >= 1) {
+        return { surah, ayah };
+      }
+    }
+  }
+  return null;
+}
+
 export function AthkarView() {
   const {
     settings,
@@ -106,8 +135,12 @@ export function AthkarView() {
     hifzProgress,
     setHifzStatusBatch,
     recordQuranAyahsReadFromAzkar,
+    jumpToMushaf,
+    surahsIndex,
   } = useApp();
   const [dataset, setDataset] = useState<AthkarDataset | null>(null);
+  const [qcfPages, setQcfPages] = useState<QcfPageData[] | null>(null);
+  const [qcfFontTick, setQcfFontTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,12 +170,36 @@ export function AthkarView() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    getMushafQcfPages()
+      .then((pages) => {
+        if (active) setQcfPages(pages);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {
       // Ignore storage quota errors
     }
   }, [prefs]);
+
+  useEffect(() => {
+    let active = true;
+    getMushafQcfPages()
+      .then((pages) => {
+        if (active) setQcfPages(pages);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -168,6 +225,59 @@ export function AthkarView() {
     () => computeAthkarDashboardStats(stats, dataset, undefined, hifzProgress),
     [stats, dataset, hifzProgress]
   );
+
+  const { qcfAyahWordsMap, neededQcfPages } = useMemo(() => {
+    const map = new Map<string, Array<{ page: number; code: string; isEnd: 0 | 1 }>>();
+    const pages: number[] = [];
+    if (!qcfPages || !activeCategory) return { qcfAyahWordsMap: map, neededQcfPages: pages };
+
+    const neededKeys = new Set<string>();
+    for (const item of activeCategory.items) {
+      if (!item.quran_refs) continue;
+      for (const seg of item.quran_refs) {
+        for (let a = seg.from; a <= seg.to; a++) {
+          neededKeys.add(`${seg.surah}:${a}`);
+        }
+      }
+    }
+    if (neededKeys.size === 0) return { qcfAyahWordsMap: map, neededQcfPages: pages };
+
+    for (const pageObj of qcfPages) {
+      let pageUsed = false;
+      for (const lineItem of pageObj.lines) {
+        if (lineItem.t !== 'words') continue;
+        for (const [sNum, aNum, isEnd, code] of lineItem.w) {
+          const key = `${sNum}:${aNum}`;
+          if (!neededKeys.has(key)) continue;
+          pageUsed = true;
+          let arr = map.get(key);
+          if (!arr) {
+            arr = [];
+            map.set(key, arr);
+          }
+          arr.push({ page: pageObj.p, code, isEnd });
+        }
+      }
+      if (pageUsed) pages.push(pageObj.p);
+    }
+
+    return { qcfAyahWordsMap: map, neededQcfPages: pages };
+  }, [qcfPages, activeCategory]);
+
+  useEffect(() => {
+    if (neededQcfPages.length === 0) return;
+    let active = true;
+    const missing = neededQcfPages.filter((p) => !isQcfPageFontLoaded(p));
+    if (missing.length === 0) return;
+
+    Promise.all(missing.map((p) => ensureQcfPageFont(p).catch(() => undefined))).then(() => {
+      if (active) setQcfFontTick((t) => t + 1);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [neededQcfPages]);
 
   // One-time backfill if an Azkar item with quran_refs was already memorized prior to sync support
   useEffect(() => {
@@ -275,7 +385,7 @@ export function AthkarView() {
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center p-8 text-[var(--text-secondary)]">
+      <div className="flex min-h-[50dvh] items-center justify-center p-8 text-[var(--text-secondary)]">
         <Loader2 className="mr-2 h-5 w-5 animate-spin text-[var(--accent)]" />
         <span>กำลังโหลดบทอัซการ...</span>
       </div>
@@ -301,7 +411,7 @@ export function AthkarView() {
   const categoryDone = totalCount > 0 && completedCount === totalCount;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:px-6 sm:py-6">
+    <div className="reading-container space-y-4 py-4 sm:py-6">
       {/* Category Selector */}
       <div
         className="flex gap-2 overflow-x-auto pb-1"
@@ -358,7 +468,7 @@ export function AthkarView() {
       </div>
 
       {/* Category Header + Reader Controls */}
-      <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]">
+      <div className="reading-hero rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -504,7 +614,7 @@ export function AthkarView() {
       </div>
 
       {/* Athkar Cards List */}
-      <div className="space-y-4 pb-6">
+      <div className="reading-list flex flex-col gap-4 pb-6">
         {activeCategory.items.map((item, idx) => {
           const remaining = getRemaining(
             activeCategory.id,
@@ -521,17 +631,35 @@ export function AthkarView() {
             hifzProgress
           );
           const hasQuranSync = Boolean(item.quran_refs && item.quran_refs.length > 0);
+          const mushafLinkTarget = resolveAthkarMushafTarget(item);
           const forceFullText = Boolean(revealedFullCards[k]);
           const isMaskActive =
             !forceFullText &&
             (memStatus === 'review' || memStatus === 'memorized');
 
           const arabicWords = item.arabic.split(/\s+/).filter(Boolean);
+          const canUseQcf = (() => {
+            if (isMaskActive || !item.quran_refs || item.quran_refs.length === 0 || qcfFontTick < 0) {
+              return false;
+            }
+            for (const seg of item.quran_refs) {
+              for (let a = seg.from; a <= seg.to; a++) {
+                const words = qcfAyahWordsMap.get(`${seg.surah}:${a}`);
+                if (!words || words.length === 0) return false;
+                if (!words.every((w) => isQcfPageFontLoaded(w.page))) return false;
+              }
+            }
+            return true;
+          })();
+          const hasIstiadhah = item.arabic
+            .trimStart()
+            .startsWith('أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ');
 
           return (
             <article
               key={`${activeCategory.id}-${item.id}`}
-              className={`rounded-2xl border p-4 sm:p-5 transition-all shadow-[var(--shadow-card)] ${
+              data-state={isDone ? 'done' : 'default'}
+              className={`athkar-list-item reading-item rounded-2xl border p-4 sm:p-5 transition-colors shadow-[var(--shadow-card)] ${
                 isDone
                   ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/30 opacity-85'
                   : 'border-[var(--border-color)] bg-[var(--bg-surface)]'
@@ -568,6 +696,23 @@ export function AthkarView() {
                         <BookOpen className="h-3 w-3 text-[var(--gold)]" />
                         ซิงก์อัลกุรอาน
                       </span>
+                    )}
+                    {mushafLinkTarget && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          jumpToMushaf({
+                            surah: mushafLinkTarget.surah,
+                            ayah: mushafLinkTarget.ayah,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft)]"
+                        title={`เปิดซูเราะฮ์ที่ ${mushafLinkTarget.surah} อายะฮ์ที่ ${mushafLinkTarget.ayah} ในหน้ามุศฮัฟ`}
+                      >
+                        <BookText className="h-3 w-3" />
+                        <span>เปิดในหน้ามุศฮัฟ</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -669,16 +814,82 @@ export function AthkarView() {
                   aria-label={`บันทึกว่าอ่าน ${item.title_th || 'บทอัซการ'} แล้ว (${item.repeat} ครั้ง)`}
                   className="mt-3 cursor-pointer select-none rounded-xl bg-[var(--bg-elevated)]/60 p-3.5 sm:p-4 transition-colors active:bg-[var(--bg-subtle)]"
                 >
-                  <p
-                    dir="rtl"
-                    lang="ar"
-                    className={`${
-                      item.is_quran ? 'font-arabic' : 'font-hadith'
-                    } whitespace-pre-line text-right text-[var(--text-primary)]`}
-                    style={{ fontSize: `${settings.arabicFontSize}px` }}
-                  >
-                    {item.arabic}
-                  </p>
+                  {canUseQcf && item.quran_refs ? (
+                    <div
+                      dir="rtl"
+                      lang="ar"
+                      className="space-y-3 text-right text-[var(--text-primary)]"
+                      style={{ fontSize: `${settings.arabicFontSize}px` }}
+                    >
+                      {hasIstiadhah && (
+                        <div className="font-arabic text-[0.76em] leading-relaxed text-[var(--text-secondary)]">
+                          أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ
+                        </div>
+                      )}
+                      {item.quran_refs.map((seg, segIdx) => {
+                        const sMeta = surahsIndex.find((s) => s.number === seg.surah);
+                        const showSurahHeader = item.quran_refs!.length > 1;
+                        const showBismillah =
+                          showSurahHeader &&
+                          seg.from === 1 &&
+                          seg.surah !== 1 &&
+                          seg.surah !== 9;
+                        const ayahsRange: number[] = [];
+                        for (let a = seg.from; a <= seg.to; a++) ayahsRange.push(a);
+
+                        return (
+                          <div key={`${seg.surah}-${seg.from}-${segIdx}`} className="space-y-1.5">
+                            {showSurahHeader && sMeta && (
+                              <div className="font-arabic text-[0.72em] font-bold leading-snug text-[var(--accent)]">
+                                {sMeta.nameAr}
+                              </div>
+                            )}
+                            {showBismillah && (
+                              <div className="font-arabic text-[0.82em] leading-snug text-[var(--text-secondary)]">
+                                بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ
+                              </div>
+                            )}
+                            <div className="leading-[2.2]">
+                              {ayahsRange.map((aNum, aIdx) => {
+                                const words = qcfAyahWordsMap.get(`${seg.surah}:${aNum}`) ?? [];
+                                return (
+                                  <Fragment key={aNum}>
+                                    {aIdx > 0 ? ' ' : ''}
+                                    {words.map((w, wIdx) => (
+                                      <Fragment key={wIdx}>
+                                        {wIdx > 0 ? ' ' : ''}
+                                        <span
+                                          className={
+                                            w.isEnd ? 'text-[var(--ayah-marker)]' : undefined
+                                          }
+                                          style={{
+                                            fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                                          }}
+                                        >
+                                          {w.code}
+                                        </span>
+                                      </Fragment>
+                                    ))}
+                                  </Fragment>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p
+                      dir="rtl"
+                      lang="ar"
+                      className={`${
+                        item.is_quran ? 'font-arabic' : 'font-hadith'
+                      } whitespace-pre-line text-right text-[var(--text-primary)]`}
+                      style={{ fontSize: `${settings.arabicFontSize}px` }}
+                    >
+                      {item.arabic}
+                    </p>
+                  )}
                 </div>
               )}
 
