@@ -19,6 +19,7 @@ import { HeaderSlotContext } from '../../context/HeaderSlotContext';
 import { useAutoHideChrome } from '../../lib/useAutoHideChrome';
 import type { AppTab, ThemeMode } from '../../types/models';
 import { AudioDock } from './AudioDock';
+import { ScrollToTopButton } from './ScrollToTopButton';
 
 const NAV_ITEMS: Array<{
   id: AppTab;
@@ -70,7 +71,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isMoreTabActive = MOBILE_MORE_ITEMS.some((item) => item.id === activeTab);
   const hasAudioDock = currentSurah !== null || isLoadingAudio;
 
-  const { chromeHidden, handleReadingAreaClick } = useAutoHideChrome({
+  const { chromeHidden, showChrome, handleReadingAreaClick } = useAutoHideChrome({
     disabled: moreMenuOpen || navDrawerOpen,
     resetKey: `${activeTab}:${quranViewMode}`,
   });
@@ -113,6 +114,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     : hasAudioDock
       ? 'pb-[calc(8.5rem+env(safe-area-inset-bottom))]'
       : 'pb-8';
+
+  const scrollTopBottomClass = chromeHidden
+    ? 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
+    : !isFullscreen && hasAudioDock
+      ? 'bottom-[calc(11.5rem+env(safe-area-inset-bottom))] md:bottom-[calc(7.5rem+env(safe-area-inset-bottom))]'
+      : !isFullscreen
+        ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-[calc(1.25rem+env(safe-area-inset-bottom))]'
+        : hasAudioDock
+          ? 'bottom-[calc(7.5rem+env(safe-area-inset-bottom))]'
+          : 'bottom-[calc(1.25rem+env(safe-area-inset-bottom))]';
 
   return (
     <div className="flex min-h-dvh w-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
@@ -355,6 +366,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         )}
+
+        {/* Global Back-to-Top Button across all sections */}
+        <ScrollToTopButton
+          bottomOffsetClass={scrollTopBottomClass}
+          hidden={navDrawerOpen || moreMenuOpen}
+          resetKey={`${activeTab}:${quranViewMode}`}
+          onBeforeScrollTop={showChrome}
+        />
 
         {/* Fixed Auto-Hiding Bottom Chrome (Audio Dock + Mobile Tab Bar) */}
         {(hasAudioDock || !isFullscreen) && (

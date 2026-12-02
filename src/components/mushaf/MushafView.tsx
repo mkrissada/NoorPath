@@ -9,7 +9,6 @@ import {
   Columns2,
   Headphones,
   Languages,
-  ListChecks,
   Loader2,
   Maximize2,
   Minimize2,
@@ -39,6 +38,7 @@ import {
   isQcfPageFontLoaded,
 } from '../../lib/qcfFontLoader';
 import { usePageDwellTracker } from '../../lib/readingTracker';
+import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import type {
   AyahData,
   HifzStatus,
@@ -50,6 +50,7 @@ import type {
 } from '../../types/models';
 import { QuranHeaderBar } from '../quran/QuranHeaderBar';
 import { ReciterSelector } from '../shared/ReciterSelector';
+import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -525,11 +526,13 @@ export function MushafView() {
     setHifzStatus,
     isBookmarked,
     isQuranAyahBookmarked,
-    toggleBookmark,
+    bookmarks,
     saveBookmark,
+    removeBookmark,
     isAyahRead,
     markAyahsRead,
     jumpToReader,
+    jumpToMushaf,
     jumpToHifz,
   } = useApp();
 
@@ -560,7 +563,7 @@ export function MushafView() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedAyah, setSelectedAyah] = useState<SelectedAyahContext | null>(null);
-  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [bookmarkPanelOpen, setBookmarkPanelOpen] = useState(false);
   const [selectedAyahNums, setSelectedAyahNums] = useState<number[]>([]);
   const [multiBookmarkNote, setMultiBookmarkNote] = useState('');
   const [showBriefThai, setShowBriefThai] = useState(false);
@@ -698,7 +701,7 @@ export function MushafView() {
     setSelectedAyah(null);
     setHighlightedKey(null);
     setSelectedAyahNums([]);
-    setMultiSelectMode(false);
+    setBookmarkPanelOpen(false);
     setMultiBookmarkNote('');
     setShowBriefThai(false);
   }, []);
@@ -804,6 +807,10 @@ export function MushafView() {
   const currentSurahInView = activePageInfo?.surahs[0] ?? 1;
   const currentSurahMeta = surahsByNum.get(currentSurahInView);
   const currentJuzInView = activePageInfo?.juz ?? 1;
+  const surahAyahLookup = useMemo(
+    () => parseSurahAyahQuery(surahSearch, surahsIndex),
+    [surahSearch, surahsIndex]
+  );
   const filteredSurahs = useMemo(() => {
     const q = surahSearch.trim().toLowerCase();
     if (!q) return surahsIndex;
@@ -886,7 +893,7 @@ export function MushafView() {
   const handleSelectAyahFromSheet = useCallback(
     (ctx: SelectedAyahContext) => {
       setHighlightedKey(null);
-      if (multiSelectMode && selectedAyah && ctx.surah === selectedAyah.surah) {
+      if (bookmarkPanelOpen && selectedAyah && ctx.surah === selectedAyah.surah) {
         setSelectedAyahNums((prev) => {
           const exists = prev.includes(ctx.ayah.number);
           const next = exists
@@ -894,7 +901,7 @@ export function MushafView() {
             : normalizeAyahNumbers([...prev, ctx.ayah.number]);
           if (next.length === 0) {
             setSelectedAyah(null);
-            setMultiSelectMode(false);
+            setBookmarkPanelOpen(false);
             return [];
           }
           setSelectedAyah(ctx);
@@ -907,7 +914,7 @@ export function MushafView() {
       setSelectedAyahNums([ctx.ayah.number]);
       setShowBriefThai(false);
     },
-    [multiSelectMode, selectedAyah]
+    [bookmarkPanelOpen, selectedAyah]
   );
 
   const handleRangeEndChange = (targetEnd: number) => {
@@ -929,7 +936,7 @@ export function MushafView() {
       note: multiBookmarkNote.trim(),
     });
     saveBookmark(payload);
-    setMultiSelectMode(false);
+    setBookmarkPanelOpen(false);
     setMultiBookmarkNote('');
   };
 
@@ -1042,7 +1049,15 @@ export function MushafView() {
                   type="text"
                   value={surahSearch}
                   onChange={(e) => setSurahSearch(e.target.value)}
-                  placeholder="ค้นหาชื่อไทย / อังกฤษ / อาหรับ / เลข..."
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && surahAyahLookup.kind === 'valid') {
+                      e.preventDefault();
+                      jumpToReader(surahAyahLookup.surah.number, surahAyahLookup.ayah);
+                      setSurahPickerOpen(false);
+                      setSurahSearch('');
+                    }
+                  }}
+                  placeholder="ค้นหาชื่อซูเราะฮ์ / เลข หรือ ซูเราะฮ์:อายะฮ์ (เช่น 2:285)..."
                   className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
@@ -1098,6 +1113,19 @@ export function MushafView() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
+              <SurahAyahJumpCard
+                lookup={surahAyahLookup}
+                onJumpToQuran={(surah, ayah) => {
+                  jumpToReader(surah, ayah);
+                  setSurahPickerOpen(false);
+                  setSurahSearch('');
+                }}
+                onJumpToMushaf={(surah, ayah) => {
+                  jumpToMushaf({ surah, ayah });
+                  setSurahPickerOpen(false);
+                  setSurahSearch('');
+                }}
+              />
               {filteredSurahs.map((s) => {
                 const active = s.number === currentSurahInView;
                 return (
@@ -1543,7 +1571,7 @@ export function MushafView() {
                   onClick={() => {
                     setSelectedAyah(null);
                     setSelectedAyahNums([]);
-                    setMultiSelectMode(false);
+                    setBookmarkPanelOpen(false);
                   }}
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
                   title="ปิดแถบเครื่องมืออายะฮ์"
@@ -1641,45 +1669,35 @@ export function MushafView() {
 
               <button
                 type="button"
-                onClick={() =>
-                  toggleBookmark({
-                    id: selectedBookmarkId,
-                    type: 'quran',
-                    title: `ซูเราะฮ์ ${selectedAyah.surahNameTh} (${selectedAyah.surah}:${selectedAyah.ayah.number})`,
-                    subtitle: selectedAyah.ayah.translations.th_kfgqpc.slice(0, 80),
-                    surah: selectedAyah.surah,
-                    ayah: selectedAyah.ayah.number,
-                  })
-                }
+                onClick={() => {
+                  setBookmarkPanelOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      if (selectedAyahNums.length === 0) {
+                        setSelectedAyahNums([selectedAyah.ayah.number]);
+                      }
+                      const existing = bookmarks.find((b) => b.id === selectedBookmarkId);
+                      setMultiBookmarkNote(existing?.note ?? '');
+                    }
+                    return next;
+                  });
+                }}
                 className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-3 font-medium ${
-                  selectedAnyBookmarked
+                  bookmarkPanelOpen || selectedAnyBookmarked
                     ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
                     : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                 }`}
+                title="บุ๊กมาร์ก (เลือกได้หลายอายะฮ์)"
               >
                 <Bookmark
                   className="h-3.5 w-3.5 text-[var(--gold)]"
-                  fill={selectedAnyBookmarked ? 'currentColor' : 'none'}
+                  fill={bookmarkPanelOpen || selectedAnyBookmarked ? 'currentColor' : 'none'}
                 />
                 {selectedSingleBookmarked
                   ? 'บุ๊กมาร์กแล้ว'
                   : selectedAnyBookmarked
                     ? 'อยู่ในบุ๊กมาร์ก'
                     : 'บุ๊กมาร์ก'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMultiSelectMode((v) => !v)}
-                className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-3 font-medium ${
-                  multiSelectMode || effectiveSelectedNums.length > 1
-                    ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                }`}
-                title="เลือกหลายอายะฮ์ในซูเราะฮ์นี้เพื่อบุ๊กมาร์กพร้อมกัน"
-              >
-                <ListChecks className="h-3.5 w-3.5 text-[var(--gold)]" />
-                <span>เลือกหลายอายะฮ์</span>
               </button>
 
               <button
@@ -1696,7 +1714,7 @@ export function MushafView() {
               </button>
             </div>
 
-            {(multiSelectMode || effectiveSelectedNums.length > 1) && (
+            {(bookmarkPanelOpen || effectiveSelectedNums.length > 1) && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gold)]/50 bg-[var(--gold-soft)]/35 p-2.5 text-xs">
                 <span className="font-semibold text-[var(--text-primary)]">
                   เลือก {effectiveSelectedNums.length} อายะฮ์ (
@@ -1718,7 +1736,7 @@ export function MushafView() {
                   type="text"
                   value={multiBookmarkNote}
                   onChange={(e) => setMultiBookmarkNote(e.target.value)}
-                  placeholder="โน้ตบุ๊กมาร์กชุดนี้..."
+                  placeholder="โน้ตบุ๊กมาร์ก (ไม่บังคับ)..."
                   className="min-h-[32px] min-w-[160px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
                 <button
@@ -1729,6 +1747,19 @@ export function MushafView() {
                   <Bookmark className="h-3.5 w-3.5" />
                   บันทึกบุ๊กมาร์ก ({effectiveSelectedNums.length} อายะฮ์)
                 </button>
+                {effectiveSelectedNums.length === 1 && selectedSingleBookmarked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      removeBookmark(selectedBookmarkId);
+                      setBookmarkPanelOpen(false);
+                      setMultiBookmarkNote('');
+                    }}
+                    className="min-h-[32px] rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 font-semibold text-[var(--danger)]"
+                  >
+                    ลบบุ๊กมาร์ก
+                  </button>
+                )}
               </div>
             )}
 

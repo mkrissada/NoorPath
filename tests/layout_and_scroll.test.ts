@@ -7,6 +7,7 @@ import { computeNextChromeHidden } from '../src/lib/useAutoHideChrome.ts';
 import {
   computeScrollTopForTarget,
   pickCurrentReadingAyah,
+  shouldShowScrollToTop,
 } from '../src/lib/readingScroll.ts';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -170,6 +171,42 @@ test('layout and CSS use native document scroll, edge-to-edge reading, auto-hide
   assert.ok(athkarView.includes('getQcfFontFamily'));
   assert.ok(athkarView.includes('jumpToMushaf'));
   assert.ok(athkarView.includes('เปิดในหน้ามุศฮัฟ'));
+
+  assert.ok(appShell.includes('<ScrollToTopButton'));
+  const scrollToTopBtn = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'layout', 'ScrollToTopButton.tsx'),
+    'utf8'
+  );
+  assert.ok(scrollToTopBtn.includes('shouldShowScrollToTop'));
+  assert.ok(scrollToTopBtn.includes('กลับด้านบน'));
+
+  const readerView = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'reader', 'ReaderView.tsx'),
+    'utf8'
+  );
+  assert.equal(readerView.includes('เลือกบุ๊กมาร์กหลายอายะฮ์'), false);
+  assert.ok(readerView.includes('bookmarkComposerOpen'));
+
+  assert.equal(mushafView.includes('เลือกหลายอายะฮ์'), false);
+  assert.ok(mushafView.includes('bookmarkPanelOpen'));
+
+  const dashboardView = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'dashboard', 'DashboardView.tsx'),
+    'utf8'
+  );
+  const topBookmarksIdx = dashboardView.indexOf('Top Bookmarks Visual Strip');
+  const calIdx = dashboardView.indexOf('<ActivityCalendarCard');
+  const hadithDetailsIdx = dashboardView.indexOf('รายละเอียดฮะดีษ');
+  const quranSegIdx = dashboardView.indexOf("{segment === 'quran' && (");
+  assert.ok(topBookmarksIdx >= 0 && calIdx > topBookmarksIdx);
+  assert.ok(hadithDetailsIdx > calIdx && hadithDetailsIdx < quranSegIdx);
+});
+
+test('shouldShowScrollToTop shows only when scrolled past one viewport height', () => {
+  assert.equal(shouldShowScrollToTop(0, 900), false);
+  assert.equal(shouldShowScrollToTop(900, 900), false);
+  assert.equal(shouldShowScrollToTop(901, 900), true);
+  assert.equal(shouldShowScrollToTop(500, 0), false);
 });
 
 test('computeScrollTopForTarget and pickCurrentReadingAyah prevent 4:10 -> 4:6 drift', () => {

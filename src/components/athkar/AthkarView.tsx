@@ -8,12 +8,15 @@ import {
   Eye,
   EyeOff,
   Flame,
+  GitCompareArrows,
+  Layers,
   Loader2,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { analyzeAthkarGroups } from '../../lib/athkarGroups';
 import {
   athkarItemKey,
   computeAthkarDashboardStats,
@@ -23,6 +26,7 @@ import {
   recordAthkarTap,
   saveAthkarStats,
   syncAthkarMemoryStatusForQuranRefs,
+  syncAthkarMemoryStatusForSiblings,
   updateAthkarMemoryStatus,
 } from '../../lib/athkarStats';
 import { getAthkarDataset, getMushafQcfPages } from '../../lib/dataLoader';
@@ -31,6 +35,7 @@ import {
   getQcfFontFamily,
   isQcfPageFontLoaded,
 } from '../../lib/qcfFontLoader';
+import { buildQcfAyahIndex, resolveAthkarItemQcf } from '../../lib/qcfUtils';
 import type {
   AthkarCategory,
   AthkarDataset,
@@ -148,6 +153,7 @@ export function AthkarView() {
   const [counts, setCounts] = useState<Record<string, number>>(loadCounts);
   const [stats, setStats] = useState<AthkarStatsState>(loadAthkarStats);
   const [revealedFullCards, setRevealedFullCards] = useState<Record<string, boolean>>({});
+  const [expandedPairs, setExpandedPairs] = useState<Record<string, boolean>>({});
   const didBackfillHifzRef = useRef(false);
 
   useEffect(() => {
@@ -190,18 +196,6 @@ export function AthkarView() {
   }, [prefs]);
 
   useEffect(() => {
-    let active = true;
-    getMushafQcfPages()
-      .then((pages) => {
-        if (active) setQcfPages(pages);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
     try {
       localStorage.setItem(COUNTS_KEY, JSON.stringify(counts));
     } catch {
@@ -226,43 +220,19 @@ export function AthkarView() {
     [stats, dataset, hifzProgress]
   );
 
-  const { qcfAyahWordsMap, neededQcfPages } = useMemo(() => {
-    const map = new Map<string, Array<{ page: number; code: string; isEnd: 0 | 1 }>>();
-    const pages: number[] = [];
-    if (!qcfPages || !activeCategory) return { qcfAyahWordsMap: map, neededQcfPages: pages };
+  const groupAnalysis = useMemo(() => analyzeAthkarGroups(dataset), [dataset]);
 
-    const neededKeys = new Set<string>();
+  const qcfAyahIndex = useMemo(() => buildQcfAyahIndex(qcfPages), [qcfPages]);
+
+  const neededQcfPages = useMemo(() => {
+    const pages = new Set<number>();
+    if (!activeCategory || qcfAyahIndex.size === 0) return [];
     for (const item of activeCategory.items) {
-      if (!item.quran_refs) continue;
-      for (const seg of item.quran_refs) {
-        for (let a = seg.from; a <= seg.to; a++) {
-          neededKeys.add(`${seg.surah}:${a}`);
-        }
-      }
+      const resolved = resolveAthkarItemQcf(item, qcfAyahIndex);
+      for (const p of resolved.neededPages) pages.add(p);
     }
-    if (neededKeys.size === 0) return { qcfAyahWordsMap: map, neededQcfPages: pages };
-
-    for (const pageObj of qcfPages) {
-      let pageUsed = false;
-      for (const lineItem of pageObj.lines) {
-        if (lineItem.t !== 'words') continue;
-        for (const [sNum, aNum, isEnd, code] of lineItem.w) {
-          const key = `${sNum}:${aNum}`;
-          if (!neededKeys.has(key)) continue;
-          pageUsed = true;
-          let arr = map.get(key);
-          if (!arr) {
-            arr = [];
-            map.set(key, arr);
-          }
-          arr.push({ page: pageObj.p, code, isEnd });
-        }
-      }
-      if (pageUsed) pages.push(pageObj.p);
-    }
-
-    return { qcfAyahWordsMap: map, neededQcfPages: pages };
-  }, [qcfPages, activeCategory]);
+    return Array.from(pages);
+  }, [qcfAyahIndex, activeCategory]);
 
   useEffect(() => {
     if (neededQcfPages.length === 0) return;
@@ -364,7 +334,8 @@ export function AthkarView() {
     (categoryId: string, item: AthkarItem, status: AthkarMemoryStatus) => {
       const linkedKeys = expandQuranRefs(item.quran_refs);
       setStats((prev) => {
-        const updated = updateAthkarMemoryStatus(prev, categoryId, item.id, status);
+        let updated = updateAthkarMemoryStatus(prev, categoryId, item.id, status);
+        updated = syncAthkarMemoryStatusForSiblings(updated, dataset, categoryId, item.id, status);
         return linkedKeys.length > 0
           ? syncAthkarMemoryStatusForQuranRefs(updated, dataset, linkedKeys, status)
           : updated;
@@ -638,22 +609,38 @@ export function AthkarView() {
             (memStatus === 'review' || memStatus === 'memorized');
 
           const arabicWords = item.arabic.split(/\s+/).filter(Boolean);
-          const canUseQcf = (() => {
-            if (isMaskActive || !item.quran_refs || item.quran_refs.length === 0 || qcfFontTick < 0) {
-              return false;
-            }
-            for (const seg of item.quran_refs) {
-              for (let a = seg.from; a <= seg.to; a++) {
-                const words = qcfAyahWordsMap.get(`${seg.surah}:${a}`);
-                if (!words || words.length === 0) return false;
-                if (!words.every((w) => isQcfPageFontLoaded(w.page))) return false;
-              }
-            }
-            return true;
-          })();
+          const resolvedQcf = resolveAthkarItemQcf(item, qcfAyahIndex);
+          const qcfReady =
+            qcfFontTick >= 0 &&
+            resolvedQcf.segments.length > 0 &&
+            resolvedQcf.neededPages.every((p) => isQcfPageFontLoaded(p));
+          const canUseQcf = !isMaskActive && qcfReady;
           const hasIstiadhah = item.arabic
             .trimStart()
             .startsWith('أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ');
+          const maskerPlainWords =
+            hasIstiadhah &&
+            arabicWords.length > 5 &&
+            arabicWords.length - 5 === resolvedQcf.maskWords.length
+              ? arabicWords.slice(5)
+              : arabicWords;
+          const maskerQcfWords =
+            qcfReady && resolvedQcf.maskWords.length === maskerPlainWords.length
+              ? resolvedQcf.maskWords
+              : undefined;
+
+          const sharedGroup = groupAnalysis.sharedByKey.get(k);
+          const similarPair = groupAnalysis.pairByKey.get(k);
+          const otherSharedLabels = sharedGroup
+            ? Array.from(
+                new Set(
+                  sharedGroup.occurrences
+                    .filter((o) => o.categoryId !== activeCategory.id)
+                    .map((o) => o.categoryTitle.replace(/^อัซการ/, ''))
+                )
+              )
+            : [];
+          const pairExpanded = Boolean(expandedPairs[k]);
 
           return (
             <article
@@ -696,6 +683,30 @@ export function AthkarView() {
                         <BookOpen className="h-3 w-3 text-[var(--gold)]" />
                         ซิงก์อัลกุรอาน
                       </span>
+                    )}
+                    {sharedGroup && otherSharedLabels.length > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]"
+                        title={`ใช้ร่วมกันใน ${sharedGroup.categoryCount} ช่วงเวลา`}
+                      >
+                        <Layers className="h-3 w-3 text-[var(--accent)]" />
+                        ใช้ร่วม {sharedGroup.categoryCount} ช่วง ({otherSharedLabels.join(' · ')})
+                      </span>
+                    )}
+                    {similarPair && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedPairs((prev) => ({
+                            ...prev,
+                            [k]: !pairExpanded,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--gold)]/45 bg-[var(--gold-soft)]/60 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--gold-soft)]"
+                      >
+                        <GitCompareArrows className="h-3 w-3 text-[var(--gold)]" />
+                        คู่คล้ายเช้า–เย็น (ต่างกัน {similarPair.diffPairs.length} จุด)
+                      </button>
                     )}
                     {mushafLinkTarget && (
                       <button
@@ -765,6 +776,36 @@ export function AthkarView() {
                 </div>
               </div>
 
+              {/* Similar Morning/Evening Diff Box */}
+              {similarPair && pairExpanded && (
+                <div className="mt-2.5 rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/35 p-3 text-xs space-y-2">
+                  <div className="font-bold text-[var(--text-primary)]">
+                    จุดที่เปลี่ยนระหว่างยามเช้า ↔ ยามเย็น
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {similarPair.diffPairs.map((dp, dpIdx) => (
+                      <div
+                        key={dpIdx}
+                        className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1"
+                      >
+                        <span className="font-hadith text-sm text-[var(--accent-text)]">
+                          {dp.morningAr}
+                        </span>
+                        <span className="text-[var(--text-muted)]">↔</span>
+                        <span className="font-hadith text-sm text-[var(--gold)]">
+                          {dp.eveningAr}
+                        </span>
+                        {dp.morningTh && dp.eveningTh && (
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            ({dp.morningTh} / {dp.eveningTh})
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Memory Mode Banner when reviewing or memorized */}
               {(memStatus === 'review' || memStatus === 'memorized') && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-subtle)]/60 px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -791,13 +832,24 @@ export function AthkarView() {
 
               {/* Arabic Text */}
               {isMaskActive ? (
-                <div className="mt-3 rounded-xl bg-[var(--bg-elevated)]/60 p-3.5 sm:p-4">
+                <div className="mt-3 rounded-xl bg-[var(--bg-elevated)]/60 p-3.5 sm:p-4 space-y-2.5">
+                  {hasIstiadhah && maskerQcfWords && (
+                    <div
+                      dir="rtl"
+                      className="font-arabic text-right text-[var(--text-secondary)]"
+                      style={{ fontSize: `${Math.round(settings.arabicFontSize * 0.78)}px` }}
+                    >
+                      أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ
+                    </div>
+                  )}
                   <WordMasker
-                    words={arabicWords}
+                    words={maskerPlainWords}
                     mode={memStatus === 'review' ? 'cloze-50' : 'hidden'}
                     resetKey={`${k}-${memStatus}`}
                     arabicFontSize={settings.arabicFontSize}
                     fontClassName={item.is_quran ? 'font-arabic' : 'font-hadith'}
+                    qcfWords={maskerQcfWords}
+                    qcfTrailingGlyph={maskerQcfWords ? resolvedQcf.trailingEndGlyph : null}
                   />
                 </div>
               ) : (
@@ -814,7 +866,7 @@ export function AthkarView() {
                   aria-label={`บันทึกว่าอ่าน ${item.title_th || 'บทอัซการ'} แล้ว (${item.repeat} ครั้ง)`}
                   className="mt-3 cursor-pointer select-none rounded-xl bg-[var(--bg-elevated)]/60 p-3.5 sm:p-4 transition-colors active:bg-[var(--bg-subtle)]"
                 >
-                  {canUseQcf && item.quran_refs ? (
+                  {canUseQcf && resolvedQcf.segments.length > 0 ? (
                     <div
                       dir="rtl"
                       lang="ar"
@@ -826,16 +878,16 @@ export function AthkarView() {
                           أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ
                         </div>
                       )}
-                      {item.quran_refs.map((seg, segIdx) => {
+                      {resolvedQcf.segments.map((seg, segIdx) => {
                         const sMeta = surahsIndex.find((s) => s.number === seg.surah);
-                        const showSurahHeader = item.quran_refs!.length > 1;
+                        const showSurahHeader = Boolean(
+                          item.quran_refs && item.quran_refs.length > 1
+                        );
                         const showBismillah =
                           showSurahHeader &&
                           seg.from === 1 &&
                           seg.surah !== 1 &&
                           seg.surah !== 9;
-                        const ayahsRange: number[] = [];
-                        for (let a = seg.from; a <= seg.to; a++) ayahsRange.push(a);
 
                         return (
                           <div key={`${seg.surah}-${seg.from}-${segIdx}`} className="space-y-1.5">
@@ -850,29 +902,26 @@ export function AthkarView() {
                               </div>
                             )}
                             <div className="leading-[2.2]">
-                              {ayahsRange.map((aNum, aIdx) => {
-                                const words = qcfAyahWordsMap.get(`${seg.surah}:${aNum}`) ?? [];
-                                return (
-                                  <Fragment key={aNum}>
-                                    {aIdx > 0 ? ' ' : ''}
-                                    {words.map((w, wIdx) => (
-                                      <Fragment key={wIdx}>
-                                        {wIdx > 0 ? ' ' : ''}
-                                        <span
-                                          className={
-                                            w.isEnd ? 'text-[var(--ayah-marker)]' : undefined
-                                          }
-                                          style={{
-                                            fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
-                                          }}
-                                        >
-                                          {w.code}
-                                        </span>
-                                      </Fragment>
-                                    ))}
-                                  </Fragment>
-                                );
-                              })}
+                              {seg.ayahs.map((aObj, aIdx) => (
+                                <Fragment key={aObj.ayah}>
+                                  {aIdx > 0 ? ' ' : ''}
+                                  {aObj.words.map((w, wIdx) => (
+                                    <Fragment key={wIdx}>
+                                      {wIdx > 0 ? ' ' : ''}
+                                      <span
+                                        className={
+                                          w.isEnd ? 'text-[var(--ayah-marker)]' : undefined
+                                        }
+                                        style={{
+                                          fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                                        }}
+                                      >
+                                        {w.code}
+                                      </span>
+                                    </Fragment>
+                                  ))}
+                                </Fragment>
+                              ))}
                             </div>
                           </div>
                         );

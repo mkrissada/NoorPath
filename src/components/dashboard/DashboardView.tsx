@@ -33,8 +33,14 @@ import {
   getHadeethEncIndex,
   getNawawi40,
 } from '../../lib/dataLoader';
+import { loadHadithReadCounts } from '../../lib/hadithOrdering';
+import { getHadithPartStatuses } from '../../lib/hadithParts';
 import { computeContentStats, computePersonalStats } from '../../lib/stats';
-import type { AthkarDataset } from '../../types/models';
+import type {
+  AthkarDataset,
+  HadeethEncIndexItem,
+  HadithItem,
+} from '../../types/models';
 import {
   ActivityCalendarCard,
   AwammVisualCard,
@@ -44,7 +50,7 @@ import {
   StackedRatioBar,
 } from './DashboardCharts';
 
-type DashboardSegment = 'overview' | 'quran' | 'athkar';
+type DashboardSegment = 'overview' | 'quran' | 'hadith' | 'athkar';
 
 type SurahGridFilter =
   | 'all'
@@ -54,6 +60,13 @@ type SurahGridFilter =
   | 'in_progress'
   | 'not_started';
 
+type NawawiGridFilter =
+  | 'all'
+  | 'read_done'
+  | 'matn_done'
+  | 'needs_sanad'
+  | 'not_started';
+
 export function DashboardView() {
   const {
     surahsIndex,
@@ -61,6 +74,8 @@ export function DashboardView() {
     juzIndex,
     readingLog,
     hifzProgress,
+    getHifzStatus,
+    isHadithRead,
     awammEntries,
     bookmarks,
     lastRead,
@@ -85,7 +100,11 @@ export function DashboardView() {
   const [segment, setSegment] = useState<DashboardSegment>('overview');
   const [athkarDataset, setAthkarDataset] = useState<AthkarDataset | null>(null);
   const [athkarStatsState] = useState(loadAthkarStats);
+  const [nawawiItems, setNawawiItems] = useState<HadithItem[]>([]);
+  const [encIndex, setEncIndex] = useState<HadeethEncIndexItem[]>([]);
+  const [hadithReadCounts] = useState<Record<string, number>>(() => loadHadithReadCounts());
   const [surahFilter, setSurahFilter] = useState<SurahGridFilter>('all');
+  const [nawawiFilter, setNawawiFilter] = useState<NawawiGridFilter>('all');
   const [confirmKhatm, setConfirmKhatm] = useState(false);
 
   useEffect(() => {
@@ -97,6 +116,8 @@ export function DashboardView() {
       getAthkarDataset().catch(() => null),
     ]).then(([nawawi, encIdx, audio, athkar]) => {
       if (!active) return;
+      setNawawiItems(nawawi);
+      setEncIndex(encIdx);
       setAthkarDataset(athkar);
       setCatalogCounts({
         nawawiCount: nawawi.length || 42,
@@ -191,6 +212,103 @@ export function DashboardView() {
       ? Math.round((personal.hadith.totalRead / contentStats.totalHadith) * 100)
       : 0;
 
+  const hadithDetailStats = useMemo(() => {
+    let nawawiMatnDone = 0;
+    let nawawiSanadDone = 0;
+    let nawawiDetailsDone = 0;
+    let nawawiNeedsSanad = 0;
+
+    const nawawiRows = nawawiItems.map((item) => {
+      const readDone = isHadithRead('nawawi40', item.id);
+      const parts = getHadithPartStatuses('nawawi40', item.id, getHifzStatus);
+      const needsSanad =
+        parts.matn === 'memorized' &&
+        (parts.sanad !== 'memorized' || parts.details !== 'memorized');
+
+      if (parts.matn === 'memorized') nawawiMatnDone++;
+      if (parts.sanad === 'memorized') nawawiSanadDone++;
+      if (parts.details === 'memorized') nawawiDetailsDone++;
+      if (needsSanad) nawawiNeedsSanad++;
+
+      return {
+        item,
+        readDone,
+        parts,
+        needsSanad,
+      };
+    });
+
+    const nawawiById = new Map(nawawiItems.map((n) => [n.id, n]));
+    const encById = new Map(encIndex.map((e) => [e.id, e]));
+
+    const frequentHadiths = Object.entries(hadithReadCounts)
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([compositeKey, count]) => {
+        const idx = compositeKey.indexOf(':');
+        const col = (idx > 0 ? compositeKey.slice(0, idx) : 'nawawi40') as
+          | 'nawawi40'
+          | 'hadeethenc';
+        const id = idx > 0 ? compositeKey.slice(idx + 1) : compositeKey;
+        const title =
+          col === 'nawawi40'
+            ? nawawiById.get(id)?.titleTh ?? id
+            : encById.get(id)?.titleTh ?? `#${id}`;
+        const label =
+          col === 'nawawi40'
+            ? `นะวาวีย์ #${nawawiById.get(id)?.number ?? id}`
+            : `คลังแปลไทย #${id}`;
+        return {
+          key: compositeKey,
+          collection: col,
+          id,
+          title,
+          label,
+          count,
+        };
+      });
+
+    const nawawiMatnPct =
+      catalogCounts.nawawiCount > 0
+        ? Math.round((nawawiMatnDone / catalogCounts.nawawiCount) * 100)
+        : 0;
+
+    return {
+      nawawiRows,
+      nawawiMatnDone,
+      nawawiSanadDone,
+      nawawiDetailsDone,
+      nawawiNeedsSanad,
+      nawawiMatnPct,
+      frequentHadiths,
+    };
+  }, [
+    nawawiItems,
+    encIndex,
+    hadithReadCounts,
+    isHadithRead,
+    getHifzStatus,
+    catalogCounts.nawawiCount,
+  ]);
+
+  const filteredNawawiRows = useMemo(() => {
+    return hadithDetailStats.nawawiRows.filter((row) => {
+      if (nawawiFilter === 'read_done') return row.readDone;
+      if (nawawiFilter === 'matn_done') return row.parts.matn === 'memorized';
+      if (nawawiFilter === 'needs_sanad') return row.needsSanad;
+      if (nawawiFilter === 'not_started') {
+        return (
+          !row.readDone &&
+          row.parts.matn === 'none' &&
+          row.parts.sanad === 'none' &&
+          row.parts.details === 'none'
+        );
+      }
+      return true;
+    });
+  }, [hadithDetailStats.nawawiRows, nawawiFilter]);
+
   const awammRingPct = Math.min(
     100,
     Math.round(
@@ -213,6 +331,7 @@ export function DashboardView() {
             [
               { id: 'overview', label: 'ภาพรวม' },
               { id: 'quran', label: 'อัลกุรอาน' },
+              { id: 'hadith', label: 'ฮะดีษ' },
               { id: 'athkar', label: 'อัซการ' },
             ] as const
           ).map((tab) => {
@@ -301,6 +420,64 @@ export function DashboardView() {
       {/* ================= OVERVIEW SEGMENT ================= */}
       {segment === 'overview' && (
         <div className="space-y-5">
+          {/* Top Bookmarks Visual Strip */}
+          <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bookmark className="h-4 w-4 text-[var(--gold)]" />
+                <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                  บุ๊กมาร์ก
+                </h3>
+                <div className="flex items-center gap-1 text-[10px]">
+                  <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent-text)] tabular-nums">
+                    กุรอาน {personal.bookmarks.quran}
+                  </span>
+                  <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-primary)] tabular-nums">
+                    ฮะดีษ {personal.bookmarks.hadith}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="text-xs font-semibold text-[var(--accent)] hover:underline"
+              >
+                ทั้งหมด →
+              </button>
+            </div>
+
+            {bookmarks.length === 0 ? (
+              <div className="flex items-center justify-center rounded-xl bg-[var(--bg-subtle)]/50 p-3.5 text-xs text-[var(--text-muted)]">
+                ยังไม่มีบุ๊กมาร์กที่บันทึกไว้
+              </div>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {bookmarks.slice(0, 4).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    title={b.note || b.title}
+                    onClick={() => {
+                      if (b.type === 'quran' && b.surah) {
+                        jumpToReader(b.surah, b.ayah ?? 1, getBookmarkAyahs(b));
+                      } else if (b.type === 'hadith' && b.collection && b.hadithId) {
+                        jumpToHadith(b.collection, b.hadithId);
+                      }
+                    }}
+                    className="flex items-center gap-2 truncate rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        b.type === 'quran' ? 'bg-[var(--accent)]' : 'bg-[var(--gold)]'
+                      }`}
+                    />
+                    <span className="truncate">{b.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Row 1: 4-Pillar Visual Rings */}
           <section className="grid gap-3 grid-cols-2 lg:grid-cols-4">
             {/* Pillar 1: Quran */}
@@ -373,7 +550,7 @@ export function DashboardView() {
             {/* Pillar 3: Hadith */}
             <button
               type="button"
-              onClick={() => setActiveTab('hadith')}
+              onClick={() => setSegment('hadith')}
               className="group flex flex-col sm:flex-row items-center gap-3 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 text-left shadow-[var(--shadow-card)] transition-colors hover:border-[var(--accent)]"
             >
               <ProgressRing
@@ -543,61 +720,167 @@ export function DashboardView() {
               </div>
             </div>
 
-            {/* Bookmarks Visual Card */}
-            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Bookmark className="h-4 w-4 text-[var(--gold)]" />
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                    บุ๊กมาร์ก
-                  </h3>
-                  <div className="flex items-center gap-1 text-[10px]">
-                    <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent-text)] tabular-nums">
-                      กุรอาน {personal.bookmarks.quran}
-                    </span>
-                    <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-primary)] tabular-nums">
-                      ฮะดีษ {personal.bookmarks.hadith}
-                    </span>
+            {/* Hadith Details Card (4th card completing the 4-slot grid) */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ScrollText className="h-4 w-4 text-[var(--accent)]" />
+                    <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                      รายละเอียดฮะดีษ
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSegment('hadith')}
+                      className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                    >
+                      ดูสถิติฮะดีษ →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('hadith')}
+                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      ไปหน้าฮะดีษ →
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('settings')}
-                  className="text-xs font-semibold text-[var(--accent)] hover:underline"
-                >
-                  ทั้งหมด →
-                </button>
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {/* Nawawi 40 */}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('hadith')}
+                    className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-left transition-colors hover:border-[var(--accent)] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold text-[var(--text-primary)]">
+                        40 ฮะดีษ นะวาวีย์
+                      </span>
+                      <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                        จำ {personal.hadith.nawawiMemorized}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--text-secondary)]">
+                      <span>
+                        อ่าน <strong>{personal.hadith.nawawiRead}</strong> /{' '}
+                        {contentStats.nawawiCount} บท
+                      </span>
+                      <span className="font-semibold text-[var(--accent-text)]">
+                        {contentStats.nawawiCount > 0
+                          ? Math.round(
+                              (personal.hadith.nawawiRead / contentStats.nawawiCount) * 100
+                            )
+                          : 0}
+                        %
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)] transition-all"
+                        style={{
+                          width: `${
+                            contentStats.nawawiCount > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (personal.hadith.nawawiRead /
+                                      contentStats.nawawiCount) *
+                                      100
+                                  )
+                                )
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </button>
+
+                  {/* HadeethEnc */}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('hadith')}
+                    className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-left transition-colors hover:border-[var(--gold)] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold text-[var(--text-primary)]">
+                        คลังฮะดีษแปลไทย
+                      </span>
+                      <span className="shrink-0 rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] tabular-nums">
+                        จำ {personal.hadith.encMemorized}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--text-secondary)]">
+                      <span>
+                        อ่าน <strong>{personal.hadith.encRead}</strong> /{' '}
+                        {contentStats.hadeethEncCount} บท
+                      </span>
+                      <span className="font-semibold text-[var(--gold)]">
+                        {contentStats.hadeethEncCount > 0
+                          ? Math.round(
+                              (personal.hadith.encRead / contentStats.hadeethEncCount) *
+                                100
+                            )
+                          : 0}
+                        %
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--gold)] transition-all"
+                        style={{
+                          width: `${
+                            contentStats.hadeethEncCount > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (personal.hadith.encRead /
+                                      contentStats.hadeethEncCount) *
+                                      100
+                                  )
+                                )
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </button>
+                </div>
               </div>
 
-              {bookmarks.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center rounded-xl bg-[var(--bg-subtle)]/50 p-4 text-xs text-[var(--text-muted)]">
-                  ยังไม่มีบุ๊กมาร์กที่บันทึกไว้
+              <div className="border-t border-[var(--border-color)] pt-3 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
+                  <span className="flex items-center gap-1.5">
+                    <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    สัดส่วนการท่องจำฮะดีษ
+                  </span>
+                  <span className="text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
+                    อ่านรวม {personal.hadith.totalRead}/{contentStats.totalHadith} บท
+                  </span>
                 </div>
-              ) : (
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {bookmarks.slice(0, 4).map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        if (b.type === 'quran' && b.surah) {
-                          jumpToReader(b.surah, b.ayah ?? 1, getBookmarkAyahs(b));
-                        } else if (b.type === 'hadith' && b.collection && b.hadithId) {
-                          jumpToHadith(b.collection, b.hadithId);
-                        }
-                      }}
-                      className="flex items-center gap-2 truncate rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-                    >
-                      <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${
-                          b.type === 'quran' ? 'bg-[var(--accent)]' : 'bg-[var(--gold)]'
-                        }`}
-                      />
-                      <span className="truncate">{b.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+                <StackedRatioBar
+                  emptyLabel="ยังไม่มีข้อมูลท่องจำฮะดีษ"
+                  segments={[
+                    {
+                      label: 'จำแม่น',
+                      value: personal.hadith.totalMemorized,
+                      color: 'var(--accent)',
+                    },
+                    {
+                      label: 'กำลังท่อง',
+                      value: personal.hadith.learning,
+                      color: 'var(--gold)',
+                    },
+                    {
+                      label: 'ทบทวน',
+                      value: personal.hadith.review,
+                      color: 'var(--danger)',
+                    },
+                  ]}
+                />
+              </div>
             </div>
           </section>
         </div>
@@ -887,6 +1170,346 @@ export function DashboardView() {
                       )}
                     </div>
                   </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ================= HADITH SEGMENT ================= */}
+      {segment === 'hadith' && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-bold text-[var(--text-primary)]">
+              <ScrollText className="h-4 w-4 text-[var(--accent)]" />
+              สถิติฮะดีษ
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('hifz')}
+                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+              >
+                ฝึกท่องจำฮะดีษ →
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('hadith')}
+                className="rounded-xl bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+              >
+                ไปหน้าฮะดีษ →
+              </button>
+            </div>
+          </div>
+
+          {/* 3 Visual KPI Cards */}
+          <div className="grid gap-4 sm:grid-cols-3">
+            {/* KPI 1: Total Hadith Read */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <ProgressRing
+                  size="sm"
+                  percent={hadithReadPct}
+                  colorVar="var(--accent)"
+                  label={`${hadithReadPct}%`}
+                  sublabel="อ่าน"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-muted)]">
+                    การอ่านฮะดีษรวม
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-[var(--text-primary)]">
+                    {personal.hadith.totalRead}{' '}
+                    <span className="text-xs font-normal text-[var(--text-muted)]">
+                      / {contentStats.totalHadith} บท
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                <span className="rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 font-semibold text-[var(--accent-text)]">
+                  นะวาวีย์ {personal.hadith.nawawiRead}/{contentStats.nawawiCount}
+                </span>
+                <span className="rounded-lg bg-[var(--gold-soft)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
+                  คลังแปลไทย {personal.hadith.encRead}/{contentStats.hadeethEncCount}
+                </span>
+              </div>
+            </div>
+
+            {/* KPI 2: Nawawi 3-Part Memorization */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <ProgressRing
+                  size="sm"
+                  percent={hadithDetailStats.nawawiMatnPct}
+                  colorVar="var(--gold)"
+                  label={`${hadithDetailStats.nawawiMatnPct}%`}
+                  sublabel="ตัวบท"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-muted)]">
+                    ท่องจำแยกส่วน (นะวาวีย์)
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-[var(--text-primary)]">
+                    {hadithDetailStats.nawawiMatnDone}{' '}
+                    <span className="text-xs font-normal text-[var(--text-muted)]">
+                      / {contentStats.nawawiCount} ตัวบท
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <StackedRatioBar
+                emptyLabel="ยังไม่ได้เริ่มท่องจำแยกส่วน"
+                segments={[
+                  {
+                    label: 'ตัวบท (มัตน์)',
+                    value: hadithDetailStats.nawawiMatnDone,
+                    color: 'var(--accent)',
+                  },
+                  {
+                    label: 'สายรายงาน',
+                    value: hadithDetailStats.nawawiSanadDone,
+                    color: 'var(--gold)',
+                  },
+                  {
+                    label: 'รายละเอียด',
+                    value: hadithDetailStats.nawawiDetailsDone,
+                    color: '#0ea5e9',
+                  },
+                ]}
+              />
+            </div>
+
+            {/* KPI 3: Frequent & Bookmarked Hadith */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-muted)]">
+                <span>อ่านบ่อย &amp; บุ๊คมาร์ค</span>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)] tabular-nums">
+                  <Bookmark className="h-3 w-3 text-[var(--gold)]" />
+                  {personal.bookmarks.hadith} บท
+                </span>
+              </div>
+
+              {hadithDetailStats.frequentHadiths.length > 0 ? (
+                <div className="space-y-1">
+                  {hadithDetailStats.frequentHadiths.slice(0, 3).map((fh) => (
+                    <button
+                      key={fh.key}
+                      type="button"
+                      onClick={() => jumpToHadith(fh.collection, fh.id)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left text-[11px] hover:bg-[var(--bg-subtle)]"
+                    >
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {fh.label}: {fh.title}
+                      </span>
+                      <span className="shrink-0 font-bold tabular-nums text-[var(--accent-text)]">
+                        {fh.count}x
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[var(--bg-subtle)]/45 p-3 text-xs text-[var(--text-muted)]">
+                  เมื่อเปิดอ่านฮะดีษบ่อย ๆ ระบบจะสรุปอันดับที่อ่านซ้ำมากที่สุดที่นี่
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Collection Breakdown */}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    40 ฮะดีษ อิมามอัน-นะวาวีย์
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    อ่านแล้ว {personal.hadith.nawawiRead} / {contentStats.nawawiCount} • จำตัวบท{' '}
+                    {hadithDetailStats.nawawiMatnDone} • จำสายรายงาน{' '}
+                    {hadithDetailStats.nawawiSanadDone}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hadith')}
+                  className="shrink-0 rounded-xl bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-text)]"
+                >
+                  เปิดอ่าน →
+                </button>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent)] transition-all"
+                  style={{
+                    width: `${
+                      contentStats.nawawiCount > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (personal.hadith.nawawiRead / contentStats.nawawiCount) * 100
+                            )
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    คลังฮะดีษแปลไทย (HadeethEnc)
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    อ่านแล้ว {personal.hadith.encRead} / {contentStats.hadeethEncCount} • จำได้{' '}
+                    {personal.hadith.encMemorized} บท
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hadith')}
+                  className="shrink-0 rounded-xl bg-[var(--gold-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                >
+                  เปิดคลัง →
+                </button>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                <div
+                  className="h-full rounded-full bg-[var(--gold)] transition-all"
+                  style={{
+                    width: `${
+                      contentStats.hadeethEncCount > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (personal.hadith.encRead / contentStats.hadeethEncCount) * 100
+                            )
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 42 Nawawi Hadith Heatmap */}
+          <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[var(--text-primary)]">
+                <ScrollText className="h-4 w-4 text-[var(--accent)]" />
+                แผนภาพ 42 ฮะดีษ นะวาวีย์ (ตัวบท • สายรายงาน • รายละเอียด)
+              </h3>
+              <div className="flex flex-wrap items-center gap-1 text-xs">
+                {(
+                  [
+                    { id: 'all', label: `ทั้งหมด (${contentStats.nawawiCount})` },
+                    { id: 'read_done', label: 'อ่านแล้ว' },
+                    { id: 'matn_done', label: 'จำตัวบทแล้ว' },
+                    {
+                      id: 'needs_sanad',
+                      label: `ขาดสายฯ/รายละเอียด (${hadithDetailStats.nawawiNeedsSanad})`,
+                    },
+                    { id: 'not_started', label: 'ยังไม่เริ่ม' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setNawawiFilter(f.id)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      nawawiFilter === f.id
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredNawawiRows.map(({ item, readDone, parts }) => {
+                const allMemorized =
+                  parts.matn === 'memorized' &&
+                  parts.sanad === 'memorized' &&
+                  parts.details === 'memorized';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => jumpToHadith('nawawi40', item.id)}
+                    className={`rounded-xl border p-3 text-left transition-colors hover:border-[var(--accent)] ${
+                      allMemorized
+                        ? 'border-[var(--gold)] bg-[var(--gold-soft)]/50'
+                        : parts.matn === 'memorized'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/40'
+                          : readDone
+                            ? 'border-[var(--accent)]/40 bg-[var(--bg-elevated)]'
+                            : 'border-[var(--border-color)] bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold tabular-nums text-[var(--accent-text)]">
+                        บทที่ {item.number}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {readDone && (
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                            ✓ อ่าน
+                          </span>
+                        )}
+                        {allMemorized && (
+                          <Award className="h-3.5 w-3.5 text-[var(--gold)]" />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-1 line-clamp-1 text-xs font-semibold text-[var(--text-primary)]">
+                      {item.titleTh}
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap gap-1 text-[10px] font-semibold">
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          parts.matn === 'memorized'
+                            ? 'bg-[var(--accent)] text-white'
+                            : parts.matn === 'learning'
+                              ? 'bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        ตัวบท
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          parts.sanad === 'memorized'
+                            ? 'bg-[var(--accent)] text-white'
+                            : parts.sanad === 'learning'
+                              ? 'bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        สายฯ
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          parts.details === 'memorized'
+                            ? 'bg-[var(--accent)] text-white'
+                            : parts.details === 'learning'
+                              ? 'bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        รายละเอียด
+                      </span>
+                    </div>
+                  </button>
                 );
               })}
             </div>

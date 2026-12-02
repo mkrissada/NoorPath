@@ -10,6 +10,7 @@ import type {
 } from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
 import { getLocalDateKey } from './storage.ts';
+import { getAthkarCanonicalKey } from './athkarGroups.ts';
 
 export const ATHKAR_STATS_STORAGE_KEY = 'noorpath:athkar-stats:v1';
 
@@ -186,6 +187,41 @@ export function syncAthkarMemoryStatusForQuranRefs(
       const refs = expandQuranRefs(it.quran_refs);
       if (refs.length > 0 && refs.every((k) => targetSet.has(k))) {
         const key = athkarItemKey(cat.id, it.id);
+        if (nextMemoryStatus[key] !== status) {
+          nextMemoryStatus[key] = status;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return changed ? { ...state, memoryStatus: nextMemoryStatus } : state;
+}
+
+/**
+ * Synchronizes memoryStatus across all identical Azkar items in other categories
+ * (e.g., Sayyidul Istighfar in sabah and masaa, or 3 Quls across 4 categories).
+ */
+export function syncAthkarMemoryStatusForSiblings(
+  state: AthkarStatsState,
+  dataset: AthkarDataset | null,
+  categoryId: string,
+  itemId: number,
+  status: AthkarMemoryStatus
+): AthkarStatsState {
+  if (!dataset) return state;
+  const cat = dataset.categories.find((c) => c.id === categoryId);
+  const item = cat?.items.find((i) => i.id === itemId);
+  if (!item) return state;
+
+  const targetCanon = getAthkarCanonicalKey(item);
+  const nextMemoryStatus = { ...state.memoryStatus };
+  let changed = false;
+
+  for (const c of dataset.categories) {
+    for (const it of c.items) {
+      if (getAthkarCanonicalKey(it) === targetCanon) {
+        const key = athkarItemKey(c.id, it.id);
         if (nextMemoryStatus[key] !== status) {
           nextMemoryStatus[key] = status;
           changed = true;

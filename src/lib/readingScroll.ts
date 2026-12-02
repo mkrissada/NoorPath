@@ -88,3 +88,13 @@ export function pickCurrentReadingAyah({
 
   return rects[0].ayah;
 }
+
+/**
+ * Shows the floating "Back to Top" button once document scroll exceeds one viewport height.
+ */
+export function shouldShowScrollToTop(
+  scrollY: number,
+  viewportHeight: number
+): boolean {
+  return viewportHeight > 0 && scrollY > viewportHeight;
+}

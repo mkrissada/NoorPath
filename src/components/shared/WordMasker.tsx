@@ -1,5 +1,7 @@
 import { Eye, EyeOff, Mic, MicOff, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { getQcfFontFamily, isQcfPageFontLoaded } from '../../lib/qcfFontLoader';
+import type { QcfGlyphWord } from '../../lib/qcfUtils';
 import type { MaskMode } from '../../types/models';
 
 interface WordMaskerProps {
@@ -9,6 +11,9 @@ interface WordMaskerProps {
   arabicFontSize: number;
   fontClassName?: string;
   quranWordIndices?: Set<number>;
+  mutedWordIndices?: Set<number>;
+  qcfWords?: QcfGlyphWord[];
+  qcfTrailingGlyph?: QcfGlyphWord | null;
   onRevealStatsChange?: (revealed: number, totalMasked: number) => void;
 }
 
@@ -52,6 +57,9 @@ export function WordMasker({
   arabicFontSize,
   fontClassName = 'font-arabic',
   quranWordIndices,
+  mutedWordIndices,
+  qcfWords,
+  qcfTrailingGlyph,
   onRevealStatsChange,
 }: WordMaskerProps) {
   const [revealedIndices, setRevealedIndices] = useState<Set<number>>(new Set());
@@ -168,6 +176,11 @@ export function WordMasker({
     rec.start();
   };
 
+  const useQcfAligned = Boolean(qcfWords && qcfWords.length === words.length);
+  const trailingReady = Boolean(
+    qcfTrailingGlyph && isQcfPageFontLoaded(qcfTrailingGlyph.page)
+  );
+
   return (
     <div className="space-y-3">
       {/* Word-by-word RTL interactive canvas */}
@@ -181,21 +194,34 @@ export function WordMasker({
           const isRevealed = !isMasked || peekAll || revealedIndices.has(idx);
           const isVoiceHit = voiceMatched.has(idx);
           const isQuranWord = Boolean(quranWordIndices?.has(idx));
+          const isMutedWord = Boolean(mutedWordIndices?.has(idx));
           const displayWord = isQuranWord
             ? word.replace(/\{/g, '﴿').replace(/\}/g, '﴾')
             : word;
+          const qcfWord = useQcfAligned ? qcfWords?.[idx] : undefined;
+          const qcfReady = Boolean(qcfWord && isQcfPageFontLoaded(qcfWord.page));
+          const qcfStyle =
+            qcfReady && qcfWord
+              ? {
+                  fontFamily: `"${getQcfFontFamily(qcfWord.page)}", "UthmanicHafs", serif`,
+                }
+              : undefined;
+          const renderedToken = qcfReady && qcfWord ? qcfWord.code : displayWord;
 
           if (!isMasked) {
             return (
               <span
                 key={idx}
+                style={qcfStyle}
                 className={`inline-flex items-center rounded-lg px-1 transition-colors ${
                   isQuranWord
                     ? 'font-arabic text-[1.1em] border border-[var(--gold)]/45 bg-[var(--gold-soft)]/55 text-[var(--accent-text)]'
-                    : ''
+                    : isMutedWord
+                      ? 'text-[var(--text-muted)]'
+                      : ''
                 } ${isVoiceHit ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : ''}`}
               >
-                {displayWord}
+                {renderedToken}
               </span>
             );
           }
@@ -207,6 +233,7 @@ export function WordMasker({
                 type="button"
                 onClick={() => toggleWord(idx)}
                 title="แตะเพื่อซ่อนคำนี้อีกครั้ง"
+                style={qcfStyle}
                 className={`inline-flex min-h-[44px] items-center rounded-xl border px-2 py-0.5 transition-all active:scale-95 ${
                   isQuranWord ? 'font-arabic text-[1.1em]' : ''
                 } ${
@@ -214,10 +241,12 @@ export function WordMasker({
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : isQuranWord
                       ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--accent-text)]'
-                      : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                      : isMutedWord
+                        ? 'border-[var(--border-color)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)]'
+                        : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
                 }`}
               >
-                {displayWord}
+                {renderedToken}
               </button>
             );
           }
@@ -231,12 +260,29 @@ export function WordMasker({
               type="button"
               onClick={() => toggleWord(idx)}
               aria-label={`เปิดคำที่ ${idx + 1}`}
-              className="inline-flex min-h-[44px] min-w-[60px] items-center justify-center rounded-xl border border-dashed border-[var(--border-color)] bg-[var(--bg-subtle)] px-3 py-1 text-[0.72em] text-[var(--text-muted)] transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95"
+              className={`inline-flex min-h-[44px] min-w-[60px] items-center justify-center rounded-xl border border-dashed px-3 py-1 text-[0.72em] text-[var(--text-muted)] transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95 ${
+                isMutedWord
+                  ? 'border-[var(--border-color)]/60 bg-[var(--bg-subtle)]/50'
+                  : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
+              }`}
             >
               {placeholder}
             </button>
           );
         })}
+        {useQcfAligned &&
+          trailingReady &&
+          qcfTrailingGlyph &&
+          (mode === 'full' || peekAll) && (
+            <span
+              className="text-[var(--ayah-marker)]"
+              style={{
+                fontFamily: `"${getQcfFontFamily(qcfTrailingGlyph.page)}", "UthmanicHafs", serif`,
+              }}
+            >
+              {qcfTrailingGlyph.code}
+            </span>
+          )}
       </div>
 
       {/* Quick controls for memorization */}

@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Clock,
   Eye,
@@ -8,14 +9,30 @@ import {
   Play,
   RefreshCw,
   Repeat,
+  ScrollText,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
-import { getSurah } from '../../lib/dataLoader';
-import type { HifzStatus, MaskMode, SurahPayload } from '../../types/models';
+import { getMushafQcfPages, getSurah } from '../../lib/dataLoader';
+import {
+  ensureQcfPageFont,
+  isQcfPageFontLoaded,
+} from '../../lib/qcfFontLoader';
+import { buildQcfAyahIndex, resolveSurahAyahQcfWords } from '../../lib/qcfUtils';
+import type {
+  HifzStatus,
+  MaskMode,
+  QcfPageData,
+  SurahPayload,
+} from '../../types/models';
 import { WordMasker } from '../shared/WordMasker';
+import { AthkarHifzPanel } from './AthkarHifzPanel';
+import { HadithHifzPanel } from './HadithHifzPanel';
+
+type HifzDomainTab = 'quran' | 'hadith' | 'athkar';
 
 const MASK_MODES: Array<{ id: MaskMode; label: string }> = [
   { id: 'full', label: 'แสดงเต็ม' },
@@ -26,7 +43,7 @@ const MASK_MODES: Array<{ id: MaskMode; label: string }> = [
 ];
 
 const HIFZ_PRESETS: Array<{ label: string; surah: number; start: number; end: number }> = [
-  { label: 'อัล-ฟาติหะฮ์ (1:1-7)', surah: 1, start: 1, end: 7 },
+  { label: 'อัล-ฟาติฮะฮ์ (1:1-7)', surah: 1, start: 1, end: 7 },
   { label: 'อายะฮ์ อัล-กุรซีย์ (2:255)', surah: 2, start: 255, end: 255 },
   { label: 'ท้ายอัล-บะเกาะเราะฮ์ (2:285-286)', surah: 2, start: 285, end: 286 },
   { label: 'อัล-มุลก์ (67:1-10)', surah: 67, start: 1, end: 10 },
@@ -58,12 +75,15 @@ export function HifzView() {
     playSurah,
   } = useAudio();
 
+  const [hifzDomain, setHifzDomain] = useState<HifzDomainTab>('quran');
   const [subTab, setSubTab] = useState<'practice' | 'dashboard'>('practice');
   const [selectedSurah, setSelectedSurah] = useState(1);
   const [startAyah, setStartAyah] = useState(1);
   const [endAyah, setEndAyah] = useState(7);
 
   const [surahData, setSurahData] = useState<SurahPayload | null>(null);
+  const [qcfPages, setQcfPages] = useState<QcfPageData[] | null>(null);
+  const [qcfFontTick, setQcfFontTick] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const [maskMode, setMaskMode] = useState<MaskMode>('cloze-50');
@@ -77,7 +97,20 @@ export function HifzView() {
   const [dashFilter, setDashFilter] = useState<'all' | 'juz30' | 'active'>('all');
 
   useEffect(() => {
+    let active = true;
+    getMushafQcfPages()
+      .then((pages) => {
+        if (active) setQcfPages(pages);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (hifzTarget) {
+      setHifzDomain('quran');
       setSubTab('practice');
       setSelectedSurah(hifzTarget.surah);
       setStartAyah(hifzTarget.startAyah);
@@ -121,6 +154,28 @@ export function HifzView() {
     return surahData.ayahs.filter((a) => a.number >= s && a.number <= e);
   }, [surahData, startAyah, endAyah]);
 
+  const qcfAyahIndex = useMemo(() => buildQcfAyahIndex(qcfPages), [qcfPages]);
+
+  useEffect(() => {
+    if (hifzDomain !== 'quran' || qcfAyahIndex.size === 0 || visibleAyahs.length === 0) {
+      return;
+    }
+    let active = true;
+    const pagesNeeded = new Set<number>();
+    for (const a of visibleAyahs) {
+      const resolved = resolveSurahAyahQcfWords(selectedSurah, a.number, qcfAyahIndex);
+      for (const p of resolved.pages) pagesNeeded.add(p);
+    }
+    const missing = Array.from(pagesNeeded).filter((p) => !isQcfPageFontLoaded(p));
+    if (missing.length === 0) return;
+    Promise.all(missing.map((p) => ensureQcfPageFont(p).catch(() => undefined))).then(() => {
+      if (active) setQcfFontTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hifzDomain, qcfAyahIndex, selectedSurah, visibleAyahs]);
+
   // Dashboard stats
   const dashboardStats = useMemo(() => {
     let memorized = 0;
@@ -129,7 +184,7 @@ export function HifzView() {
     const perSurah: Record<number, { memorized: number; learning: number; review: number }> = {};
 
     Object.entries(hifzProgress).forEach(([key, entry]) => {
-      if (key.startsWith('hadith:') || entry.status === 'none' || entry.deleted) return;
+      if (key.startsWith('hadith') || entry.status === 'none' || entry.deleted) return;
       const [sStr] = key.split(':');
       const sNum = Number(sStr);
       if (!Number.isFinite(sNum)) return;
@@ -193,47 +248,98 @@ export function HifzView() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-3 sm:px-6 py-5">
-      {/* Sub-tab header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1">
-          <button
-            type="button"
-            onClick={() => setSubTab('practice')}
-            className={`min-h-[40px] rounded-lg px-4 text-sm font-semibold transition-colors ${
-              subTab === 'practice'
-                ? 'bg-[var(--accent)] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            ฝึกท่องจำ (Hifz Studio)
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('dashboard')}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${
-              subTab === 'dashboard'
-                ? 'bg-[var(--accent)] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <BarChart3 className="h-4 w-4" />
-            ความคืบหน้า ({dashboardStats.memorized} อายะฮ์)
-          </button>
+      {/* Top-Level Domain Switcher: กุรอาน (Default) | ฮะดีษ | อัซการ */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3">
+        <div
+          className="inline-flex rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-xs"
+          role="tablist"
+          aria-label="หมวดฝึกท่องจำ"
+        >
+          {(
+            [
+              { id: 'quran', label: 'อัลกุรอาน', icon: BookOpen },
+              { id: 'hadith', label: 'ฮะดีษ', icon: ScrollText },
+              { id: 'athkar', label: 'อัซการ', icon: Sparkles },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = hifzDomain === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setHifzDomain(tab.id)}
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 sm:px-5 text-sm font-bold transition-colors ${
+                  active
+                    ? 'bg-[var(--accent)] text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Quick stats pill */}
-        <div className="flex items-center gap-2 text-xs">
-          <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 font-semibold text-[var(--accent-text)]">
-            จำแม่น: {dashboardStats.memorized}
-          </span>
-          <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-1 font-semibold text-[var(--text-primary)]">
-            กำลังท่อง: {dashboardStats.learning}
-          </span>
-          <span className="rounded-lg bg-[var(--danger-soft)] px-2.5 py-1 font-semibold text-[var(--danger)]">
-            ทบทวน: {dashboardStats.review}
-          </span>
-        </div>
+        <span className="text-xs text-[var(--text-muted)]">
+          {hifzDomain === 'quran'
+            ? 'โหมดท่องจำอัลกุรอาน (ฟอนต์มุศฮัฟ + วนลูปเสียง)'
+            : hifzDomain === 'hadith'
+              ? 'แยกท่องจำตัวบท (มัตน์) และสายรายงาน (สะนัด)'
+              : 'เน้นบทที่ใช้ร่วมหลายช่วง • คู่คล้ายเช้า–เย็น • ตลอดวัน'}
+        </span>
       </div>
+
+      {hifzDomain === 'hadith' ? (
+        <HadithHifzPanel />
+      ) : hifzDomain === 'athkar' ? (
+        <AthkarHifzPanel />
+      ) : (
+        <>
+          {/* Sub-tab header (Quran Hifz) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1">
+              <button
+                type="button"
+                onClick={() => setSubTab('practice')}
+                className={`min-h-[40px] rounded-lg px-4 text-sm font-semibold transition-colors ${
+                  subTab === 'practice'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                ฝึกท่องจำ (Hifz Studio)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('dashboard')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${
+                  subTab === 'dashboard'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <BarChart3 className="h-4 w-4" />
+                ความคืบหน้า ({dashboardStats.memorized} อายะฮ์)
+              </button>
+            </div>
+
+            {/* Quick stats pill */}
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 font-semibold text-[var(--accent-text)]">
+                จำแม่น: {dashboardStats.memorized}
+              </span>
+              <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-1 font-semibold text-[var(--text-primary)]">
+                กำลังท่อง: {dashboardStats.learning}
+              </span>
+              <span className="rounded-lg bg-[var(--danger-soft)] px-2.5 py-1 font-semibold text-[var(--danger)]">
+                ทบทวน: {dashboardStats.review}
+              </span>
+            </div>
+          </div>
 
       {subTab === 'practice' ? (
         <div className="space-y-4">
@@ -572,12 +678,31 @@ export function HifzView() {
                       </div>
                     </div>
 
-                    <WordMasker
-                      words={ayah.words}
-                      mode={maskMode}
-                      resetKey={`${selectedSurah}-${ayah.number}`}
-                      arabicFontSize={settings.arabicFontSize}
-                    />
+                    {(() => {
+                      const qcfAyah =
+                        qcfFontTick >= 0 && qcfAyahIndex.size > 0
+                          ? resolveSurahAyahQcfWords(
+                              selectedSurah,
+                              ayah.number,
+                              qcfAyahIndex
+                            )
+                          : null;
+                      const qcfReady = Boolean(
+                        qcfAyah &&
+                          qcfAyah.nonEndWords.length === ayah.words.length &&
+                          qcfAyah.pages.every((p) => isQcfPageFontLoaded(p))
+                      );
+                      return (
+                        <WordMasker
+                          words={ayah.words}
+                          mode={maskMode}
+                          resetKey={`${selectedSurah}-${ayah.number}`}
+                          arabicFontSize={settings.arabicFontSize}
+                          qcfWords={qcfReady ? qcfAyah?.nonEndWords : undefined}
+                          qcfTrailingGlyph={qcfReady ? qcfAyah?.trailingEndGlyph : null}
+                        />
+                      );
+                    })()}
 
                     {/* Thai translation (tap to peek if hidden) */}
                     <div className="mt-3">
@@ -721,6 +846,8 @@ export function HifzView() {
             })}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

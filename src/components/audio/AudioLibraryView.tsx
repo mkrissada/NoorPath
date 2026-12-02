@@ -10,6 +10,8 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { parseSurahAyahQuery } from '../../lib/surahSearch';
+import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 
 export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
   const { surahsIndex, settings, updateSettings, jumpToReader } = useApp();
@@ -42,6 +44,11 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
   const coveredCount = sheikhManifest?.coveredSurahsCount ?? 0;
   const totalTracks = sheikhManifest?.totalTracksCount ?? 0;
   const missingCount = Math.max(0, 114 - coveredCount);
+
+  const surahAyahLookup = useMemo(
+    () => parseSurahAyahQuery(searchQuery, surahsIndex),
+    [searchQuery, surahsIndex]
+  );
 
   const filteredSurahs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -185,7 +192,14 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ค้นหาซูเราะฮ์ในคลังเสียง (ไทย / อังกฤษ / อาหรับ / เลข)..."
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && surahAyahLookup.kind === 'valid') {
+                e.preventDefault();
+                jumpToReader(surahAyahLookup.surah.number, surahAyahLookup.ayah);
+                setSearchQuery('');
+              }
+            }}
+            placeholder="ค้นหาซูเราะฮ์ในคลังเสียง หรือ ซูเราะฮ์:อายะฮ์ (เช่น 2:285)..."
             className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] py-2.5 pl-9 pr-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
@@ -228,6 +242,16 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
       </div>
+
+      {surahAyahLookup.kind !== 'none' && (
+        <SurahAyahJumpCard
+          lookup={surahAyahLookup}
+          onJumpToQuran={(surah, ayah) => {
+            jumpToReader(surah, ayah);
+            setSearchQuery('');
+          }}
+        />
+      )}
 
       {/* Surahs Audio Grid */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

@@ -180,17 +180,20 @@ test('DashboardView uses renamed tabs and isolates Juz/Surah details to Quran se
   const src = fs.readFileSync(viewPath, 'utf-8');
 
   assert.match(src, /id:\s*'overview',\s*label:\s*'ภาพรวม'/);
+  assert.match(src, /id:\s*'quran',\s*label:\s*'อัลกุรอาน'/);
+  assert.match(src, /id:\s*'hadith',\s*label:\s*'ฮะดีษ'/);
   assert.match(src, /id:\s*'athkar',\s*label:\s*'อัซการ'/);
   assert.doesNotMatch(src, /ภาพรวมทั้งหมด/);
   assert.doesNotMatch(src, /อัซการ & การท่องจำ/);
 
   const overviewIdx = src.indexOf("{segment === 'overview' && (");
+  const hadithIdx = src.indexOf("{segment === 'hadith' && (");
   const quranIdx = src.indexOf("{segment === 'quran' && (");
   const juzIdx = src.indexOf('<JuzVisualChart');
   const surahIdx = src.indexOf('แผนภาพ 114 ซูเราะฮ์');
   const calIdx = src.indexOf('<ActivityCalendarCard');
 
-  assert.ok(overviewIdx >= 0 && quranIdx > overviewIdx);
+  assert.ok(overviewIdx >= 0 && hadithIdx > overviewIdx && quranIdx > hadithIdx);
   assert.ok(calIdx > overviewIdx && calIdx < quranIdx);
   assert.ok(juzIdx > quranIdx);
   assert.ok(surahIdx > quranIdx);

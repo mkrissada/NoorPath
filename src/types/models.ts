@@ -167,6 +167,14 @@ export interface HadeethEncIndexItem {
   previewTh: string;
 }
 
+export interface QcfWordSlice {
+  surah: number;
+  ayah: number;
+  startWord: number;
+  endWord: number;
+  includeEnd?: boolean;
+}
+
 export interface AthkarItem {
   id: number;
   title_th?: string;
@@ -179,6 +187,7 @@ export interface AthkarItem {
   reference?: string;
   is_quran?: boolean;
   quran_refs?: AyahRangeSegment[];
+  qcf_slices?: QcfWordSlice[];
 }
 
 export interface AthkarCategory {
