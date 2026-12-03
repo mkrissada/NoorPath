@@ -7,7 +7,12 @@ import React, {
   useState,
 } from 'react';
 import { bookmarkCoversAyah } from '../lib/bookmarks';
-import { AWAMM_SEED_VERSION, applyBuiltInAwammSeed } from '../lib/awammSeed';
+import {
+  AWAMM_SEED_VERSION,
+  HADITH_IMAN_SERIES_ID,
+  KABAIR_SERIES_ID,
+  applyBuiltInAwammSeed,
+} from '../lib/awammSeed';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
 import {
   ensureDefaultSavingsGoals,
@@ -45,6 +50,7 @@ import {
   saveSavingsGoals,
   saveSettings,
   saveSyncConfig,
+  saveSyncTombstones,
   sortAwammEntries,
   sortDonationEntries,
 } from '../lib/storage';
@@ -268,9 +274,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     tombstones: loadSyncTombstones(),
   };
 
+const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
+
   const syncInFlightRef = useRef(false);
   const queuedFullSyncRef = useRef<Array<(res: SyncRunResult) => void>>([]);
   const syncTimerRef = useRef<number | null>(null);
+  const pendingSeedRestoreRef = useRef<boolean>(loadAwammSeedVersion() !== AWAMM_SEED_VERSION);
 
   const exitFullscreen = useCallback(() => {
     setIsFullscreen(false);
@@ -409,10 +418,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           stateChanged = stateChanged || remerged.changed;
         }
 
+        const shouldForceV7Restore = pendingSeedRestoreRef.current;
         const seeded = applyBuiltInAwammSeed(
           mergedState.awammEntries ?? [],
-          mergedState.tombstones
+          mergedState.tombstones,
+          shouldForceV7Restore ? { restoreIds: V7_RESTORE_IDS } : undefined
         );
+        if (seeded.clearedTombstoneKeys.length > 0) {
+          const nextTombstones = { ...mergedState.tombstones };
+          for (const k of seeded.clearedTombstoneKeys) {
+            delete nextTombstones[k];
+          }
+          mergedState = { ...mergedState, tombstones: nextTombstones };
+          saveSyncTombstones(nextTombstones);
+        }
         if (seeded.changedEntries.length > 0) {
           mergedState = { ...mergedState, awammEntries: seeded.entries };
           stateChanged = true;
@@ -421,6 +440,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               makeAwammRecord(entry.id, entry, syncConfigRef.current.deviceId, entry.updatedAt)
             )
           );
+          if (syncConfigRef.current.enabled && syncConfigRef.current.autoSync) {
+            if (syncTimerRef.current !== null) {
+              window.clearTimeout(syncTimerRef.current);
+            }
+            syncTimerRef.current = window.setTimeout(() => {
+              syncTimerRef.current = null;
+              void syncNow();
+            }, 1500);
+          }
+        }
+        if (shouldForceV7Restore) {
+          pendingSeedRestoreRef.current = false;
+          saveAwammSeedVersion(AWAMM_SEED_VERSION);
         }
 
         localStateRef.current = mergedState;
@@ -508,13 +540,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [syncNow]
   );
 
-  // One-shot built-in Awamm+ seed import (before auto-sync)
+  // One-shot built-in Awamm+ seed import & v7 targeted recovery (before auto-sync)
   useEffect(() => {
     if (loadAwammSeedVersion() === AWAMM_SEED_VERSION) return;
     const currentEntries = loadAwammEntries();
     const tombstones = loadSyncTombstones();
-    const { entries, changedEntries } = applyBuiltInAwammSeed(currentEntries, tombstones);
-    saveAwammSeedVersion(AWAMM_SEED_VERSION);
+    const { entries, changedEntries, clearedTombstoneKeys } = applyBuiltInAwammSeed(
+      currentEntries,
+      tombstones,
+      { restoreIds: V7_RESTORE_IDS }
+    );
+    if (clearedTombstoneKeys.length > 0) {
+      const nextTombstones = { ...tombstones };
+      for (const k of clearedTombstoneKeys) {
+        delete nextTombstones[k];
+      }
+      saveSyncTombstones(nextTombstones);
+      localStateRef.current = { ...localStateRef.current, tombstones: nextTombstones };
+    }
     if (changedEntries.length > 0) {
       setAwammEntries(entries);
       saveAwammEntries(entries);
@@ -528,6 +571,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         pendingCount: Object.keys(loadSyncOutbox()).length,
       }));
+    }
+    const cfg = syncConfigRef.current;
+    if (!cfg.enabled || !cfg.webAppUrl.trim() || !cfg.token.trim()) {
+      pendingSeedRestoreRef.current = false;
+      saveAwammSeedVersion(AWAMM_SEED_VERSION);
     }
   }, []);
 

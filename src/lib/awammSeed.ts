@@ -30,7 +30,7 @@ export {
   splitMinutesAcrossDates,
 };
 
-export const AWAMM_SEED_VERSION = 'awamm-series-seed-v6';
+export const AWAMM_SEED_VERSION = 'awamm-series-seed-v7';
 export const HADITH_IMAN_SERIES_ID = 'awamm-series-hadith-iman-74';
 export const KABAIR_SERIES_ID = 'awamm-series-kabair-44';
 
@@ -255,17 +255,30 @@ const BUILTIN_SERIES_SEEDS: Array<{ seed: AwammEntry; matchTitleKeyword: string 
   { seed: HFC_GENERAL_SEED, matchTitleKeyword: 'Halal Fried Chicken' },
 ];
 
+export interface ApplyBuiltInAwammSeedOptions {
+  restoreIds?: string[];
+}
+
 export function applyBuiltInAwammSeed(
   existingEntries: AwammEntry[],
-  tombstones: Record<string, number>
-): { entries: AwammEntry[]; changedEntries: AwammEntry[]; changedEntry: AwammEntry | null } {
+  tombstones: Record<string, number>,
+  options?: ApplyBuiltInAwammSeedOptions
+): {
+  entries: AwammEntry[];
+  changedEntries: AwammEntry[];
+  changedEntry: AwammEntry | null;
+  clearedTombstoneKeys: string[];
+} {
   const now = Date.now();
   let nextEntries = [...existingEntries];
   const changedEntries: AwammEntry[] = [];
+  const clearedTombstoneKeys: string[] = [];
 
   for (const { seed, matchTitleKeyword } of BUILTIN_SERIES_SEEDS) {
     const seedKey = `awamm:${seed.id}`;
-    if ((tombstones[seedKey] ?? 0) > 0) {
+    const tombstoneTs = tombstones[seedKey] ?? 0;
+    const forceRestore = Boolean(options?.restoreIds?.includes(seed.id));
+    if (tombstoneTs > 0 && !forceRestore) {
       continue;
     }
 
@@ -318,9 +331,10 @@ export function applyBuiltInAwammSeed(
       });
 
       const isExactSeedId = existing.id === seed.id;
-      const missingEps = isExactSeedId
-        ? []
-        : seedEps.filter((ep) => !existingNums.has(ep.episodeNumber));
+      const missingEps =
+        isExactSeedId && existingEps.length > 0
+          ? []
+          : seedEps.filter((ep) => !existingNums.has(ep.episodeNumber));
       const needsTotalEpisodes = Boolean(seed.totalEpisodes && !existing.totalEpisodes);
       const needsSource = Boolean(seed.source && !existing.source);
 
@@ -330,6 +344,9 @@ export function applyBuiltInAwammSeed(
         !needsTotalEpisodes &&
         !needsSource
       ) {
+        if (tombstoneTs > 0 && forceRestore) {
+          clearedTombstoneKeys.push(seedKey);
+        }
         continue;
       }
 
@@ -349,18 +366,24 @@ export function applyBuiltInAwammSeed(
         studiedEpisodes: mergedEpisodes,
         durationMinutes: epMins > 0 ? epMins : existing.durationMinutes,
         date: latestDate,
-        updatedAt: Math.max(now, (existing.updatedAt ?? 0) + 1),
+        updatedAt: Math.max(now, (existing.updatedAt ?? 0) + 1, tombstoneTs + 1),
       };
 
       nextEntries = nextEntries.map((e, i) => (i === matchingIdx ? updatedEntry : e));
       changedEntries.push(updatedEntry);
+      if (tombstoneTs > 0) {
+        clearedTombstoneKeys.push(seedKey);
+      }
     } else {
       const freshSeed: AwammEntry = {
         ...seed,
-        updatedAt: Math.max(seed.updatedAt, now),
+        updatedAt: Math.max(seed.updatedAt, now, tombstoneTs + 1),
       };
       nextEntries = [freshSeed, ...nextEntries];
       changedEntries.push(freshSeed);
+      if (tombstoneTs > 0) {
+        clearedTombstoneKeys.push(seedKey);
+      }
     }
   }
 
@@ -369,5 +392,6 @@ export function applyBuiltInAwammSeed(
     entries: sorted,
     changedEntries,
     changedEntry: changedEntries[0] ?? null,
+    clearedTombstoneKeys,
   };
 }

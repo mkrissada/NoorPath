@@ -395,7 +395,7 @@ test('Online course 74-episode tracking normalizes episodes, formats ranges, sum
 });
 
 test('Built-in series seeds import Hadith Iman (74 eps), Al-Kabair (44 eps), and 5 HFC groups (51 videos)', () => {
-  assert.equal(AWAMM_SEED_VERSION, 'awamm-series-seed-v6');
+  assert.equal(AWAMM_SEED_VERSION, 'awamm-series-seed-v7');
   const beforeSeedTs = Date.now();
   const freshSeedResult = applyBuiltInAwammSeed([], {});
   assert.equal(freshSeedResult.changedEntries.length, 7);
@@ -702,6 +702,64 @@ test('Built-in series seeds import Hadith Iman (74 eps), Al-Kabair (44 eps), and
     false
   );
   assert.ok(healedIman.updatedAt > (remoteMerged.next.awammEntries?.[0]?.updatedAt ?? 0));
+
+  // Zero-episode self-healing: when older cached bundle stripped all episodes (studiedEpisodes: [])
+  // on exact built-in series IDs, applyBuiltInAwammSeed restores all 8 / 11 episodes
+  const strippedIman: AwammEntry = {
+    ...HADITH_IMAN_SERIES_SEED,
+    studiedEpisodes: [],
+    updatedAt: 5000,
+  };
+  const strippedKabair: AwammEntry = {
+    ...KABAIR_SERIES_SEED,
+    studiedEpisodes: [],
+    updatedAt: 5000,
+  };
+  const selfHealed = applyBuiltInAwammSeed(
+    [
+      strippedIman,
+      strippedKabair,
+      HFC_ONLYONETRUTH_SEED,
+      HFC_YASALAM_SEED,
+      HFC_FREEZETHETRUTH_SEED,
+      HFC_PIYASALAFI_SEED,
+      HFC_GENERAL_SEED,
+    ],
+    {}
+  );
+  const restoredIman = selfHealed.entries.find((e) => e.id === HADITH_IMAN_SERIES_ID)!;
+  const restoredKabair = selfHealed.entries.find((e) => e.id === KABAIR_SERIES_ID)!;
+  assert.equal(restoredIman.studiedEpisodes?.length, 8);
+  assert.equal(restoredIman.studiedEpisodes?.[0]?.clipDurationHms, '02:21:48');
+  assert.ok(restoredIman.updatedAt > strippedIman.updatedAt);
+  assert.equal(restoredKabair.studiedEpisodes?.length, 11);
+  assert.equal(restoredKabair.studiedEpisodes?.[0]?.clipDurationHms, '03:17:45');
+  assert.ok(restoredKabair.updatedAt > strippedKabair.updatedAt);
+
+  // Targeted one-shot tombstone recovery via restoreIds beats prior deletion tombstones
+  // while still respecting tombstones on unrelated series
+  const futureTombstone = Date.now() + 60_000;
+  const targetedRecovery = applyBuiltInAwammSeed(
+    [HFC_PIYASALAFI_SEED],
+    {
+      [`awamm:${HADITH_IMAN_SERIES_ID}`]: futureTombstone,
+      [`awamm:${KABAIR_SERIES_ID}`]: futureTombstone,
+      [`awamm:${HFC_ONLYONETRUTH_ID}`]: futureTombstone,
+    },
+    { restoreIds: [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID] }
+  );
+  assert.ok(targetedRecovery.entries.some((e) => e.id === HADITH_IMAN_SERIES_ID));
+  assert.ok(targetedRecovery.entries.some((e) => e.id === KABAIR_SERIES_ID));
+  assert.equal(
+    targetedRecovery.entries.some((e) => e.id === HFC_ONLYONETRUTH_ID),
+    false
+  );
+  assert.deepEqual(targetedRecovery.clearedTombstoneKeys.sort(), [
+    `awamm:${HADITH_IMAN_SERIES_ID}`,
+    `awamm:${KABAIR_SERIES_ID}`,
+  ]);
+  const recoveredIman = targetedRecovery.entries.find((e) => e.id === HADITH_IMAN_SERIES_ID)!;
+  assert.ok(recoveredIman.updatedAt > futureTombstone);
 });
 
 test('clipDurationMinutes stays independent from rewatched sessions through normalization, backup, and LWW sync', () => {
