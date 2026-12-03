@@ -368,6 +368,76 @@ const VALID_AWAMM_CATEGORIES: AwammCategory[] = [
   'other',
 ];
 
+function formatSecondsToHms(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function normalizeDurationHms(input?: string | number | null): string | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return undefined;
+    const totalSeconds = Math.round(input * 60);
+    return totalSeconds > 0 ? formatSecondsToHms(totalSeconds) : undefined;
+  }
+  if (typeof input !== 'string') return undefined;
+  const trimmed = input.trim();
+  if (!trimmed) return undefined;
+
+  const hmsMatch = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(trimmed);
+  if (hmsMatch) {
+    const h = Number(hmsMatch[1]);
+    const m = Number(hmsMatch[2]);
+    const s = Number(hmsMatch[3]);
+    if (m >= 60 || s >= 60) return undefined;
+    const totalSeconds = h * 3600 + m * 60 + s;
+    return totalSeconds > 0 ? formatSecondsToHms(totalSeconds) : undefined;
+  }
+
+  const msMatch = /^(\d{1,3}):(\d{1,2})$/.exec(trimmed);
+  if (msMatch) {
+    const m = Number(msMatch[1]);
+    const s = Number(msMatch[2]);
+    if (s >= 60) return undefined;
+    const totalSeconds = m * 60 + s;
+    return totalSeconds > 0 ? formatSecondsToHms(totalSeconds) : undefined;
+  }
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const mins = Number(trimmed);
+    if (!Number.isFinite(mins) || mins <= 0) return undefined;
+    const totalSeconds = Math.round(mins * 60);
+    return totalSeconds > 0 ? formatSecondsToHms(totalSeconds) : undefined;
+  }
+
+  return undefined;
+}
+
+export function parseDurationToMinutes(input?: string | number | null): number | undefined {
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return undefined;
+    const totalSeconds = Math.round(input * 60);
+    return totalSeconds > 0 ? Math.max(1, Math.round(totalSeconds / 60)) : undefined;
+  }
+  const normalized = normalizeDurationHms(input);
+  if (!normalized) return undefined;
+  const [hStr, mStr, sStr] = normalized.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  const s = Number(sStr);
+  return Math.max(1, Math.round(h * 60 + m + s / 60));
+}
+
+export function formatMinutesToHms(minutes?: number): string {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes)) return '';
+  const rounded = Math.round(minutes);
+  if (rounded < 1) return '';
+  return formatSecondsToHms(rounded * 60);
+}
+
 export function sortAwammEntries(entries: AwammEntry[]): AwammEntry[] {
   return [...entries].sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
@@ -390,6 +460,19 @@ export function normalizeAwammEpisodes(raw: unknown): AwammEpisodeItem[] {
     const clean: AwammEpisodeItem = { episodeNumber: num };
     if (typeof ep.title === 'string' && ep.title.trim()) {
       clean.title = ep.title.trim();
+    }
+    const cleanClipHms = normalizeDurationHms(ep.clipDurationHms);
+    if (cleanClipHms) {
+      clean.clipDurationHms = cleanClipHms;
+    }
+    if (
+      typeof ep.clipDurationMinutes === 'number' &&
+      Number.isFinite(ep.clipDurationMinutes) &&
+      ep.clipDurationMinutes > 0
+    ) {
+      clean.clipDurationMinutes = Math.round(ep.clipDurationMinutes);
+    } else if (cleanClipHms) {
+      clean.clipDurationMinutes = parseDurationToMinutes(cleanClipHms);
     }
     if (
       typeof ep.durationMinutes === 'number' &&
@@ -474,6 +557,19 @@ export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
     };
     if (typeof e.source === 'string' && e.source.trim()) {
       clean.source = e.source.trim();
+    }
+    const cleanEntryClipHms = normalizeDurationHms(e.clipDurationHms);
+    if (cleanEntryClipHms) {
+      clean.clipDurationHms = cleanEntryClipHms;
+    }
+    if (
+      typeof e.clipDurationMinutes === 'number' &&
+      Number.isFinite(e.clipDurationMinutes) &&
+      e.clipDurationMinutes > 0
+    ) {
+      clean.clipDurationMinutes = Math.round(e.clipDurationMinutes);
+    } else if (cleanEntryClipHms) {
+      clean.clipDurationMinutes = parseDurationToMinutes(cleanEntryClipHms);
     }
     if (
       typeof e.durationMinutes === 'number' &&

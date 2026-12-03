@@ -32,9 +32,12 @@ import {
   computeCourseProgressPercent,
   formatDurationTh,
   formatEpisodeRanges,
+  formatMinutesToHms,
   getEffectiveAwammMinutes,
   getEffectiveEpisodeMinutes,
   getNextUnstudiedEpisode,
+  normalizeDurationHms,
+  parseDurationToMinutes,
   parseEpisodeSelection,
 } from '../../lib/awammStats';
 import { computeDonationSummary, formatBaht } from '../../lib/donationStats';
@@ -85,13 +88,65 @@ function rebalanceSessionDrafts(rows: SessionDraft[]): SessionDraft[] {
   return split.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) }));
 }
 
+function EpisodeLengthBadges({
+  clipDurationHms,
+  clipDurationMinutes,
+  studiedMinutes,
+}: {
+  clipDurationHms?: string;
+  clipDurationMinutes?: number;
+  studiedMinutes: number;
+}) {
+  const clipMins =
+    (typeof clipDurationMinutes === 'number' && clipDurationMinutes > 0
+      ? clipDurationMinutes
+      : 0) || (parseDurationToMinutes(clipDurationHms) ?? 0);
+  const clipHmsLabel =
+    normalizeDurationHms(clipDurationHms) || (clipMins > 0 ? formatMinutesToHms(clipMins) : '');
+
+  if (!clipHmsLabel && studiedMinutes <= 0) return null;
+
+  let studiedLabel = '';
+  if (studiedMinutes > 0) {
+    if (clipMins > 0) {
+      if (studiedMinutes > clipMins) {
+        studiedLabel = `ศึกษา/ทบทวน ${formatDurationTh(studiedMinutes)}`;
+      } else if (studiedMinutes < clipMins) {
+        const pct = Math.round((studiedMinutes / clipMins) * 100);
+        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)} (${pct}%)`;
+      } else {
+        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)}`;
+      }
+    } else {
+      studiedLabel = formatDurationTh(studiedMinutes);
+    }
+  }
+
+  return (
+    <>
+      {clipHmsLabel && (
+        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+          ความยาวเต็ม {clipHmsLabel}
+        </span>
+      )}
+      {studiedLabel && (
+        <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+          {studiedLabel}
+        </span>
+      )}
+    </>
+  );
+}
+
 function SessionDraftsEditor({
   drafts,
   onChange,
+  clipDurationMinutes,
   compact = false,
 }: {
   drafts: SessionDraft[];
   onChange: (next: SessionDraft[]) => void;
+  clipDurationMinutes?: number;
   compact?: boolean;
 }) {
   const inputHeight = compact ? 'min-h-[32px]' : 'min-h-[36px]';
@@ -99,6 +154,12 @@ function SessionDraftsEditor({
     (sum, r) => sum + Math.max(0, Math.round(Number(r.minutes) || 0)),
     0
   );
+  const validClipMins =
+    typeof clipDurationMinutes === 'number' &&
+    Number.isFinite(clipDurationMinutes) &&
+    clipDurationMinutes > 0
+      ? Math.round(clipDurationMinutes)
+      : 0;
 
   return (
     <div className="space-y-1.5 rounded-lg border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/60 p-2">
@@ -107,7 +168,23 @@ function SessionDraftsEditor({
           วันที่ศึกษา & เวลา (แยกหลายวันได้
           {totalDraftMinutes > 0 ? ` • รวม ${formatDurationTh(totalDraftMinutes)}` : ''})
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          {validClipMins > 0 && drafts.length >= 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                const validDates = drafts
+                  .map((d) => d.date)
+                  .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+                const targetDates = validDates.length > 0 ? validDates : [getLocalDateKey()];
+                const split = splitMinutesAcrossDates(validClipMins, targetDates);
+                onChange(split.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) })));
+              }}
+              className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+            >
+              เฉลี่ยจากความยาวเต็ม
+            </button>
+          )}
           {drafts.length >= 2 && totalDraftMinutes > 0 && (
             <button
               type="button"
@@ -203,10 +280,12 @@ export function AwammView() {
   const [totalPagesInput, setTotalPagesInput] = useState<string>('');
 
   // Online course / series episode tracking fields (for category === 'online_study')
+  const [clipDurationInput, setClipDurationInput] = useState<string>('');
   const [totalEpisodesInput, setTotalEpisodesInput] = useState<string>('');
   const [studiedEpisodes, setStudiedEpisodes] = useState<AwammEpisodeItem[]>([]);
   const [epNumberInput, setEpNumberInput] = useState<string>('1');
   const [epTitleInput, setEpTitleInput] = useState<string>('');
+  const [epClipDurationInput, setEpClipDurationInput] = useState<string>('');
   const [epSessions, setEpSessions] = useState<SessionDraft[]>(() => [
     { date: getLocalDateKey(), minutes: '' },
   ]);
@@ -221,6 +300,7 @@ export function AwammView() {
   const [quickEpisodeEntryId, setQuickEpisodeEntryId] = useState<string | null>(null);
   const [quickEpNum, setQuickEpNum] = useState<string>('1');
   const [quickEpTitle, setQuickEpTitle] = useState<string>('');
+  const [quickEpClipMinutes, setQuickEpClipMinutes] = useState<string>('');
   const [quickEpSessions, setQuickEpSessions] = useState<SessionDraft[]>(() => [
     { date: getLocalDateKey(), minutes: '' },
   ]);
@@ -318,10 +398,12 @@ export function AwammView() {
     setTagsInput('');
     setPagesReadInput('');
     setTotalPagesInput('');
+    setClipDurationInput('');
     setTotalEpisodesInput('');
     setStudiedEpisodes([]);
     setEpNumberInput('1');
     setEpTitleInput('');
+    setEpClipDurationInput('');
     setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
     setEpNoteInput('');
     setEpBulkInput('');
@@ -348,11 +430,13 @@ export function AwammView() {
     setTagsInput(entry.tags?.join(', ') ?? '');
     setPagesReadInput(entry.pagesRead ? String(entry.pagesRead) : '');
     setTotalPagesInput(entry.totalPages ? String(entry.totalPages) : '');
+    setClipDurationInput(entry.clipDurationHms || formatMinutesToHms(entry.clipDurationMinutes));
     setTotalEpisodesInput(entry.totalEpisodes ? String(entry.totalEpisodes) : '');
     const eps = entry.studiedEpisodes ? [...entry.studiedEpisodes] : [];
     setStudiedEpisodes(eps);
     setEpNumberInput(String(getNextUnstudiedEpisode(eps, entry.totalEpisodes)));
     setEpTitleInput('');
+    setEpClipDurationInput('');
     setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
     setEpNoteInput('');
     setEpBulkInput('');
@@ -384,7 +468,8 @@ export function AwammView() {
     epNum: number,
     epTitle: string,
     drafts: SessionDraft[],
-    epNote: string
+    epNote: string,
+    epClipInput?: string
   ): AwammEpisodeItem => {
     const validSessions = drafts
       .filter(
@@ -398,6 +483,8 @@ export function AwammView() {
     const fallbackDate =
       drafts.find((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date))?.date ?? getLocalDateKey();
     const totalMins = validSessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const cleanClipHms = normalizeDurationHms(epClipInput);
+    const clipMinsNum = parseDurationToMinutes(cleanClipHms ?? epClipInput) ?? 0;
     const latestDate =
       validSessions.length > 0
         ? validSessions.reduce((max, s) => (s.date > max ? s.date : max), validSessions[0].date)
@@ -406,6 +493,8 @@ export function AwammView() {
     return {
       episodeNumber: epNum,
       ...(epTitle.trim() ? { title: epTitle.trim() } : {}),
+      ...(cleanClipHms ? { clipDurationHms: cleanClipHms } : {}),
+      ...(clipMinsNum > 0 ? { clipDurationMinutes: clipMinsNum } : {}),
       ...(totalMins > 0 ? { durationMinutes: totalMins } : {}),
       studiedDate: latestDate,
       ...(validSessions.length > 0 ? { sessions: validSessions } : {}),
@@ -417,7 +506,13 @@ export function AwammView() {
     const epNum = Math.floor(Number(epNumberInput));
     if (!Number.isFinite(epNum) || epNum < 1) return;
     const totalEps = Math.floor(Number(totalEpisodesInput)) || undefined;
-    const item = buildEpisodeFromDrafts(epNum, epTitleInput, epSessions, epNoteInput);
+    const item = buildEpisodeFromDrafts(
+      epNum,
+      epTitleInput,
+      epSessions,
+      epNoteInput,
+      epClipDurationInput
+    );
     const next = normalizeAwammEpisodes([
       ...studiedEpisodes.filter((ep) => ep.episodeNumber !== epNum),
       item,
@@ -425,6 +520,7 @@ export function AwammView() {
     setStudiedEpisodes(next);
     setEpNumberInput(String(getNextUnstudiedEpisode(next, totalEps)));
     setEpTitleInput('');
+    setEpClipDurationInput('');
     setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
     setEpNoteInput('');
   };
@@ -473,6 +569,7 @@ export function AwammView() {
   const handleEditFormEpisode = (ep: AwammEpisodeItem) => {
     setEpNumberInput(String(ep.episodeNumber));
     setEpTitleInput(ep.title ?? '');
+    setEpClipDurationInput(ep.clipDurationHms || formatMinutesToHms(ep.clipDurationMinutes));
     if (ep.sessions && ep.sessions.length > 0) {
       setEpSessions(ep.sessions.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) })));
     } else {
@@ -530,6 +627,7 @@ export function AwammView() {
     if (ep) {
       setQuickEpNum(String(ep.episodeNumber));
       setQuickEpTitle(ep.title ?? '');
+      setQuickEpClipMinutes(ep.clipDurationHms || formatMinutesToHms(ep.clipDurationMinutes));
       if (ep.sessions && ep.sessions.length > 0) {
         setQuickEpSessions(
           ep.sessions.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) }))
@@ -547,6 +645,7 @@ export function AwammView() {
       const nextNum = getNextUnstudiedEpisode(entry.studiedEpisodes, entry.totalEpisodes);
       setQuickEpNum(String(nextNum));
       setQuickEpTitle('');
+      setQuickEpClipMinutes('');
       setQuickEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
       setQuickEpNote('');
     }
@@ -555,7 +654,13 @@ export function AwammView() {
   const handleSaveCardQuickEpisode = (entry: AwammEntry) => {
     const epNum = Math.floor(Number(quickEpNum));
     if (!Number.isFinite(epNum) || epNum < 1) return;
-    const item = buildEpisodeFromDrafts(epNum, quickEpTitle, quickEpSessions, quickEpNote);
+    const item = buildEpisodeFromDrafts(
+      epNum,
+      quickEpTitle,
+      quickEpSessions,
+      quickEpNote,
+      quickEpClipMinutes
+    );
     const nextEpisodes = normalizeAwammEpisodes([
       ...(entry.studiedEpisodes ?? []).filter((ep) => ep.episodeNumber !== epNum),
       item,
@@ -630,6 +735,12 @@ export function AwammView() {
       category === 'online_study' && studiedEpisodes.length > 0
         ? normalizeAwammEpisodes(studiedEpisodes)
         : undefined;
+    const cleanClipDurationHms =
+      category === 'online_study' ? normalizeDurationHms(clipDurationInput) : undefined;
+    const clipDurationNum =
+      category === 'online_study'
+        ? parseDurationToMinutes(cleanClipDurationHms ?? clipDurationInput)
+        : undefined;
     const resolvedDuration =
       category === 'book_reading'
         ? undefined
@@ -645,6 +756,8 @@ export function AwammView() {
       category,
       title: entryTitle,
       source: source.trim() || undefined,
+      clipDurationHms: cleanClipDurationHms,
+      clipDurationMinutes: clipDurationNum,
       durationMinutes: resolvedDuration,
       pagesRead: category === 'book_reading' && pagesReadNum > 0 ? pagesReadNum : undefined,
       totalPages: category === 'book_reading' && totalPagesNum > 0 ? totalPagesNum : undefined,
@@ -788,7 +901,15 @@ export function AwammView() {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-12">
-            <div className={category === 'book_reading' ? 'sm:col-span-8' : 'sm:col-span-6'}>
+            <div
+              className={
+                category === 'book_reading'
+                  ? 'sm:col-span-8'
+                  : category === 'online_study'
+                    ? 'sm:col-span-7'
+                    : 'sm:col-span-6'
+              }
+            >
               <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
                 {category === 'book_reading'
                   ? 'ชื่อหนังสือ / ตำรา *'
@@ -812,7 +933,15 @@ export function AwammView() {
               />
             </div>
 
-            <div className={category === 'book_reading' ? 'sm:col-span-4' : 'sm:col-span-3'}>
+            <div
+              className={
+                category === 'book_reading'
+                  ? 'sm:col-span-4'
+                  : category === 'online_study'
+                    ? 'sm:col-span-5'
+                    : 'sm:col-span-3'
+              }
+            >
               <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
                 {category === 'book_reading' || category === 'online_study'
                   ? 'วันที่บันทึกล่าสุด'
@@ -826,10 +955,10 @@ export function AwammView() {
               />
             </div>
 
-            {category !== 'book_reading' && (
+            {category !== 'book_reading' && category !== 'online_study' && (
               <div className="sm:col-span-3">
                 <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-                  {category === 'online_study' ? 'เวลารวม (นาที, ไม่บังคับ)' : 'ระยะเวลา (นาที)'}
+                  ระยะเวลา (นาที)
                 </label>
                 <input
                   type="number"
@@ -837,21 +966,63 @@ export function AwammView() {
                   max={10000}
                   value={durationInput}
                   onChange={(e) => setDurationInput(e.target.value)}
-                  placeholder={
-                    category === 'online_study' && formEpisodeDurationSum > 0
-                      ? String(formEpisodeDurationSum)
-                      : 'เช่น 45'
-                  }
+                  placeholder="เช่น 45"
                   className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
-                {category === 'online_study' && formEpisodeDurationSum > 0 && (
-                  <div className="mt-1 text-[11px] font-medium text-[var(--accent-text)]">
-                    รวมอัตโนมัติจากรายตอน: {formatDurationTh(formEpisodeDurationSum)}
-                  </div>
-                )}
               </div>
             )}
           </div>
+
+          {category === 'online_study' && (() => {
+            const clipMinsPreview = parseDurationToMinutes(clipDurationInput) ?? 0;
+            return (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                      ความยาวเต็มคลิป (hh:mm:ss, ไม่บังคับ)
+                    </label>
+                    {clipMinsPreview > 0 && (
+                      <span className="text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
+                        = {clipMinsPreview} นาที ({formatDurationTh(clipMinsPreview)})
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={clipDurationInput}
+                    onChange={(e) => setClipDurationInput(e.target.value)}
+                    placeholder="hh:mm:ss เช่น 02:21:48"
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                    เวลาที่ศึกษา/ทบทวนรวม (นาที, ไม่บังคับ)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={durationInput}
+                    onChange={(e) => setDurationInput(e.target.value)}
+                    placeholder={
+                      formEpisodeDurationSum > 0
+                        ? String(formEpisodeDurationSum)
+                        : 'เช่น 60'
+                    }
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {formEpisodeDurationSum > 0 && (
+                    <div className="mt-1 text-[11px] font-medium text-[var(--accent-text)]">
+                      รวมอัตโนมัติจากรายตอน: {formatDurationTh(formEpisodeDurationSum)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {category !== 'book_reading' && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1039,7 +1210,7 @@ export function AwammView() {
                     บันทึกทีละตอน (ระบุเวลาและความยาวเฉพาะแต่ละตอน หรือแยกหลายวันได้)
                   </div>
                   <div className="grid gap-2 sm:grid-cols-12">
-                    <div className="sm:col-span-3">
+                    <div className="sm:col-span-2">
                       <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
                         ตอนที่ *
                       </label>
@@ -1052,7 +1223,27 @@ export function AwammView() {
                         className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
-                    <div className="sm:col-span-5">
+                    <div className="sm:col-span-4">
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-semibold text-[var(--text-muted)]">
+                          ความยาวเต็มของตอน (hh:mm:ss)
+                        </label>
+                        {parseDurationToMinutes(epClipDurationInput) && (
+                          <span className="text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                            = {parseDurationToMinutes(epClipDurationInput)} นาที
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={epClipDurationInput}
+                        onChange={(e) => setEpClipDurationInput(e.target.value)}
+                        placeholder="hh:mm:ss เช่น 02:21:48"
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
                         ชื่อตอน / หัวข้อ (ไม่บังคับ)
                       </label>
@@ -1064,7 +1255,7 @@ export function AwammView() {
                         className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
                         โน้ตเฉพาะตอน (ไม่บังคับ)
                       </label>
@@ -1078,7 +1269,11 @@ export function AwammView() {
                     </div>
                   </div>
 
-                  <SessionDraftsEditor drafts={epSessions} onChange={setEpSessions} />
+                  <SessionDraftsEditor
+                    drafts={epSessions}
+                    onChange={setEpSessions}
+                    clipDurationMinutes={parseDurationToMinutes(epClipDurationInput)}
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
@@ -1184,11 +1379,11 @@ export function AwammView() {
                                     {ep.title}
                                   </span>
                                 )}
-                                {epMins > 0 && (
-                                  <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                    {formatDurationTh(epMins)}
-                                  </span>
-                                )}
+                                <EpisodeLengthBadges
+                                  clipDurationHms={ep.clipDurationHms}
+                                  clipDurationMinutes={ep.clipDurationMinutes}
+                                  studiedMinutes={epMins}
+                                />
                                 {(!ep.sessions || ep.sessions.length === 0) && ep.studiedDate && (
                                   <span className="text-[11px] text-[var(--text-muted)]">
                                     {formatThaiDate(ep.studiedDate)}
@@ -1715,6 +1910,16 @@ export function AwammView() {
                           ตอน{coursePct !== null ? ` (${coursePct}%)` : ''}
                         </span>
                       )}
+                      {entry.category === 'online_study' &&
+                        !hasCourseProgress &&
+                        (entry.clipDurationHms ||
+                          (entry.clipDurationMinutes && entry.clipDurationMinutes > 0)) && (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] px-2 py-0.5 font-semibold tabular-nums text-[var(--text-secondary)]">
+                            <Clock className="h-3 w-3" />
+                            ความยาวเต็ม{' '}
+                            {entry.clipDurationHms || formatMinutesToHms(entry.clipDurationMinutes)}
+                          </span>
+                        )}
                       {entry.category !== 'book_reading' && effectiveMinutes > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--gold-soft)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
                           <Clock className="h-3 w-3 text-[var(--gold)]" />
@@ -1969,7 +2174,7 @@ export function AwammView() {
                     {isQuickEpOpen && (
                       <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-2.5 space-y-2">
                         <div className="grid gap-2 sm:grid-cols-12">
-                          <div className="sm:col-span-3">
+                          <div className="sm:col-span-2">
                             <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
                               ตอนที่
                             </label>
@@ -1982,7 +2187,27 @@ export function AwammView() {
                               className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs font-bold tabular-nums text-[var(--text-primary)]"
                             />
                           </div>
-                          <div className="sm:col-span-5">
+                          <div className="sm:col-span-4">
+                            <div className="flex items-center justify-between gap-1 mb-0.5">
+                              <label className="block text-[10px] font-semibold text-[var(--text-muted)]">
+                                ความยาวเต็มตอน (hh:mm:ss)
+                              </label>
+                              {parseDurationToMinutes(quickEpClipMinutes) && (
+                                <span className="text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                                  = {parseDurationToMinutes(quickEpClipMinutes)} นาที
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={quickEpClipMinutes}
+                              onChange={(e) => setQuickEpClipMinutes(e.target.value)}
+                              placeholder="hh:mm:ss เช่น 02:21:48"
+                              className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs tabular-nums text-[var(--text-primary)]"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
                             <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
                               ชื่อตอน (ไม่บังคับ)
                             </label>
@@ -1994,7 +2219,7 @@ export function AwammView() {
                               className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
                             />
                           </div>
-                          <div className="sm:col-span-4">
+                          <div className="sm:col-span-3">
                             <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
                               โน้ตเฉพาะตอน (ไม่บังคับ)
                             </label>
@@ -2011,6 +2236,7 @@ export function AwammView() {
                         <SessionDraftsEditor
                           drafts={quickEpSessions}
                           onChange={setQuickEpSessions}
+                          clipDurationMinutes={parseDurationToMinutes(quickEpClipMinutes)}
                           compact
                         />
 
@@ -2090,11 +2316,11 @@ export function AwammView() {
                                           {ep.title}
                                         </span>
                                       )}
-                                      {epMins > 0 && (
-                                        <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                          {formatDurationTh(epMins)}
-                                        </span>
-                                      )}
+                                      <EpisodeLengthBadges
+                                        clipDurationHms={ep.clipDurationHms}
+                                        clipDurationMinutes={ep.clipDurationMinutes}
+                                        studiedMinutes={epMins}
+                                      />
                                       {(!ep.sessions || ep.sessions.length === 0) &&
                                         ep.studiedDate && (
                                           <span className="text-[11px] text-[var(--text-muted)]">

@@ -32,6 +32,8 @@ import {
   loadSyncOutbox,
   loadSyncTombstones,
   normalizeAwammEpisodes,
+  normalizeDurationHms,
+  parseDurationToMinutes,
   saveAwammEntries,
   saveAwammSeedVersion,
   saveBookmarks,
@@ -477,20 +479,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (loadAwammSeedVersion() === AWAMM_SEED_VERSION) return;
     const currentEntries = loadAwammEntries();
     const tombstones = loadSyncTombstones();
-    const { entries, changedEntry } = applyBuiltInAwammSeed(currentEntries, tombstones);
+    const { entries, changedEntries } = applyBuiltInAwammSeed(currentEntries, tombstones);
     saveAwammSeedVersion(AWAMM_SEED_VERSION);
-    if (changedEntry) {
+    if (changedEntries.length > 0) {
       setAwammEntries(entries);
       saveAwammEntries(entries);
       localStateRef.current = { ...localStateRef.current, awammEntries: entries };
-      enqueueSyncRecords([
-        makeAwammRecord(
-          changedEntry.id,
-          changedEntry,
-          syncConfigRef.current.deviceId,
-          changedEntry.updatedAt
-        ),
-      ]);
+      enqueueSyncRecords(
+        changedEntries.map((entry) =>
+          makeAwammRecord(entry.id, entry, syncConfigRef.current.deviceId, entry.updatedAt)
+        )
+      );
       setSyncState((prev) => ({
         ...prev,
         pendingCount: Object.keys(loadSyncOutbox()).length,
@@ -950,12 +949,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? Math.round(input.totalEpisodes)
           : undefined;
 
+      const cleanClipDurationHms = normalizeDurationHms(input.clipDurationHms);
+      const cleanClipDuration =
+        typeof input.clipDurationMinutes === 'number' &&
+        Number.isFinite(input.clipDurationMinutes) &&
+        input.clipDurationMinutes > 0
+          ? Math.round(input.clipDurationMinutes)
+          : parseDurationToMinutes(cleanClipDurationHms);
+
       let savedEntry: AwammEntry = {
         ...input,
         id: entryId,
         title: input.title.trim() || 'บันทึกการเรียนรู้',
         keyTakeaways: input.keyTakeaways.trim(),
         source: input.source?.trim() || undefined,
+        clipDurationHms: cleanClipDurationHms,
+        clipDurationMinutes: cleanClipDuration,
         durationMinutes:
           typeof input.durationMinutes === 'number' && input.durationMinutes > 0
             ? Math.round(input.durationMinutes)

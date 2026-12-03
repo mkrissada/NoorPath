@@ -377,6 +377,8 @@ export interface AwammEpisodeSession {
 export interface AwammEpisodeItem {
   episodeNumber: number;
   title?: string;
+  clipDurationHms?: string;
+  clipDurationMinutes?: number;
   durationMinutes?: number;
   studiedDate?: string; // YYYY-MM-DD
   sessions?: AwammEpisodeSession[];
@@ -389,6 +391,8 @@ export interface AwammEntry {
   category: AwammCategory;
   title: string;
   source?: string;
+  clipDurationHms?: string;
+  clipDurationMinutes?: number;
   durationMinutes?: number;
   pagesRead?: number;
   totalPages?: number;

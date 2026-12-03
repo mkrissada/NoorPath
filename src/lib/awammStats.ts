@@ -1,6 +1,18 @@
-import type { AwammCategory, AwammEntry, AwammEpisodeItem } from '../types/models.ts';
+import type {
+  AwammCategory,
+  AwammEntry,
+  AwammEpisodeItem,
+  AwammEpisodeSession,
+} from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
-import { getLocalDateKey } from './storage.ts';
+import {
+  formatMinutesToHms,
+  getLocalDateKey,
+  normalizeDurationHms,
+  parseDurationToMinutes,
+} from './storage.ts';
+
+export { formatMinutesToHms, normalizeDurationHms, parseDurationToMinutes };
 
 export interface AwammCategoryMeta {
   id: AwammCategory;
@@ -89,6 +101,27 @@ const THAI_MONTH_SHORT = [
   'พ.ย.',
   'ธ.ค.',
 ];
+
+export function splitMinutesAcrossDates(
+  totalMinutes: number,
+  dates: string[]
+): AwammEpisodeSession[] {
+  const cleanDates = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  const safeTotal = Math.max(0, Math.round(totalMinutes));
+  if (cleanDates.length === 0 || safeTotal <= 0) return [];
+
+  const sorted = [...cleanDates].sort((a, b) => a.localeCompare(b));
+  const n = sorted.length;
+  const base = Math.floor(safeTotal / n);
+  const rem = safeTotal % n;
+
+  return sorted
+    .map((date, idx) => ({
+      date,
+      durationMinutes: base + (idx < rem ? 1 : 0),
+    }))
+    .filter((s) => s.durationMinutes > 0);
+}
 
 export function formatDurationTh(minutes: number): string {
   const safe = Math.max(0, Math.round(minutes));
