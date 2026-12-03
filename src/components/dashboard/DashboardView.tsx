@@ -30,6 +30,7 @@ import { buildUnified14DaySeries } from '../../lib/dashboardCalendar';
 import {
   getAthkarDataset,
   getAudioCatalog,
+  getCustomHadiths,
   getHadeethEncIndex,
   getNawawi40,
 } from '../../lib/dataLoader';
@@ -102,6 +103,7 @@ export function DashboardView() {
   const [athkarStatsState] = useState(loadAthkarStats);
   const [nawawiItems, setNawawiItems] = useState<HadithItem[]>([]);
   const [encIndex, setEncIndex] = useState<HadeethEncIndexItem[]>([]);
+  const [customHadiths, setCustomHadiths] = useState<HadithItem[]>([]);
   const [hadithReadCounts] = useState<Record<string, number>>(() => loadHadithReadCounts());
   const [surahFilter, setSurahFilter] = useState<SurahGridFilter>('all');
   const [nawawiFilter, setNawawiFilter] = useState<NawawiGridFilter>('all');
@@ -112,16 +114,18 @@ export function DashboardView() {
     Promise.all([
       getNawawi40().catch(() => []),
       getHadeethEncIndex().catch(() => []),
+      getCustomHadiths().catch(() => []),
       getAudioCatalog().catch(() => null),
       getAthkarDataset().catch(() => null),
-    ]).then(([nawawi, encIdx, audio, athkar]) => {
+    ]).then(([nawawi, encIdx, customList, audio, athkar]) => {
       if (!active) return;
       setNawawiItems(nawawi);
       setEncIndex(encIdx);
+      setCustomHadiths(customList);
       setAthkarDataset(athkar);
       setCatalogCounts({
         nawawiCount: nawawi.length || 42,
-        hadeethEncCount: encIdx.length || 846,
+        hadeethEncCount: (encIdx.length || 846) + customList.length,
         recitersCount: audio?.reciters.length || 5,
         sheikhCoveredSurahs: audio?.sheikhManifest.coveredSurahsCount || 91,
         sheikhTotalTracks: audio?.sheikhManifest.totalTracksCount || 103,
@@ -239,7 +243,10 @@ export function DashboardView() {
     });
 
     const nawawiById = new Map(nawawiItems.map((n) => [n.id, n]));
-    const encById = new Map(encIndex.map((e) => [e.id, e]));
+    const encById = new Map<string, string>([
+      ...encIndex.map((e): [string, string] => [e.id, e.titleTh]),
+      ...customHadiths.map((c): [string, string] => [c.id, c.titleTh]),
+    ]);
 
     const frequentHadiths = Object.entries(hadithReadCounts)
       .filter(([, count]) => count > 0)
@@ -254,7 +261,7 @@ export function DashboardView() {
         const title =
           col === 'nawawi40'
             ? nawawiById.get(id)?.titleTh ?? id
-            : encById.get(id)?.titleTh ?? `#${id}`;
+            : encById.get(id) ?? `#${id}`;
         const label =
           col === 'nawawi40'
             ? `นะวาวีย์ #${nawawiById.get(id)?.number ?? id}`
@@ -286,6 +293,7 @@ export function DashboardView() {
   }, [
     nawawiItems,
     encIndex,
+    customHadiths,
     hadithReadCounts,
     isHadithRead,
     getHifzStatus,

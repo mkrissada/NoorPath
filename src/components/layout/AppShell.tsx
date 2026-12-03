@@ -214,24 +214,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               chromeHidden ? 'is-hidden' : ''
             }`}
           >
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <div className="flex shrink-0 items-center">
               <button
                 type="button"
                 onClick={() => setNavDrawerOpen(true)}
                 aria-label="เปิดเมนูนำทาง"
-                title="เมนู"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => selectTab('dashboard')}
-                aria-label="Dashboard"
-                title="Dashboard"
+                aria-expanded={navDrawerOpen}
+                title="เปิดเมนูเลือกหมวด"
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all hover:opacity-90 ${
-                  activeTab === 'dashboard'
+                  navDrawerOpen
                     ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]'
                     : ''
                 }`}

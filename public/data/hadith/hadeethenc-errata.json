@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-03",
+  "entries": [
+    {
+      "id": "errata-66304-1",
+      "collection": "hadeethenc",
+      "hadithId": "66304",
+      "field": "hadeeth",
+      "originalText": "อัลมุดัดดิษษิร",
+      "correctedText": "อัล-มุดดัษษิร",
+      "reason": "สะกดชื่อซูเราะฮ์ อัล-มุดดัษษิร (المدثر) ผิดเป็น อัลมุดัดดิษษิร (พบ 2 จุดในบทแปล)",
+      "status": "pending",
+      "reportedAt": "2026-12-03",
+      "source": "builtin"
+    }
+  ]
+}

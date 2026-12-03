@@ -8,9 +8,11 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { matchesArabicQuery } from '../../lib/arabicSearch';
 import { getHadeethEncFull, getNawawi40 } from '../../lib/dataLoader';
 import {
   getHadithPartStatuses,
@@ -146,7 +148,7 @@ export function HadithHifzPanel() {
         String(item.number) === q ||
         item.titleTh.toLowerCase().includes(q) ||
         item.thaiText.toLowerCase().includes(q) ||
-        item.arabic.includes(searchQuery.trim())
+        matchesArabicQuery(item.arabic, searchQuery)
       );
     });
   }, [activeList, searchQuery, statusFilter, getHifzStatus]);
@@ -265,7 +267,7 @@ export function HadithHifzPanel() {
                 : 'text-[var(--text-secondary)]'
             }`}
           >
-            คลังแปลไทย (846)
+            คลังแปลไทย ({encItems?.length ?? 862})
           </button>
         </div>
 
@@ -292,8 +294,19 @@ export function HadithHifzPanel() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="ค้นหาฮะดีษหรือเลขบท..."
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-10 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="ล้างคำค้นหา"
+                title="ล้างคำค้นหา"
+                className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-red-500 text-white shadow-sm transition-transform hover:scale-105 hover:bg-red-600"
+              >
+                <X className="h-3.5 w-3.5 stroke-[2.75]" />
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-1 text-xs">
@@ -366,7 +379,9 @@ export function HadithHifzPanel() {
                 <div className="text-xs font-bold text-[var(--accent-text)]">
                   {currentItem.collection === 'nawawi40'
                     ? `40 ฮะดีษ นะวาวีย์ • บทที่ ${currentItem.number}`
-                    : `คลังแปลไทย #${currentItem.number}`}
+                    : currentItem.isCustom && currentItem.sourceName
+                      ? `${currentItem.sourceName} • ${currentItem.number}`
+                      : `คลังแปลไทย #${currentItem.number}`}
                 </div>
                 <h3 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
                   {currentItem.titleTh}

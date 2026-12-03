@@ -1,10 +1,14 @@
 import {
   BookOpen,
   Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Flame,
   HandHeart,
   Landmark,
+  ListChecks,
   Mic,
   MonitorPlay,
   NotebookPen,
@@ -20,14 +24,27 @@ import {
 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { splitMinutesAcrossDates } from '../../lib/awammSeed';
 import {
   AWAMM_CATEGORY_META,
   computeAwammStats,
+  computeBookProgressPercent,
+  computeCourseProgressPercent,
   formatDurationTh,
+  formatEpisodeRanges,
+  getEffectiveAwammMinutes,
+  getEffectiveEpisodeMinutes,
+  getNextUnstudiedEpisode,
+  parseEpisodeSelection,
 } from '../../lib/awammStats';
 import { computeDonationSummary, formatBaht } from '../../lib/donationStats';
-import { getLocalDateKey } from '../../lib/storage';
-import type { AwammCategory, AwammEntry, DonationEntry } from '../../types/models';
+import { getLocalDateKey, normalizeAwammEpisodes } from '../../lib/storage';
+import type {
+  AwammCategory,
+  AwammEntry,
+  AwammEpisodeItem,
+  DonationEntry,
+} from '../../types/models';
 import { AwammDonationsSection } from './AwammDonationsSection';
 
 const CATEGORY_ICONS: Record<AwammCategory, React.ComponentType<{ className?: string }>> = {
@@ -55,6 +72,110 @@ function formatThaiDate(dateKey: string): string {
   });
 }
 
+interface SessionDraft {
+  date: string;
+  minutes: string;
+}
+
+function rebalanceSessionDrafts(rows: SessionDraft[]): SessionDraft[] {
+  const validDates = rows.map((r) => r.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  const total = rows.reduce((sum, r) => sum + Math.max(0, Math.round(Number(r.minutes) || 0)), 0);
+  if (validDates.length === 0 || total <= 0) return rows;
+  const split = splitMinutesAcrossDates(total, validDates);
+  return split.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) }));
+}
+
+function SessionDraftsEditor({
+  drafts,
+  onChange,
+  compact = false,
+}: {
+  drafts: SessionDraft[];
+  onChange: (next: SessionDraft[]) => void;
+  compact?: boolean;
+}) {
+  const inputHeight = compact ? 'min-h-[32px]' : 'min-h-[36px]';
+  const totalDraftMinutes = drafts.reduce(
+    (sum, r) => sum + Math.max(0, Math.round(Number(r.minutes) || 0)),
+    0
+  );
+
+  return (
+    <div className="space-y-1.5 rounded-lg border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/60 p-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+        <span className="font-semibold text-[var(--text-secondary)]">
+          วันที่ศึกษา & เวลา (แยกหลายวันได้
+          {totalDraftMinutes > 0 ? ` • รวม ${formatDurationTh(totalDraftMinutes)}` : ''})
+        </span>
+        <div className="flex items-center gap-1">
+          {drafts.length >= 2 && totalDraftMinutes > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange(rebalanceSessionDrafts(drafts))}
+              className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+            >
+              เฉลี่ยเวลาเท่ากัน
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              onChange([...drafts, { date: getLocalDateKey(), minutes: '' }])
+            }
+            className="inline-flex items-center gap-0.5 rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+          >
+            <Plus className="h-2.5 w-2.5" />
+            เพิ่มวัน
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        {drafts.map((row, idx) => (
+          <div key={idx} className="flex items-center gap-1.5">
+            <input
+              type="date"
+              value={row.date}
+              onChange={(e) => {
+                const next = drafts.map((d, i) =>
+                  i === idx ? { ...d, date: e.target.value } : d
+                );
+                onChange(next);
+              }}
+              className={`${inputHeight} flex-1 min-w-[120px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
+            />
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              value={row.minutes}
+              onChange={(e) => {
+                const next = drafts.map((d, i) =>
+                  i === idx ? { ...d, minutes: e.target.value } : d
+                );
+                onChange(next);
+              }}
+              placeholder="นาที (ไม่บังคับ)"
+              className={`${inputHeight} w-28 sm:w-32 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
+            />
+            {drafts.length > 1 && (
+              <button
+                type="button"
+                onClick={() => onChange(drafts.filter((_, i) => i !== idx))}
+                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                title="ลบวันนี้ออก"
+                aria-label="ลบวันนี้ออก"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AwammView() {
   const {
     awammEntries,
@@ -76,6 +197,35 @@ export function AwammView() {
   const [durationInput, setDurationInput] = useState<string>('45');
   const [keyTakeaways, setKeyTakeaways] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+
+  // Book reading page progress fields (for category === 'book_reading')
+  const [pagesReadInput, setPagesReadInput] = useState<string>('');
+  const [totalPagesInput, setTotalPagesInput] = useState<string>('');
+
+  // Online course / series episode tracking fields (for category === 'online_study')
+  const [totalEpisodesInput, setTotalEpisodesInput] = useState<string>('');
+  const [studiedEpisodes, setStudiedEpisodes] = useState<AwammEpisodeItem[]>([]);
+  const [epNumberInput, setEpNumberInput] = useState<string>('1');
+  const [epTitleInput, setEpTitleInput] = useState<string>('');
+  const [epSessions, setEpSessions] = useState<SessionDraft[]>(() => [
+    { date: getLocalDateKey(), minutes: '' },
+  ]);
+  const [epNoteInput, setEpNoteInput] = useState<string>('');
+  const [epBulkInput, setEpBulkInput] = useState<string>('');
+  const [showFormEpisodeGrid, setShowFormEpisodeGrid] = useState(false);
+
+  // Inline card progress editors
+  const [editingBookPagesId, setEditingBookPagesId] = useState<string | null>(null);
+  const [quickPagesInput, setQuickPagesInput] = useState<string>('');
+  const [quickTotalPagesInput, setQuickTotalPagesInput] = useState<string>('');
+  const [quickEpisodeEntryId, setQuickEpisodeEntryId] = useState<string | null>(null);
+  const [quickEpNum, setQuickEpNum] = useState<string>('1');
+  const [quickEpTitle, setQuickEpTitle] = useState<string>('');
+  const [quickEpSessions, setQuickEpSessions] = useState<SessionDraft[]>(() => [
+    { date: getLocalDateKey(), minutes: '' },
+  ]);
+  const [quickEpNote, setQuickEpNote] = useState<string>('');
+  const [expandedEpisodeEntryIds, setExpandedEpisodeEntryIds] = useState<Record<string, boolean>>({});
 
   // Inline mosque charity donation fields (for category === 'mosque_event')
   const [includeMosqueDonation, setIncludeMosqueDonation] = useState(false);
@@ -136,7 +286,13 @@ export function AwammView() {
         e.title.toLowerCase().includes(q) ||
         (e.source?.toLowerCase().includes(q) ?? false) ||
         e.keyTakeaways.toLowerCase().includes(q) ||
-        (e.tags?.some((t) => t.toLowerCase().includes(q)) ?? false)
+        (e.tags?.some((t) => t.toLowerCase().includes(q)) ?? false) ||
+        (e.studiedEpisodes?.some(
+          (ep) =>
+            (ep.title?.toLowerCase().includes(q) ?? false) ||
+            (ep.note?.toLowerCase().includes(q) ?? false)
+        ) ??
+          false)
       );
     });
   }, [awammEntries, filterCategory, filterMonth, searchQuery]);
@@ -144,6 +300,11 @@ export function AwammView() {
   const maxMonthlyCount = useMemo(
     () => Math.max(1, ...stats.monthlySeries.map((m) => m.count)),
     [stats.monthlySeries]
+  );
+
+  const formEpisodeDurationSum = useMemo(
+    () => studiedEpisodes.reduce((sum, ep) => sum + getEffectiveEpisodeMinutes(ep), 0),
+    [studiedEpisodes]
   );
 
   const openNewForm = () => {
@@ -155,6 +316,16 @@ export function AwammView() {
     setDurationInput('45');
     setKeyTakeaways('');
     setTagsInput('');
+    setPagesReadInput('');
+    setTotalPagesInput('');
+    setTotalEpisodesInput('');
+    setStudiedEpisodes([]);
+    setEpNumberInput('1');
+    setEpTitleInput('');
+    setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
+    setEpNoteInput('');
+    setEpBulkInput('');
+    setShowFormEpisodeGrid(false);
     setIncludeMosqueDonation(false);
     setUseMosqueDirect(true);
     setMosqueDirectInput('200');
@@ -170,9 +341,22 @@ export function AwammView() {
     setDate(entry.date);
     setTitle(entry.title);
     setSource(entry.source ?? '');
-    setDurationInput(entry.durationMinutes ? String(entry.durationMinutes) : '');
+    setDurationInput(
+      entry.category !== 'book_reading' && entry.durationMinutes ? String(entry.durationMinutes) : ''
+    );
     setKeyTakeaways(entry.keyTakeaways);
     setTagsInput(entry.tags?.join(', ') ?? '');
+    setPagesReadInput(entry.pagesRead ? String(entry.pagesRead) : '');
+    setTotalPagesInput(entry.totalPages ? String(entry.totalPages) : '');
+    setTotalEpisodesInput(entry.totalEpisodes ? String(entry.totalEpisodes) : '');
+    const eps = entry.studiedEpisodes ? [...entry.studiedEpisodes] : [];
+    setStudiedEpisodes(eps);
+    setEpNumberInput(String(getNextUnstudiedEpisode(eps, entry.totalEpisodes)));
+    setEpTitleInput('');
+    setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
+    setEpNoteInput('');
+    setEpBulkInput('');
+    setShowFormEpisodeGrid(false);
 
     const linked = entry.linkedDonationId ? donationById.get(entry.linkedDonationId) : undefined;
     if (linked) {
@@ -196,9 +380,211 @@ export function AwammView() {
     setFormOpen(true);
   };
 
+  const buildEpisodeFromDrafts = (
+    epNum: number,
+    epTitle: string,
+    drafts: SessionDraft[],
+    epNote: string
+  ): AwammEpisodeItem => {
+    const validSessions = drafts
+      .filter(
+        (s) =>
+          /^\d{4}-\d{2}-\d{2}$/.test(s.date) &&
+          Number.isFinite(Number(s.minutes)) &&
+          Math.round(Number(s.minutes)) > 0
+      )
+      .map((s) => ({ date: s.date, durationMinutes: Math.round(Number(s.minutes)) }));
+
+    const fallbackDate =
+      drafts.find((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date))?.date ?? getLocalDateKey();
+    const totalMins = validSessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const latestDate =
+      validSessions.length > 0
+        ? validSessions.reduce((max, s) => (s.date > max ? s.date : max), validSessions[0].date)
+        : fallbackDate;
+
+    return {
+      episodeNumber: epNum,
+      ...(epTitle.trim() ? { title: epTitle.trim() } : {}),
+      ...(totalMins > 0 ? { durationMinutes: totalMins } : {}),
+      studiedDate: latestDate,
+      ...(validSessions.length > 0 ? { sessions: validSessions } : {}),
+      ...(epNote.trim() ? { note: epNote.trim() } : {}),
+    };
+  };
+
+  const handleUpsertFormEpisode = () => {
+    const epNum = Math.floor(Number(epNumberInput));
+    if (!Number.isFinite(epNum) || epNum < 1) return;
+    const totalEps = Math.floor(Number(totalEpisodesInput)) || undefined;
+    const item = buildEpisodeFromDrafts(epNum, epTitleInput, epSessions, epNoteInput);
+    const next = normalizeAwammEpisodes([
+      ...studiedEpisodes.filter((ep) => ep.episodeNumber !== epNum),
+      item,
+    ]);
+    setStudiedEpisodes(next);
+    setEpNumberInput(String(getNextUnstudiedEpisode(next, totalEps)));
+    setEpTitleInput('');
+    setEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
+    setEpNoteInput('');
+  };
+
+  const handleBulkAddFormEpisodes = () => {
+    const totalEps = Math.floor(Number(totalEpisodesInput));
+    const maxEp = Number.isFinite(totalEps) && totalEps > 0 ? Math.max(totalEps, 2000) : 2000;
+    const parsed = parseEpisodeSelection(epBulkInput, maxEp);
+    if (parsed.length === 0) return;
+
+    const defaultDate =
+      epSessions.find((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date))?.date ?? getLocalDateKey();
+    const existingNums = new Set(studiedEpisodes.map((ep) => ep.episodeNumber));
+    const additions: AwammEpisodeItem[] = parsed
+      .filter((num) => !existingNums.has(num))
+      .map((num) => ({
+        episodeNumber: num,
+        studiedDate: defaultDate,
+      }));
+    const next = normalizeAwammEpisodes([...studiedEpisodes, ...additions]);
+    setStudiedEpisodes(next);
+    setEpBulkInput('');
+    setEpNumberInput(
+      String(getNextUnstudiedEpisode(next, totalEps > 0 ? totalEps : undefined))
+    );
+  };
+
+  const handleToggleFormEpisode = (epNum: number) => {
+    const totalEps = Math.floor(Number(totalEpisodesInput)) || undefined;
+    const exists = studiedEpisodes.some((ep) => ep.episodeNumber === epNum);
+    const defaultDate =
+      epSessions.find((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date))?.date ?? getLocalDateKey();
+    const next = exists
+      ? studiedEpisodes.filter((ep) => ep.episodeNumber !== epNum)
+      : normalizeAwammEpisodes([
+          ...studiedEpisodes,
+          {
+            episodeNumber: epNum,
+            studiedDate: defaultDate,
+          },
+        ]);
+    setStudiedEpisodes(next);
+    setEpNumberInput(String(getNextUnstudiedEpisode(next, totalEps)));
+  };
+
+  const handleEditFormEpisode = (ep: AwammEpisodeItem) => {
+    setEpNumberInput(String(ep.episodeNumber));
+    setEpTitleInput(ep.title ?? '');
+    if (ep.sessions && ep.sessions.length > 0) {
+      setEpSessions(ep.sessions.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) })));
+    } else {
+      setEpSessions([
+        {
+          date: ep.studiedDate ?? getLocalDateKey(),
+          minutes: ep.durationMinutes ? String(ep.durationMinutes) : '',
+        },
+      ]);
+    }
+    setEpNoteInput(ep.note ?? '');
+  };
+
+  const handleRemoveFormEpisode = (epNum: number) => {
+    const totalEps = Math.floor(Number(totalEpisodesInput)) || undefined;
+    const next = studiedEpisodes.filter((ep) => ep.episodeNumber !== epNum);
+    setStudiedEpisodes(next);
+    setEpNumberInput(String(getNextUnstudiedEpisode(next, totalEps)));
+  };
+
+  const updateEntryBookPages = (entry: AwammEntry, nextPages: number, nextTotal?: number) => {
+    const cleanPages = Math.max(0, Math.round(nextPages));
+    const cleanTotal =
+      typeof nextTotal === 'number' && Number.isFinite(nextTotal) && nextTotal > 0
+        ? Math.round(nextTotal)
+        : entry.totalPages;
+    saveAwammEntry({
+      ...entry,
+      date: getLocalDateKey() > entry.date ? getLocalDateKey() : entry.date,
+      durationMinutes: undefined,
+      pagesRead: cleanPages > 0 ? cleanPages : undefined,
+      totalPages: cleanTotal,
+    });
+    setEditingBookPagesId(null);
+  };
+
+  const handleToggleCardEpisode = (entry: AwammEntry, epNum: number) => {
+    const current = entry.studiedEpisodes ?? [];
+    const exists = current.some((ep) => ep.episodeNumber === epNum);
+    const today = getLocalDateKey();
+    const nextEpisodes = exists
+      ? current.filter((ep) => ep.episodeNumber !== epNum)
+      : normalizeAwammEpisodes([...current, { episodeNumber: epNum, studiedDate: today }]);
+    const epMinsSum = nextEpisodes.reduce((sum, ep) => sum + getEffectiveEpisodeMinutes(ep), 0);
+    saveAwammEntry({
+      ...entry,
+      date: !exists && today > entry.date ? today : entry.date,
+      studiedEpisodes: nextEpisodes.length > 0 ? nextEpisodes : undefined,
+      durationMinutes: epMinsSum > 0 ? epMinsSum : entry.durationMinutes,
+    });
+  };
+
+  const openCardEpisodeEditor = (entry: AwammEntry, ep?: AwammEpisodeItem) => {
+    setQuickEpisodeEntryId(entry.id);
+    if (ep) {
+      setQuickEpNum(String(ep.episodeNumber));
+      setQuickEpTitle(ep.title ?? '');
+      if (ep.sessions && ep.sessions.length > 0) {
+        setQuickEpSessions(
+          ep.sessions.map((s) => ({ date: s.date, minutes: String(s.durationMinutes) }))
+        );
+      } else {
+        setQuickEpSessions([
+          {
+            date: ep.studiedDate ?? getLocalDateKey(),
+            minutes: ep.durationMinutes ? String(ep.durationMinutes) : '',
+          },
+        ]);
+      }
+      setQuickEpNote(ep.note ?? '');
+    } else {
+      const nextNum = getNextUnstudiedEpisode(entry.studiedEpisodes, entry.totalEpisodes);
+      setQuickEpNum(String(nextNum));
+      setQuickEpTitle('');
+      setQuickEpSessions([{ date: getLocalDateKey(), minutes: '' }]);
+      setQuickEpNote('');
+    }
+  };
+
+  const handleSaveCardQuickEpisode = (entry: AwammEntry) => {
+    const epNum = Math.floor(Number(quickEpNum));
+    if (!Number.isFinite(epNum) || epNum < 1) return;
+    const item = buildEpisodeFromDrafts(epNum, quickEpTitle, quickEpSessions, quickEpNote);
+    const nextEpisodes = normalizeAwammEpisodes([
+      ...(entry.studiedEpisodes ?? []).filter((ep) => ep.episodeNumber !== epNum),
+      item,
+    ]);
+    const epMinsSum = nextEpisodes.reduce((sum, ep) => sum + getEffectiveEpisodeMinutes(ep), 0);
+    const studiedDate = item.studiedDate ?? entry.date;
+    saveAwammEntry({
+      ...entry,
+      date: studiedDate > entry.date ? studiedDate : entry.date,
+      studiedEpisodes: nextEpisodes,
+      durationMinutes: epMinsSum > 0 ? epMinsSum : entry.durationMinutes,
+    });
+    setQuickEpisodeEntryId(null);
+    setExpandedEpisodeEntryIds((prev) => ({ ...prev, [entry.id]: true }));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() && !keyTakeaways.trim()) return;
+    const pagesReadNum = Math.round(Number(pagesReadInput) || 0);
+    const totalPagesNum = Math.round(Number(totalPagesInput) || 0);
+    const totalEpisodesNum = Math.round(Number(totalEpisodesInput) || 0);
+    if (
+      !title.trim() &&
+      !keyTakeaways.trim() &&
+      !(category === 'online_study' && studiedEpisodes.length > 0) &&
+      !(category === 'book_reading' && pagesReadNum > 0)
+    ) {
+      return;
+    }
     const mins = Number(durationInput);
     const tags = tagsInput
       .split(',')
@@ -240,13 +626,31 @@ export function AwammView() {
       removeDonationEntry(editingLinkedDonationId);
     }
 
+    const cleanEpisodes =
+      category === 'online_study' && studiedEpisodes.length > 0
+        ? normalizeAwammEpisodes(studiedEpisodes)
+        : undefined;
+    const resolvedDuration =
+      category === 'book_reading'
+        ? undefined
+        : category === 'online_study' && formEpisodeDurationSum > 0
+          ? formEpisodeDurationSum
+          : Number.isFinite(mins) && mins > 0
+            ? Math.round(mins)
+            : undefined;
+
     saveAwammEntry({
       id: awammId,
       date: entryDate,
       category,
       title: entryTitle,
       source: source.trim() || undefined,
-      durationMinutes: Number.isFinite(mins) && mins > 0 ? Math.round(mins) : undefined,
+      durationMinutes: resolvedDuration,
+      pagesRead: category === 'book_reading' && pagesReadNum > 0 ? pagesReadNum : undefined,
+      totalPages: category === 'book_reading' && totalPagesNum > 0 ? totalPagesNum : undefined,
+      totalEpisodes:
+        category === 'online_study' && totalEpisodesNum > 0 ? totalEpisodesNum : undefined,
+      studiedEpisodes: cleanEpisodes,
       keyTakeaways: keyTakeaways.trim(),
       tags: tags.length > 0 ? tags : undefined,
       linkedDonationId,
@@ -384,23 +788,35 @@ export function AwammView() {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-12">
-            <div className="sm:col-span-6">
+            <div className={category === 'book_reading' ? 'sm:col-span-8' : 'sm:col-span-6'}>
               <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-                หัวข้อ / ชื่อบรรยาย / ชื่อหนังสือ *
+                {category === 'book_reading'
+                  ? 'ชื่อหนังสือ / ตำรา *'
+                  : category === 'online_study'
+                    ? 'ชื่อหลักสูตร / ซีรีส์ / บทเรียน *'
+                    : 'หัวข้อ / ชื่อบรรยาย / ชื่อหนังสือ *'}
               </label>
               <input
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="เช่น คุฏบะฮ์เรื่องความบริสุทธิ์ใจ / ริยาฎุศศอลิฮีน บทที่ 1..."
+                placeholder={
+                  category === 'book_reading'
+                    ? 'เช่น ริยาฎุศศอลิฮีน / อะกีดะฮ์วาสิฏียะฮ์...'
+                    : category === 'online_study'
+                      ? 'เช่น ซีรีส์ หะดีษนบีว่าด้วยหลักศรัทธา'
+                      : 'เช่น คุฏบะฮ์เรื่องความบริสุทธิ์ใจ / ริยาฎุศศอลิฮีน บทที่ 1...'
+                }
                 className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
 
-            <div className="sm:col-span-3">
+            <div className={category === 'book_reading' ? 'sm:col-span-4' : 'sm:col-span-3'}>
               <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-                วันที่เรียนรู้
+                {category === 'book_reading' || category === 'online_study'
+                  ? 'วันที่บันทึกล่าสุด'
+                  : 'วันที่เรียนรู้'}
               </label>
               <input
                 type="date"
@@ -410,39 +826,421 @@ export function AwammView() {
               />
             </div>
 
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-                ระยะเวลา (นาที)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={1440}
-                value={durationInput}
-                onChange={(e) => setDurationInput(e.target.value)}
-                placeholder="เช่น 45"
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </div>
+            {category !== 'book_reading' && (
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                  {category === 'online_study' ? 'เวลารวม (นาที, ไม่บังคับ)' : 'ระยะเวลา (นาที)'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={durationInput}
+                  onChange={(e) => setDurationInput(e.target.value)}
+                  placeholder={
+                    category === 'online_study' && formEpisodeDurationSum > 0
+                      ? String(formEpisodeDurationSum)
+                      : 'เช่น 45'
+                  }
+                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                {category === 'online_study' && formEpisodeDurationSum > 0 && (
+                  <div className="mt-1 text-[11px] font-medium text-[var(--accent-text)]">
+                    รวมอัตโนมัติจากรายตอน: {formatDurationTh(formEpisodeDurationSum)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-[var(--text-muted)]">เวลาด่วน:</span>
-            {QUICK_DURATIONS.map((mins) => (
-              <button
-                key={mins}
-                type="button"
-                onClick={() => setDurationInput(String(mins))}
-                className={`rounded-lg border px-2.5 py-1 font-medium ${
-                  Number(durationInput) === mins
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                }`}
-              >
-                {mins} นาที
-              </button>
-            ))}
-          </div>
+          {category !== 'book_reading' && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[var(--text-muted)]">เวลาด่วน:</span>
+              {QUICK_DURATIONS.map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => setDurationInput(String(mins))}
+                  className={`rounded-lg border px-2.5 py-1 font-medium ${
+                    Number(durationInput) === mins
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {mins} นาที
+                </button>
+              ))}
+            </div>
+          )}
+
+          {category === 'book_reading' && (() => {
+            const pagesReadVal = Math.max(0, Math.round(Number(pagesReadInput) || 0));
+            const totalPagesVal = Math.max(0, Math.round(Number(totalPagesInput) || 0));
+            const pct = computeBookProgressPercent(pagesReadVal, totalPagesVal);
+            return (
+              <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/25 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                    <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+                    <span>ความคืบหน้าการอ่านหนังสือ (หน้า)</span>
+                  </div>
+                  {(pagesReadVal > 0 || totalPagesVal > 0) && (
+                    <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-bold tabular-nums text-[var(--accent-text)]">
+                      {totalPagesVal > 0
+                        ? `${pagesReadVal} / ${totalPagesVal} หน้า${pct !== null ? ` (${pct}%)` : ''}`
+                        : `อ่านแล้ว ${pagesReadVal} หน้า`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                      อ่านได้แล้ว (หน้า)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50000}
+                      value={pagesReadInput}
+                      onChange={(e) => setPagesReadInput(e.target.value)}
+                      placeholder="เช่น 10"
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                      จำนวนหน้าทั้งหมด (หน้า)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50000}
+                      value={totalPagesInput}
+                      onChange={(e) => setTotalPagesInput(e.target.value)}
+                      placeholder="เช่น 100"
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-[var(--text-muted)]">เพิ่มเร็ว:</span>
+                  {[5, 10, 20].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() => {
+                        const next =
+                          totalPagesVal > 0
+                            ? Math.min(totalPagesVal, pagesReadVal + delta)
+                            : pagesReadVal + delta;
+                        setPagesReadInput(String(next));
+                      }}
+                      className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                    >
+                      +{delta} หน้า
+                    </button>
+                  ))}
+                  {totalPagesVal > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPagesReadInput(String(totalPagesVal))}
+                      className="rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2.5 py-1 font-semibold text-[var(--accent-text)] hover:opacity-90"
+                    >
+                      จบเล่ม ({totalPagesVal} หน้า)
+                    </button>
+                  )}
+                </div>
+
+                {totalPagesVal > 0 && (
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent)] transition-all"
+                      style={{ width: `${pct ?? 0}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {category === 'online_study' && (() => {
+            const totalEpsVal = Math.max(0, Math.round(Number(totalEpisodesInput) || 0));
+            const coursePct = computeCourseProgressPercent(
+              studiedEpisodes.length,
+              totalEpsVal > 0 ? totalEpsVal : undefined
+            );
+            const currentEpNum = Math.floor(Number(epNumberInput));
+            const isEditingExistingEp =
+              Number.isFinite(currentEpNum) &&
+              studiedEpisodes.some((ep) => ep.episodeNumber === currentEpNum);
+            const studiedSet = new Set(studiedEpisodes.map((ep) => ep.episodeNumber));
+
+            return (
+              <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/20 p-3.5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                    <ListChecks className="h-4 w-4 text-[var(--accent)]" />
+                    <span>ความคืบหน้าหลักสูตร / ซีรีส์รายตอน</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-bold tabular-nums text-[var(--accent-text)]">
+                      ศึกษาแล้ว {studiedEpisodes.length}
+                      {totalEpsVal > 0 ? ` / ${totalEpsVal}` : ''} ตอน
+                      {coursePct !== null ? ` (${coursePct}%)` : ''}
+                    </span>
+                    {formEpisodeDurationSum > 0 && (
+                      <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-1 text-xs font-bold tabular-nums text-[var(--text-primary)]">
+                        รวม {formatDurationTh(formEpisodeDurationSum)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-12 items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                      จำนวนตอนทั้งหมด (ไม่บังคับ)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      value={totalEpisodesInput}
+                      onChange={(e) => setTotalEpisodesInput(e.target.value)}
+                      placeholder="เช่น 74"
+                      className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-8">
+                    {totalEpsVal > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                          <span>ความคืบหน้าหลักสูตร</span>
+                          <span className="tabular-nums font-semibold">
+                            {studiedEpisodes.length} / {totalEpsVal} ตอน
+                          </span>
+                        </div>
+                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all"
+                            style={{ width: `${coursePct ?? 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Single-episode composer */}
+                <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    บันทึกทีละตอน (ระบุเวลาและความยาวเฉพาะแต่ละตอน หรือแยกหลายวันได้)
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-12">
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        ตอนที่ *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5000}
+                        value={epNumberInput}
+                        onChange={(e) => setEpNumberInput(e.target.value)}
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        ชื่อตอน / หัวข้อ (ไม่บังคับ)
+                      </label>
+                      <input
+                        type="text"
+                        value={epTitleInput}
+                        onChange={(e) => setEpTitleInput(e.target.value)}
+                        placeholder="เช่น ตอนที่ 15 อีมานต่อมลาอิกะฮ์"
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        โน้ตเฉพาะตอน (ไม่บังคับ)
+                      </label>
+                      <input
+                        type="text"
+                        value={epNoteInput}
+                        onChange={(e) => setEpNoteInput(e.target.value)}
+                        placeholder="สรุป / หมายเหตุสั้นๆ"
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <SessionDraftsEditor drafts={epSessions} onChange={setEpSessions} />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleUpsertFormEpisode}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{isEditingExistingEp ? `อัปเดตตอนที่ ${currentEpNum}` : '+ เพิ่มตอน'}</span>
+                    </button>
+
+                    <div className="flex flex-1 min-w-[200px] items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={epBulkInput}
+                        onChange={(e) => setEpBulkInput(e.target.value)}
+                        placeholder="เพิ่มหลายตอน เช่น 1-10, 12, 15"
+                        className="min-h-[36px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleBulkAddFormEpisodes}
+                        className="min-h-[36px] shrink-0 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+                      >
+                        เพิ่มหลายตอน
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Interactive Episode Grid (1..N when <= 200) */}
+                {totalEpsVal >= 1 && totalEpsVal <= 200 && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowFormEpisodeGrid((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      {showFormEpisodeGrid ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {showFormEpisodeGrid
+                          ? `ซ่อนตารางเช็กตอน (1–${totalEpsVal})`
+                          : `เปิดตารางเช็กตอนทั้งหมด (1–${totalEpsVal})`}
+                      </span>
+                    </button>
+
+                    {showFormEpisodeGrid && (
+                      <div className="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-12 gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-2.5">
+                        {Array.from({ length: totalEpsVal }, (_, idx) => idx + 1).map((num) => {
+                          const done = studiedSet.has(num);
+                          return (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => handleToggleFormEpisode(num)}
+                              className={`min-h-[32px] rounded-lg border text-xs font-bold tabular-nums transition-colors ${
+                                done
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                              }`}
+                              title={done ? `ตอนที่ ${num}: ศึกษาแล้ว (แตะเพื่อยกเลิก)` : `ตอนที่ ${num}: แตะเพื่อทำเครื่องหมายว่าศึกษาแล้ว`}
+                            >
+                              {num}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Studied Episodes List */}
+                {studiedEpisodes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[var(--text-secondary)]">
+                        ตอนที่ศึกษาแล้ว ({studiedEpisodes.length}):{' '}
+                        <span className="text-[var(--text-primary)]">
+                          {formatEpisodeRanges(studiedEpisodes.map((ep) => ep.episodeNumber))}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-2">
+                      {studiedEpisodes.map((ep) => {
+                        const epMins = getEffectiveEpisodeMinutes(ep);
+                        return (
+                          <div
+                            key={ep.episodeNumber}
+                            className="flex items-start justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-2 text-xs"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-bold tabular-nums text-[var(--accent-text)]">
+                                  <Check className="h-3 w-3" />
+                                  ตอนที่ {ep.episodeNumber}
+                                </span>
+                                {ep.title && (
+                                  <span className="font-semibold text-[var(--text-primary)]">
+                                    {ep.title}
+                                  </span>
+                                )}
+                                {epMins > 0 && (
+                                  <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                    {formatDurationTh(epMins)}
+                                  </span>
+                                )}
+                                {(!ep.sessions || ep.sessions.length === 0) && ep.studiedDate && (
+                                  <span className="text-[11px] text-[var(--text-muted)]">
+                                    {formatThaiDate(ep.studiedDate)}
+                                  </span>
+                                )}
+                              </div>
+                              {ep.sessions && ep.sessions.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                                  {ep.sessions.map((s) => (
+                                    <span
+                                      key={s.date}
+                                      className="rounded border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 py-0.5 tabular-nums"
+                                    >
+                                      {formatThaiDate(s.date)}: {formatDurationTh(s.durationMinutes)}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {ep.note && (
+                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                  โน้ต: {ep.note}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleEditFormEpisode(ep)}
+                                className="rounded px-1.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                title="แก้ไขตอนนี้"
+                              >
+                                แก้ไข
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFormEpisode(ep.episodeNumber)}
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                                title="ลบตอนนี้"
+                                aria-label={`ลบตอนที่ ${ep.episodeNumber}`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
@@ -639,14 +1437,16 @@ export function AwammView() {
 
         <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-muted)]">
-            <span>เวลาเรียนรู้สะสม</span>
+            <span>เวลาเรียนรู้ & ความคืบหน้า</span>
             <Clock className="h-4 w-4 text-[var(--gold)]" />
           </div>
           <div className="mt-1.5 text-2xl font-bold tabular-nums text-[var(--text-primary)]">
             {formatDurationTh(stats.totalMinutes)}
           </div>
           <div className="mt-1 text-xs text-[var(--text-secondary)]">
-            รวมจากทุกบันทึกที่ระบุเวลา
+            {stats.totalPagesRead > 0 || stats.totalEpisodesStudied > 0
+              ? `หนังสือ ${stats.totalPagesRead.toLocaleString()} หน้า • หลักสูตร ${stats.totalEpisodesStudied.toLocaleString()} ตอน`
+              : 'รวมจากทุกบันทึกที่ระบุเวลา'}
           </div>
         </div>
 
@@ -731,6 +1531,10 @@ export function AwammView() {
           <div className="space-y-2.5">
             {stats.byCategory.map((c) => {
               const Icon = CATEGORY_ICONS[c.id];
+              const bookPagesForCat =
+                c.id === 'book_reading' ? stats.totalPagesRead : 0;
+              const courseEpsForCat =
+                c.id === 'online_study' ? stats.totalEpisodesStudied : 0;
               return (
                 <div key={c.id} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -739,8 +1543,10 @@ export function AwammView() {
                       {c.label}
                     </span>
                     <span className="tabular-nums text-[var(--text-secondary)]">
-                      {c.count} ครั้ง{c.minutes > 0 ? ` • ${formatDurationTh(c.minutes)}` : ''} (
-                      {c.percent}%)
+                      {c.count} ครั้ง
+                      {bookPagesForCat > 0 ? ` • ${bookPagesForCat.toLocaleString()} หน้า` : ''}
+                      {courseEpsForCat > 0 ? ` • ${courseEpsForCat.toLocaleString()} ตอน` : ''}
+                      {c.minutes > 0 ? ` • ${formatDurationTh(c.minutes)}` : ''} ({c.percent}%)
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
@@ -851,6 +1657,27 @@ export function AwammView() {
             const linkedDonation = entry.linkedDonationId
               ? donationById.get(entry.linkedDonationId)
               : undefined;
+            const effectiveMinutes = getEffectiveAwammMinutes(entry);
+            const bookPct =
+              entry.category === 'book_reading'
+                ? computeBookProgressPercent(entry.pagesRead, entry.totalPages)
+                : null;
+            const hasBookPages =
+              entry.category === 'book_reading' &&
+              ((entry.pagesRead ?? 0) > 0 || (entry.totalPages ?? 0) > 0);
+            const studiedEps = entry.studiedEpisodes ?? [];
+            const hasCourseProgress =
+              entry.category === 'online_study' &&
+              (studiedEps.length > 0 || (entry.totalEpisodes ?? 0) > 0);
+            const coursePct = hasCourseProgress
+              ? computeCourseProgressPercent(studiedEps.length, entry.totalEpisodes)
+              : null;
+            const nextEpNum = hasCourseProgress
+              ? getNextUnstudiedEpisode(studiedEps, entry.totalEpisodes)
+              : 1;
+            const isBookEditing = editingBookPagesId === entry.id;
+            const isQuickEpOpen = quickEpisodeEntryId === entry.id;
+            const isEpsExpanded = Boolean(expandedEpisodeEntryIds[entry.id]);
 
             return (
               <article
@@ -868,10 +1695,30 @@ export function AwammView() {
                         <Calendar className="h-3 w-3" />
                         {formatThaiDate(entry.date)}
                       </span>
-                      {entry.durationMinutes && (
+                      {hasBookPages && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 font-semibold tabular-nums text-[var(--accent-text)]">
+                          <BookOpen className="h-3 w-3" />
+                          {entry.totalPages && entry.totalPages > 0
+                            ? `${entry.pagesRead ?? 0} / ${entry.totalPages} หน้า${
+                                bookPct !== null ? ` (${bookPct}%)` : ''
+                              }`
+                            : `อ่านแล้ว ${entry.pagesRead} หน้า`}
+                        </span>
+                      )}
+                      {hasCourseProgress && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 font-semibold tabular-nums text-[var(--accent-text)]">
+                          <ListChecks className="h-3 w-3" />
+                          ศึกษาแล้ว {studiedEps.length}
+                          {entry.totalEpisodes && entry.totalEpisodes > 0
+                            ? ` / ${entry.totalEpisodes}`
+                            : ''}{' '}
+                          ตอน{coursePct !== null ? ` (${coursePct}%)` : ''}
+                        </span>
+                      )}
+                      {entry.category !== 'book_reading' && effectiveMinutes > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--gold-soft)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
                           <Clock className="h-3 w-3 text-[var(--gold)]" />
-                          {formatDurationTh(entry.durationMinutes)}
+                          {formatDurationTh(effectiveMinutes)}
                         </span>
                       )}
                       {linkedDonation && (linkedDonation.directAmount ?? 0) > 0 && (
@@ -955,6 +1802,355 @@ export function AwammView() {
                     )}
                   </div>
                 </div>
+
+                {entry.category === 'book_reading' && (
+                  <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 p-3 space-y-2">
+                    {entry.totalPages && entry.totalPages > 0 && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all"
+                          style={{ width: `${bookPct ?? 0}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[var(--text-secondary)] tabular-nums">
+                        {entry.totalPages && entry.totalPages > 0
+                          ? `ความคืบหน้า: ${entry.pagesRead ?? 0} / ${entry.totalPages} หน้า`
+                          : entry.pagesRead
+                            ? `อ่านถึงหน้า ${entry.pagesRead}`
+                            : 'ยังไม่ได้ระบุจำนวนหน้า'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isBookEditing) {
+                            setEditingBookPagesId(null);
+                          } else {
+                            setEditingBookPagesId(entry.id);
+                            setQuickPagesInput(entry.pagesRead ? String(entry.pagesRead) : '0');
+                            setQuickTotalPagesInput(
+                              entry.totalPages ? String(entry.totalPages) : ''
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        <span>{isBookEditing ? 'ปิด' : 'อัปเดตหน้า'}</span>
+                      </button>
+                    </div>
+
+                    {isBookEditing && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-color)]/60">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="text-[var(--text-muted)]">หน้า:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50000}
+                            value={quickPagesInput}
+                            onChange={(e) => setQuickPagesInput(e.target.value)}
+                            className="min-h-[32px] w-20 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs font-bold tabular-nums text-[var(--text-primary)]"
+                          />
+                          <span className="text-[var(--text-muted)]">/</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50000}
+                            value={quickTotalPagesInput}
+                            onChange={(e) => setQuickTotalPagesInput(e.target.value)}
+                            placeholder="ทั้งหมด"
+                            className="min-h-[32px] w-20 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs font-bold tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {[5, 10].map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => {
+                                const cur = Math.max(0, Math.round(Number(quickPagesInput) || 0));
+                                const tot = Math.max(
+                                  0,
+                                  Math.round(Number(quickTotalPagesInput) || 0)
+                                );
+                                const next = tot > 0 ? Math.min(tot, cur + d) : cur + d;
+                                setQuickPagesInput(String(next));
+                              }}
+                              className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                            >
+                              +{d}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateEntryBookPages(
+                                entry,
+                                Number(quickPagesInput) || 0,
+                                Number(quickTotalPagesInput) || undefined
+                              )
+                            }
+                            className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                          >
+                            บันทึก
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingBookPagesId(null)}
+                            className="rounded-lg border border-[var(--border-color)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            ยกเลิก
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {hasCourseProgress && (
+                  <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 p-3 space-y-2">
+                    {entry.totalEpisodes && entry.totalEpisodes > 0 && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all"
+                          style={{ width: `${coursePct ?? 0}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="text-[var(--text-secondary)]">
+                        <span className="font-semibold">ตอนที่ศึกษาแล้ว:</span>{' '}
+                        <span className="font-medium text-[var(--text-primary)] tabular-nums">
+                          {studiedEps.length > 0
+                            ? formatEpisodeRanges(studiedEps.map((ep) => ep.episodeNumber))
+                            : 'ยังไม่ได้บันทึกตอน'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isQuickEpOpen) {
+                              setQuickEpisodeEntryId(null);
+                            } else {
+                              openCardEpisodeEditor(entry);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>บันทึกตอนที่ {nextEpNum}</span>
+                        </button>
+                        {(studiedEps.length > 0 ||
+                          (entry.totalEpisodes && entry.totalEpisodes <= 200)) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedEpisodeEntryIds((prev) => ({
+                                ...prev,
+                                [entry.id]: !prev[entry.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                          >
+                            {isEpsExpanded ? (
+                              <ChevronUp className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                            <span>ดูรายละเอียดตอน ({studiedEps.length})</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isQuickEpOpen && (
+                      <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-2.5 space-y-2">
+                        <div className="grid gap-2 sm:grid-cols-12">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
+                              ตอนที่
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={5000}
+                              value={quickEpNum}
+                              onChange={(e) => setQuickEpNum(e.target.value)}
+                              className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs font-bold tabular-nums text-[var(--text-primary)]"
+                            />
+                          </div>
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
+                              ชื่อตอน (ไม่บังคับ)
+                            </label>
+                            <input
+                              type="text"
+                              value={quickEpTitle}
+                              onChange={(e) => setQuickEpTitle(e.target.value)}
+                              placeholder="ชื่อตอน / หัวข้อ"
+                              className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
+                              โน้ตเฉพาะตอน (ไม่บังคับ)
+                            </label>
+                            <input
+                              type="text"
+                              value={quickEpNote}
+                              onChange={(e) => setQuickEpNote(e.target.value)}
+                              placeholder="หมายเหตุสั้นๆ"
+                              className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
+                            />
+                          </div>
+                        </div>
+
+                        <SessionDraftsEditor
+                          drafts={quickEpSessions}
+                          onChange={setQuickEpSessions}
+                          compact
+                        />
+
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setQuickEpisodeEntryId(null)}
+                            className="rounded-lg border border-[var(--border-color)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            ยกเลิก
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveCardQuickEpisode(entry)}
+                            className="rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                          >
+                            บันทึกตอน
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {isEpsExpanded && (
+                      <div className="space-y-2 pt-1 border-t border-[var(--border-color)]/60">
+                        {entry.totalEpisodes &&
+                          entry.totalEpisodes >= 1 &&
+                          entry.totalEpisodes <= 200 && (() => {
+                            const doneSet = new Set(studiedEps.map((ep) => ep.episodeNumber));
+                            return (
+                              <div className="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-12 gap-1 rounded-lg bg-[var(--bg-surface)] p-2">
+                                {Array.from(
+                                  { length: entry.totalEpisodes },
+                                  (_, idx) => idx + 1
+                                ).map((num) => {
+                                  const done = doneSet.has(num);
+                                  return (
+                                    <button
+                                      key={num}
+                                      type="button"
+                                      onClick={() => handleToggleCardEpisode(entry, num)}
+                                      className={`min-h-[28px] rounded border text-[11px] font-bold tabular-nums transition-colors ${
+                                        done
+                                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                                      }`}
+                                      title={
+                                        done
+                                          ? `ตอนที่ ${num}: ศึกษาแล้ว (แตะเพื่อยกเลิก)`
+                                          : `ตอนที่ ${num}: แตะเพื่อบันทึกว่าศึกษาแล้ว`
+                                      }
+                                    >
+                                      {num}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+
+                        {studiedEps.length > 0 && (
+                          <div className="max-h-64 overflow-y-auto space-y-1.5">
+                            {studiedEps.map((ep) => {
+                              const epMins = getEffectiveEpisodeMinutes(ep);
+                              return (
+                                <div
+                                  key={ep.episodeNumber}
+                                  className="flex items-start justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-bold tabular-nums text-[var(--accent-text)]">
+                                        <Check className="h-3 w-3" />
+                                        ตอนที่ {ep.episodeNumber}
+                                      </span>
+                                      {ep.title && (
+                                        <span className="font-semibold text-[var(--text-primary)]">
+                                          {ep.title}
+                                        </span>
+                                      )}
+                                      {epMins > 0 && (
+                                        <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                          {formatDurationTh(epMins)}
+                                        </span>
+                                      )}
+                                      {(!ep.sessions || ep.sessions.length === 0) &&
+                                        ep.studiedDate && (
+                                          <span className="text-[11px] text-[var(--text-muted)]">
+                                            {formatThaiDate(ep.studiedDate)}
+                                          </span>
+                                        )}
+                                    </div>
+                                    {ep.sessions && ep.sessions.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                                        {ep.sessions.map((s) => (
+                                          <span
+                                            key={s.date}
+                                            className="rounded border border-[var(--border-color)] bg-[var(--bg-elevated)] px-1.5 py-0.5 tabular-nums"
+                                          >
+                                            {formatThaiDate(s.date)}:{' '}
+                                            {formatDurationTh(s.durationMinutes)}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {ep.note && (
+                                      <div className="text-[11px] text-[var(--text-secondary)]">
+                                        โน้ต: {ep.note}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openCardEpisodeEditor(entry, ep)}
+                                      className="rounded px-1.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                      title={`แก้ไขตอนที่ ${ep.episodeNumber}`}
+                                    >
+                                      แก้ไข
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleCardEpisode(entry, ep.episodeNumber)
+                                      }
+                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                                      title={`ลบตอนที่ ${ep.episodeNumber}`}
+                                      aria-label={`ลบตอนที่ ${ep.episodeNumber}`}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {entry.keyTakeaways && (
                   <p className="font-thai m-0 whitespace-pre-line rounded-xl bg-[var(--bg-subtle)]/55 p-3 text-sm text-[var(--text-primary)]">

@@ -3,6 +3,7 @@ import type {
   AwammEntry,
   ReadingLog,
 } from '../types/models.ts';
+import { getEffectiveAwammMinutes } from './awammStats.ts';
 import { shiftDateKey } from './stats.ts';
 import { getLocalDateKey } from './storage.ts';
 
@@ -128,10 +129,54 @@ function sumQuranAyahsForDate(readingLog: ReadingLog, dateKey: string): number {
 function buildAwammByDate(entries: AwammEntry[]) {
   const map: Record<string, { count: number; minutes: number; titles: string[] }> = {};
   for (const e of entries) {
+    let usedDatedEpisode = false;
+
+    for (const ep of e.studiedEpisodes ?? []) {
+      const label = e.title
+        ? `${e.title} (ตอนที่ ${ep.episodeNumber})`
+        : `ตอนที่ ${ep.episodeNumber}`;
+      const validSessions = (ep.sessions ?? []).filter(
+        (s) =>
+          typeof s.date === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(s.date) &&
+          typeof s.durationMinutes === 'number' &&
+          s.durationMinutes > 0
+      );
+
+      if (validSessions.length > 0) {
+        usedDatedEpisode = true;
+        for (const s of validSessions) {
+          const bucket = (map[s.date] ??= { count: 0, minutes: 0, titles: [] });
+          bucket.count += 1;
+          bucket.minutes += s.durationMinutes;
+          if (bucket.titles.length < 5 && !bucket.titles.includes(label)) {
+            bucket.titles.push(label);
+          }
+        }
+      } else if (
+        typeof ep.studiedDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(ep.studiedDate)
+      ) {
+        usedDatedEpisode = true;
+        const dk = ep.studiedDate;
+        const bucket = (map[dk] ??= { count: 0, minutes: 0, titles: [] });
+        bucket.count += 1;
+        bucket.minutes +=
+          typeof ep.durationMinutes === 'number' && ep.durationMinutes > 0
+            ? ep.durationMinutes
+            : 0;
+        if (bucket.titles.length < 5 && !bucket.titles.includes(label)) {
+          bucket.titles.push(label);
+        }
+      }
+    }
+
+    if (usedDatedEpisode) continue;
+
     if (!e.date || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) continue;
     const bucket = (map[e.date] ??= { count: 0, minutes: 0, titles: [] });
     bucket.count += 1;
-    bucket.minutes += typeof e.durationMinutes === 'number' && e.durationMinutes > 0 ? e.durationMinutes : 0;
+    bucket.minutes += getEffectiveAwammMinutes(e);
     if (e.title && bucket.titles.length < 5) {
       bucket.titles.push(e.title);
     }

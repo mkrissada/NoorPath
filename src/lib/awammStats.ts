@@ -1,4 +1,4 @@
-import type { AwammCategory, AwammEntry } from '../types/models.ts';
+import type { AwammCategory, AwammEntry, AwammEpisodeItem } from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
 import { getLocalDateKey } from './storage.ts';
 
@@ -26,13 +26,13 @@ export const AWAMM_CATEGORY_META: AwammCategoryMeta[] = [
     id: 'book_reading',
     label: 'อ่านหนังสือ / ตำราเพิ่มเติม',
     shortLabel: 'อ่านหนังสือ',
-    sourcePlaceholder: 'ชื่อผู้แต่ง / บทที่อ่าน',
+    sourcePlaceholder: 'ชื่อผู้แต่ง / สำนักพิมพ์',
   },
   {
     id: 'online_study',
-    label: 'เรียนออนไลน์ / ฟังย้อนหลัง',
+    label: 'เรียนออนไลน์ / หลักสูตร / ซีรีส์',
     shortLabel: 'ออนไลน์',
-    sourcePlaceholder: 'ชื่อคอร์ส / ช่อง / ผู้สอน',
+    sourcePlaceholder: 'ชื่อผู้สอน / ช่อง / สถาบัน (เช่น อ.อามีน ลอนา)',
   },
   {
     id: 'other',
@@ -61,6 +61,8 @@ export interface AwammMonthlyPoint {
 export interface AwammDashboardStats {
   totalEntries: number;
   totalMinutes: number;
+  totalPagesRead: number;
+  totalEpisodesStudied: number;
   thisMonthCount: number;
   lastMonthCount: number;
   monthDelta: number;
@@ -96,6 +98,155 @@ export function formatDurationTh(minutes: number): string {
   return mins > 0 ? `${hrs} ชม. ${mins} นาที` : `${hrs} ชม.`;
 }
 
+export function getEffectiveEpisodeMinutes(ep: AwammEpisodeItem): number {
+  if (ep.sessions && ep.sessions.length > 0) {
+    let sessSum = 0;
+    for (const s of ep.sessions) {
+      if (typeof s.durationMinutes === 'number' && s.durationMinutes > 0) {
+        sessSum += s.durationMinutes;
+      }
+    }
+    if (sessSum > 0) return sessSum;
+  }
+  return typeof ep.durationMinutes === 'number' && ep.durationMinutes > 0
+    ? ep.durationMinutes
+    : 0;
+}
+
+export function getEffectiveAwammMinutes(entry: AwammEntry): number {
+  if (entry.studiedEpisodes && entry.studiedEpisodes.length > 0) {
+    let epSum = 0;
+    for (const ep of entry.studiedEpisodes) {
+      epSum += getEffectiveEpisodeMinutes(ep);
+    }
+    if (epSum > 0) return epSum;
+  }
+  return typeof entry.durationMinutes === 'number' && entry.durationMinutes > 0
+    ? entry.durationMinutes
+    : 0;
+}
+
+export function parseEpisodeSelection(input: string, maxEpisode = 2000): number[] {
+  const limit = Math.max(1, Math.floor(maxEpisode));
+  const normalized = input.replace(/[–—~]/g, '-');
+  const tokens = normalized.split(/[,\n;]+/);
+  const nums = new Set<number>();
+
+  for (const rawToken of tokens) {
+    const token = rawToken.trim();
+    if (!token) continue;
+    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+      const start = Math.max(1, Math.min(a, b));
+      const end = Math.min(limit, Math.max(a, b));
+      for (let n = start; n <= end; n++) {
+        nums.add(n);
+      }
+      continue;
+    }
+
+    for (const part of token.split(/\s+/)) {
+      if (!/^\d+$/.test(part)) continue;
+      const n = Number(part);
+      if (n >= 1 && n <= limit) {
+        nums.add(n);
+      }
+    }
+  }
+
+  return Array.from(nums).sort((a, b) => a - b);
+}
+
+export function formatEpisodeRanges(episodeNumbers: number[]): string {
+  const sorted = Array.from(
+    new Set(
+      episodeNumbers
+        .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 1)
+        .map((n) => Math.floor(n))
+    )
+  ).sort((a, b) => a - b);
+
+  if (sorted.length === 0) return '';
+
+  const parts: string[] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === end + 1) {
+      end = cur;
+    } else {
+      parts.push(start === end ? `${start}` : `${start}–${end}`);
+      start = cur;
+      end = cur;
+    }
+  }
+  parts.push(start === end ? `${start}` : `${start}–${end}`);
+  return parts.join(', ');
+}
+
+export function getNextUnstudiedEpisode(
+  studiedEpisodes?: AwammEpisodeItem[],
+  totalEpisodes?: number
+): number {
+  const set = new Set<number>();
+  let maxNum = 0;
+  for (const ep of studiedEpisodes ?? []) {
+    if (typeof ep.episodeNumber === 'number' && ep.episodeNumber >= 1) {
+      const n = Math.floor(ep.episodeNumber);
+      set.add(n);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  const limit =
+    typeof totalEpisodes === 'number' && Number.isFinite(totalEpisodes) && totalEpisodes > 0
+      ? Math.floor(totalEpisodes)
+      : 0;
+  if (limit > 0) {
+    for (let n = 1; n <= limit; n++) {
+      if (!set.has(n)) return n;
+    }
+  }
+  return maxNum + 1;
+}
+
+export function computeBookProgressPercent(
+  pagesRead?: number,
+  totalPages?: number
+): number | null {
+  if (
+    typeof pagesRead !== 'number' ||
+    !Number.isFinite(pagesRead) ||
+    pagesRead <= 0 ||
+    typeof totalPages !== 'number' ||
+    !Number.isFinite(totalPages) ||
+    totalPages <= 0
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.min(100, Math.round((pagesRead / totalPages) * 100)));
+}
+
+export function computeCourseProgressPercent(
+  studiedCount: number,
+  totalEpisodes?: number
+): number | null {
+  if (
+    typeof totalEpisodes !== 'number' ||
+    !Number.isFinite(totalEpisodes) ||
+    totalEpisodes <= 0
+  ) {
+    return null;
+  }
+  const safeCount = Math.max(0, Math.floor(studiedCount));
+  return Math.max(0, Math.min(100, Math.round((safeCount / totalEpisodes) * 100)));
+}
+
 function shiftMonthKey(year: number, month1To12: number, deltaMonths: number): {
   year: number;
   month: number;
@@ -127,6 +278,8 @@ export function computeAwammStats(
   const lastMonthKey = shiftMonthKey(todayYear, todayMonth, -1).monthKey;
 
   let totalMinutes = 0;
+  let totalPagesRead = 0;
+  let totalEpisodesStudied = 0;
   let thisMonthCount = 0;
   let lastMonthCount = 0;
   let thisWeekCount = 0;
@@ -142,19 +295,52 @@ export function computeAwammStats(
   const activeDatesSet = new Set<string>();
 
   for (const e of entries) {
-    const mins = typeof e.durationMinutes === 'number' && e.durationMinutes > 0 ? e.durationMinutes : 0;
+    const mins = getEffectiveAwammMinutes(e);
     totalMinutes += mins;
+
+    if (typeof e.pagesRead === 'number' && e.pagesRead > 0) {
+      totalPagesRead += e.pagesRead;
+    }
+    if (e.studiedEpisodes && e.studiedEpisodes.length > 0) {
+      totalEpisodesStudied += e.studiedEpisodes.length;
+    }
 
     const cat = e.category in catCounts ? e.category : 'other';
     catCounts[cat].count += 1;
     catCounts[cat].minutes += mins;
+
+    let distributedSessionMins = 0;
+    if (e.studiedEpisodes && e.studiedEpisodes.length > 0) {
+      for (const ep of e.studiedEpisodes) {
+        if (ep.sessions && ep.sessions.length > 0) {
+          for (const s of ep.sessions) {
+            if (typeof s.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.date)) {
+              activeDatesSet.add(s.date);
+              const smk = s.date.slice(0, 7);
+              const smb = (monthBuckets[smk] ??= { count: 0, minutes: 0 });
+              const sMins =
+                typeof s.durationMinutes === 'number' && s.durationMinutes > 0
+                  ? s.durationMinutes
+                  : 0;
+              smb.minutes += sMins;
+              distributedSessionMins += sMins;
+            }
+          }
+        } else if (
+          typeof ep.studiedDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(ep.studiedDate)
+        ) {
+          activeDatesSet.add(ep.studiedDate);
+        }
+      }
+    }
 
     if (typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date)) {
       activeDatesSet.add(e.date);
       const mk = e.date.slice(0, 7);
       const mb = (monthBuckets[mk] ??= { count: 0, minutes: 0 });
       mb.count += 1;
-      mb.minutes += mins;
+      mb.minutes += Math.max(0, mins - distributedSessionMins);
 
       if (mk === thisMonthKey) thisMonthCount += 1;
       else if (mk === lastMonthKey) lastMonthCount += 1;
@@ -225,6 +411,8 @@ export function computeAwammStats(
   return {
     totalEntries,
     totalMinutes,
+    totalPagesRead,
+    totalEpisodesStudied,
     thisMonthCount,
     lastMonthCount,
     monthDelta: thisMonthCount - lastMonthCount,

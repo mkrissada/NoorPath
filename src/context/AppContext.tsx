@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { bookmarkCoversAyah } from '../lib/bookmarks';
+import { AWAMM_SEED_VERSION, applyBuiltInAwammSeed } from '../lib/awammSeed';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
 import {
   ensureDefaultSavingsGoals,
@@ -18,6 +19,7 @@ import {
   getLocalDateKey,
   importUserData,
   loadAwammEntries,
+  loadAwammSeedVersion,
   loadBookmarks,
   loadDonationEntries,
   loadHifzProgress,
@@ -29,7 +31,9 @@ import {
   loadSyncConfig,
   loadSyncOutbox,
   loadSyncTombstones,
+  normalizeAwammEpisodes,
   saveAwammEntries,
+  saveAwammSeedVersion,
   saveBookmarks,
   saveDonationEntries,
   saveHifzProgress,
@@ -468,6 +472,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [syncNow]
   );
 
+  // One-shot built-in Awamm+ seed import (before auto-sync)
+  useEffect(() => {
+    if (loadAwammSeedVersion() === AWAMM_SEED_VERSION) return;
+    const currentEntries = loadAwammEntries();
+    const tombstones = loadSyncTombstones();
+    const { entries, changedEntry } = applyBuiltInAwammSeed(currentEntries, tombstones);
+    saveAwammSeedVersion(AWAMM_SEED_VERSION);
+    if (changedEntry) {
+      setAwammEntries(entries);
+      saveAwammEntries(entries);
+      localStateRef.current = { ...localStateRef.current, awammEntries: entries };
+      enqueueSyncRecords([
+        makeAwammRecord(
+          changedEntry.id,
+          changedEntry,
+          syncConfigRef.current.deviceId,
+          changedEntry.updatedAt
+        ),
+      ]);
+      setSyncState((prev) => ({
+        ...prev,
+        pendingCount: Object.keys(loadSyncOutbox()).length,
+      }));
+    }
+  }, []);
+
   // Auto-sync on launch, reconnect, and tab visibility return
   useEffect(() => {
     const cfg = syncConfigRef.current;
@@ -901,6 +931,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         input.id?.trim() ||
         `awamm-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
+      const cleanEpisodes =
+        input.studiedEpisodes && input.studiedEpisodes.length > 0
+          ? normalizeAwammEpisodes(input.studiedEpisodes)
+          : [];
+      const cleanPagesRead =
+        typeof input.pagesRead === 'number' && Number.isFinite(input.pagesRead) && input.pagesRead > 0
+          ? Math.round(input.pagesRead)
+          : undefined;
+      const cleanTotalPages =
+        typeof input.totalPages === 'number' && Number.isFinite(input.totalPages) && input.totalPages > 0
+          ? Math.round(input.totalPages)
+          : undefined;
+      const cleanTotalEpisodes =
+        typeof input.totalEpisodes === 'number' &&
+        Number.isFinite(input.totalEpisodes) &&
+        input.totalEpisodes > 0
+          ? Math.round(input.totalEpisodes)
+          : undefined;
+
       let savedEntry: AwammEntry = {
         ...input,
         id: entryId,
@@ -911,6 +960,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           typeof input.durationMinutes === 'number' && input.durationMinutes > 0
             ? Math.round(input.durationMinutes)
             : undefined,
+        pagesRead: cleanPagesRead,
+        totalPages: cleanTotalPages,
+        totalEpisodes: cleanTotalEpisodes,
+        studiedEpisodes: cleanEpisodes.length > 0 ? cleanEpisodes : undefined,
         tags:
           input.tags && input.tags.length > 0
             ? Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean)))

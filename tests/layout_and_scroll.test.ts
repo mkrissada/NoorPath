@@ -121,10 +121,15 @@ test('layout and CSS use native document scroll, edge-to-edge reading, auto-hide
   assert.ok(appShell.includes('min-h-dvh'));
   assert.equal(appShell.includes('flex h-dvh w-full flex-col overflow-hidden'), false);
   assert.equal(appShell.includes('min-h-0 flex-1 overflow-y-auto'), false);
-  // Persistent left rail removed; drawer-only sidebar + App icon navigates to Dashboard + mushaf removed from NAV_ITEMS
+  // Persistent left rail removed; single website icon opens navigation drawer + mushaf removed from NAV_ITEMS
   assert.equal(appShell.includes('md:w-20 lg:w-60'), false);
   assert.equal(/id:\s*'mushaf'/.test(appShell), false);
   assert.ok(appShell.includes("selectTab('dashboard')"));
+  assert.equal(appShell.includes('aria-label="Dashboard"'), false);
+  assert.match(
+    appShell,
+    /aria-label="เปิดเมนูนำทาง"[\s\S]*?<img[\s\S]*?src="\.\/icons\/icon\.svg"/
+  );
 
   const appContext = fs.readFileSync(
     path.join(ROOT_DIR, 'src', 'context', 'AppContext.tsx'),

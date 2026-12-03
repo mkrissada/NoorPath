@@ -2,6 +2,8 @@ import type {
   AppSettings,
   AwammCategory,
   AwammEntry,
+  AwammEpisodeItem,
+  AwammEpisodeSession,
   BookmarkItem,
   DonationEntry,
   DonationFrequency,
@@ -27,6 +29,7 @@ export const STORAGE_KEYS = {
   HIFZ: 'noorpath:hifz:v1',
   READING: 'noorpath:reading:v1',
   AWAMM_LOGS: 'noorpath:awammLogs:v1',
+  AWAMM_SEED_VERSION: 'noorpath:awammSeedVersion:v1',
   DONATION_LOGS: 'noorpath:donationLogs:v1',
   SAVINGS_GOALS: 'noorpath:savingsGoals:v1',
   CUSTOM_SURAH_NAMES: 'noorpath:customSurahNamesTh:v1',
@@ -372,6 +375,72 @@ export function sortAwammEntries(entries: AwammEntry[]): AwammEntry[] {
   });
 }
 
+export function normalizeAwammEpisodes(raw: unknown): AwammEpisodeItem[] {
+  if (!Array.isArray(raw)) return [];
+  const byNum = new Map<number, AwammEpisodeItem>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const ep = item as Partial<AwammEpisodeItem>;
+    const num =
+      typeof ep.episodeNumber === 'number' && Number.isFinite(ep.episodeNumber)
+        ? Math.floor(ep.episodeNumber)
+        : 0;
+    if (num < 1) continue;
+
+    const clean: AwammEpisodeItem = { episodeNumber: num };
+    if (typeof ep.title === 'string' && ep.title.trim()) {
+      clean.title = ep.title.trim();
+    }
+    if (
+      typeof ep.durationMinutes === 'number' &&
+      Number.isFinite(ep.durationMinutes) &&
+      ep.durationMinutes > 0
+    ) {
+      clean.durationMinutes = Math.round(ep.durationMinutes);
+    }
+    if (typeof ep.studiedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ep.studiedDate)) {
+      clean.studiedDate = ep.studiedDate;
+    }
+
+    if (Array.isArray(ep.sessions) && ep.sessions.length > 0) {
+      const sessByDate = new Map<string, AwammEpisodeSession>();
+      for (const s of ep.sessions) {
+        if (!s || typeof s !== 'object') continue;
+        const sess = s as Partial<AwammEpisodeSession>;
+        if (typeof sess.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(sess.date)) continue;
+        if (
+          typeof sess.durationMinutes !== 'number' ||
+          !Number.isFinite(sess.durationMinutes) ||
+          sess.durationMinutes <= 0
+        ) {
+          continue;
+        }
+        sessByDate.set(sess.date, {
+          date: sess.date,
+          durationMinutes: Math.round(sess.durationMinutes),
+        });
+      }
+      const sessions = Array.from(sessByDate.values()).sort((a, b) =>
+        a.date.localeCompare(b.date)
+      );
+      if (sessions.length > 0) {
+        clean.sessions = sessions;
+        clean.durationMinutes = sessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+        const latestSessionDate = sessions[sessions.length - 1].date;
+        if (!clean.studiedDate || latestSessionDate > clean.studiedDate) {
+          clean.studiedDate = latestSessionDate;
+        }
+      }
+    }
+
+    if (typeof ep.note === 'string' && ep.note.trim()) {
+      clean.note = ep.note.trim();
+    }
+    byNum.set(num, clean);
+  }
+  return Array.from(byNum.values()).sort((a, b) => a.episodeNumber - b.episodeNumber);
+}
+
 export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
   if (!Array.isArray(raw)) return [];
   const list: AwammEntry[] = [];
@@ -381,7 +450,10 @@ export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
     if (typeof e.id !== 'string' || !e.id.trim()) continue;
     const title = typeof e.title === 'string' ? e.title.trim() : '';
     const keyTakeaways = typeof e.keyTakeaways === 'string' ? e.keyTakeaways.trim() : '';
-    if (!title && !keyTakeaways) continue;
+    const studiedEpisodes = normalizeAwammEpisodes(e.studiedEpisodes);
+    const hasPages =
+      typeof e.pagesRead === 'number' && Number.isFinite(e.pagesRead) && e.pagesRead > 0;
+    if (!title && !keyTakeaways && studiedEpisodes.length === 0 && !hasPages) continue;
     const category: AwammCategory =
       e.category && VALID_AWAMM_CATEGORIES.includes(e.category) ? e.category : 'other';
     const date =
@@ -410,6 +482,31 @@ export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
     ) {
       clean.durationMinutes = Math.round(e.durationMinutes);
     }
+    if (
+      typeof e.pagesRead === 'number' &&
+      Number.isFinite(e.pagesRead) &&
+      e.pagesRead >= 0
+    ) {
+      const roundedPages = Math.round(e.pagesRead);
+      if (roundedPages > 0) clean.pagesRead = roundedPages;
+    }
+    if (
+      typeof e.totalPages === 'number' &&
+      Number.isFinite(e.totalPages) &&
+      e.totalPages > 0
+    ) {
+      clean.totalPages = Math.round(e.totalPages);
+    }
+    if (
+      typeof e.totalEpisodes === 'number' &&
+      Number.isFinite(e.totalEpisodes) &&
+      e.totalEpisodes > 0
+    ) {
+      clean.totalEpisodes = Math.round(e.totalEpisodes);
+    }
+    if (studiedEpisodes.length > 0) {
+      clean.studiedEpisodes = studiedEpisodes;
+    }
     if (Array.isArray(e.tags)) {
       const tags = Array.from(
         new Set(
@@ -435,6 +532,26 @@ export function loadAwammEntries(): AwammEntry[] {
 
 export function saveAwammEntries(entries: AwammEntry[]): void {
   writeJson(STORAGE_KEYS.AWAMM_LOGS, sortAwammEntries(entries));
+}
+
+export function loadAwammSeedVersion(): string {
+  const ls = getStorage();
+  if (!ls) return '';
+  try {
+    return ls.getItem(STORAGE_KEYS.AWAMM_SEED_VERSION) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveAwammSeedVersion(version: string): void {
+  const ls = getStorage();
+  if (!ls) return;
+  try {
+    ls.setItem(STORAGE_KEYS.AWAMM_SEED_VERSION, version);
+  } catch {
+    // Ignore quota errors cleanly
+  }
 }
 
 const VALID_DONATION_TYPES: DonationType[] = [

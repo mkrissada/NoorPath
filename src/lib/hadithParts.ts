@@ -11,6 +11,11 @@ export interface HadithParts {
   takhrijWords: string[];
 }
 
+export interface ThaiHadithParts {
+  narrator: string;
+  matn: string;
+}
+
 const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 const SINGLE_DIACRITIC_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/;
 const SALAWAT_PATTERN =
@@ -137,6 +142,59 @@ export function splitHadithArabic(arabic: string): HadithParts {
     matnWords: matn ? matn.split(/\s+/).filter(Boolean) : [],
     takhrijWords: takhrij ? takhrij.split(/\s+/).filter(Boolean) : [],
   };
+}
+
+const THAI_RAD_STAGE1_RE =
+  /^[\s\S]{3,260}?(?:[-–]\s*)?เราะ[ฎฏ]ิยัลลอ[ฮห][ุ์ฺ]?\s*(?:อัน(?:ฮุมา|ฮุม|ฮา|ฮุ|ฮฺ)|ฮุมา|ฮุม|ฮา|ฮุ)?(?:\s*[-–])?(?:\s*(?:ได้\s*)?(?:กล่าว|เล่า|รายงาน|ถาม|บอก)?ว่า)?\s*[:：]?\s*/;
+
+const THAI_FROM_STAGE1_RE =
+  /^(?:รายงาน|มีรายงาน|เล่า)?จาก[\s\S]{3,220}?(?:ได้\s*)?(?:กล่าวว่า|เล่าว่า|รายงานว่า|ถามว่า|ว่า)\s*[:：]?\s*/;
+
+const THAI_PROPHET_STAGE2_RE =
+  /^(?:แท้จริง\s*)?(?:ฉันได้ยิน|ข้าพเจ้าได้ยิน|ฉันเห็น|ข้าพเจ้าเห็น|ฉันจดจำมาจาก|ว่า\s*)?(?:ท่าน\s*)?(?:นบี|เราะซูลุลลอฮ์|เราะซูลุลลอฮฺ|เราะสูลุลลอฮ์|เราะสูลุลลอฮฺ|รอซูลุลลอฮ์|รอซูลุลลอฮฺ|รอสูลุลลอฮ์|รอสูลุลลอฮฺ|ศาสนทูต|เราะซูลของอัลลอฮ์|เราะสูลของอัลลอฮ์)(?:\s*ของอัลลอฮ[์ฺ])?(?:\s*ﷺ)?(?:\s*ได้)?(?:\s*กล่าว(?:แก่ฉัน(?:ถึง[^\n:：]{1,30})?)?|\s*ตรัส|\s*เล่า|\s*สอน|\s*สั่ง|\s*กล่าวว่า)?(?:\s*ว่า)?\s*[:：]\s*/;
+
+/**
+ * Splits a Thai Hadith translation into its narrator/chain intro (`narrator`)
+ * and the main prophetic text (`matn`), analogous to Sunnah.com's English/Arabic layout.
+ */
+export function splitHadithThai(thaiText: string): ThaiHadithParts {
+  const raw = (thaiText ?? '').trim();
+  if (!raw) return { narrator: '', matn: '' };
+
+  let splitIdx = 0;
+
+  const radMatch = raw.match(THAI_RAD_STAGE1_RE);
+  if (radMatch && radMatch[0].length < raw.length * 0.8) {
+    let cand = radMatch[0].length;
+    const after = raw.slice(cand);
+    const propMatch = after.match(THAI_PROPHET_STAGE2_RE);
+    if (propMatch && cand + propMatch[0].length < raw.length * 0.85) {
+      cand += propMatch[0].length;
+    }
+    splitIdx = cand;
+  } else {
+    const fromMatch = raw.match(THAI_FROM_STAGE1_RE);
+    if (fromMatch && fromMatch[0].length < raw.length * 0.78) {
+      let cand = fromMatch[0].length;
+      const after = raw.slice(cand);
+      const propMatch = after.match(THAI_PROPHET_STAGE2_RE);
+      if (propMatch && cand + propMatch[0].length < raw.length * 0.82) {
+        cand += propMatch[0].length;
+      }
+      splitIdx = cand;
+    }
+  }
+
+  if (splitIdx <= 0 || splitIdx >= raw.length) {
+    return { narrator: '', matn: raw };
+  }
+
+  const narrator = raw.slice(0, splitIdx).trim();
+  const matn = raw.slice(splitIdx).trim();
+  if (!matn) {
+    return { narrator: '', matn: raw };
+  }
+  return { narrator, matn };
 }
 
 export function hadithPartHifzKey(

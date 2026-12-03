@@ -1,3 +1,8 @@
+import {
+  mergeHadeethEncWithCustom,
+  normalizeCustomHadithItems,
+  type RawCustomHadeethFile,
+} from './customHadiths.ts';
 import type {
   AthkarDataset,
   EnglishTranslationKey,
@@ -5,6 +10,8 @@ import type {
   HadeethCategory,
   HadeethEncDataset,
   HadeethEncIndexItem,
+  HadithErrataEntry,
+  HadithErrataFile,
   HadithItem,
   HadithTypoFix,
   JuzInfo,
@@ -28,6 +35,8 @@ let sheikhManifestCache: SheikhManifest | null = null;
 let nawawiCache: HadithItem[] | null = null;
 let hadeethEncIndexCache: HadeethEncIndexItem[] | null = null;
 let hadeethEncDatasetCache: HadeethEncDataset | null = null;
+let hadeethEncErrataCache: HadithErrataEntry[] | null = null;
+let customHadithsCache: HadithItem[] | null = null;
 let athkarCache: AthkarDataset | null = null;
 const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
@@ -149,9 +158,19 @@ interface RawHadeethEncFile {
   hadeeths?: RawHadeethItem[];
 }
 
+export async function getCustomHadiths(): Promise<HadithItem[]> {
+  if (customHadithsCache) return customHadithsCache;
+  const raw = await fetchJson<RawCustomHadeethFile>('data/custom_hadeeths.json').catch(() => null);
+  customHadithsCache = normalizeCustomHadithItems(raw);
+  return customHadithsCache;
+}
+
 export async function getHadeethEncDataset(): Promise<HadeethEncDataset> {
   if (hadeethEncDatasetCache) return hadeethEncDatasetCache;
-  const raw = await fetchJson<RawHadeethEncFile>('data/hadith/hadeethenc_th.json');
+  const [raw, customItems] = await Promise.all([
+    fetchJson<RawHadeethEncFile>('data/hadith/hadeethenc_th.json'),
+    getCustomHadiths(),
+  ]);
 
   const categories: HadeethCategory[] = (raw.categories ?? []).map((c) => ({
     id: String(c.id),
@@ -161,7 +180,7 @@ export async function getHadeethEncDataset(): Promise<HadeethEncDataset> {
     typoFixes: c.typo_fixes ?? [],
   }));
 
-  const items: HadithItem[] = (raw.hadeeths ?? []).map((h) => {
+  const baseItems: HadithItem[] = (raw.hadeeths ?? []).map((h) => {
     const id = String(h.id);
     const arabic = h.hadeeth_ar ?? '';
     const cleanHints = (h.hints ?? [])
@@ -189,12 +208,18 @@ export async function getHadeethEncDataset(): Promise<HadeethEncDataset> {
     };
   });
 
+  const mergedItems = mergeHadeethEncWithCustom(baseItems, customItems);
+
   hadeethEncDatasetCache = {
-    source: raw.source ?? 'HadeethEnc.com',
+    source:
+      customItems.length > 0
+        ? `${raw.source ?? 'HadeethEnc.com'} + คลังเพิ่มเติม (${customItems.length})`
+        : raw.source ?? 'HadeethEnc.com',
     language: raw.language ?? 'th',
     updatedAt: raw.updated_at ?? '',
     categories,
-    items,
+    items: mergedItems,
+    customCount: customItems.length,
   };
   return hadeethEncDatasetCache;
 }
@@ -202,6 +227,15 @@ export async function getHadeethEncDataset(): Promise<HadeethEncDataset> {
 export async function getHadeethEncFull(): Promise<HadithItem[]> {
   const dataset = await getHadeethEncDataset();
   return dataset.items;
+}
+
+export async function getHadeethEncErrata(): Promise<HadithErrataEntry[]> {
+  if (hadeethEncErrataCache) return hadeethEncErrataCache;
+  const file = await fetchJson<HadithErrataFile>('data/hadith/hadeethenc-errata.json').catch(
+    () => null
+  );
+  hadeethEncErrataCache = Array.isArray(file?.entries) ? file.entries : [];
+  return hadeethEncErrataCache;
 }
 
 export async function getAthkarDataset(): Promise<AthkarDataset> {

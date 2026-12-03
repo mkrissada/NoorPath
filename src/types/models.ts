@@ -178,6 +178,10 @@ export interface HadithItem {
   referenceTh?: string;
   appNotes?: string[];
   typoFixes?: HadithTypoFix[];
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceBook?: string;
+  isCustom?: boolean;
 }
 
 export interface HadeethEncDataset {
@@ -186,6 +190,38 @@ export interface HadeethEncDataset {
   updatedAt: string;
   categories: HadeethCategory[];
   items: HadithItem[];
+  customCount?: number;
+}
+
+export type HadithErrataField =
+  | 'title'
+  | 'hadeeth'
+  | 'explanation'
+  | 'hints'
+  | 'attribution'
+  | 'grade'
+  | 'reference'
+  | 'arabic';
+
+export type HadithErrataStatus = 'pending' | 'submitted' | 'resolved';
+
+export interface HadithErrataEntry {
+  id: string;
+  collection: 'nawawi40' | 'hadeethenc';
+  hadithId: string;
+  field: HadithErrataField;
+  originalText: string;
+  correctedText: string;
+  reason?: string;
+  status: HadithErrataStatus;
+  reportedAt: string; // YYYY-MM-DD
+  source: 'builtin' | 'local';
+}
+
+export interface HadithErrataFile {
+  version: number;
+  updatedAt: string;
+  entries: HadithErrataEntry[];
 }
 
 export interface HadeethEncIndexItem {
@@ -333,6 +369,20 @@ export type AwammCategory =
   | 'online_study'
   | 'other';
 
+export interface AwammEpisodeSession {
+  date: string; // YYYY-MM-DD
+  durationMinutes: number;
+}
+
+export interface AwammEpisodeItem {
+  episodeNumber: number;
+  title?: string;
+  durationMinutes?: number;
+  studiedDate?: string; // YYYY-MM-DD
+  sessions?: AwammEpisodeSession[];
+  note?: string;
+}
+
 export interface AwammEntry {
   id: string;
   date: string; // YYYY-MM-DD
@@ -340,6 +390,10 @@ export interface AwammEntry {
   title: string;
   source?: string;
   durationMinutes?: number;
+  pagesRead?: number;
+  totalPages?: number;
+  totalEpisodes?: number;
+  studiedEpisodes?: AwammEpisodeItem[];
   keyTakeaways: string;
   tags?: string[];
   linkedDonationId?: string;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createEmptyAthkarStats } from '../src/lib/athkarStats.ts';
+import { HADITH_IMAN_SERIES_SEED } from '../src/lib/awammSeed.ts';
 import {
   buildMonthlyActivityCalendar,
   buildUnified14DaySeries,
@@ -197,4 +198,41 @@ test('DashboardView uses renamed tabs and isolates Juz/Surah details to Quran se
   assert.ok(calIdx > overviewIdx && calIdx < quranIdx);
   assert.ok(juzIdx > quranIdx);
   assert.ok(surahIdx > quranIdx);
+});
+
+test('buildMonthlyActivityCalendar credits multi-day episode sessions across days and months', () => {
+  const novCal = buildMonthlyActivityCalendar({
+    year: 2026,
+    month: 11,
+    readingLog: createEmptyReadingLog(),
+    athkarStats: createEmptyAthkarStats(),
+    awammEntries: [HADITH_IMAN_SERIES_SEED],
+    todayKey: '2026-12-03',
+  });
+
+  const getNovCell = (dateKey: string) => novCal.cells.find((c) => c.dateKey === dateKey)!;
+
+  // 2026-11-04: Ep 64 (102m) + Ep 67 (189m) = 291m
+  assert.equal(getNovCell('2026-11-04').awammMinutes, 291);
+  assert.equal(getNovCell('2026-11-04').awammCount, 2);
+
+  // 2026-11-23: Ep 2 (71m) + Ep 3 (45m) = 116m
+  assert.equal(getNovCell('2026-11-23').awammMinutes, 116);
+  assert.equal(getNovCell('2026-11-23').awammCount, 2);
+
+  // Ep 5 splits across 2026-11-30 (100m) and 2026-12-01 (100m)
+  assert.equal(getNovCell('2026-11-30').awammMinutes, 100);
+  assert.equal(novCal.totalAwammMinutes, 1269);
+
+  const decCal = buildMonthlyActivityCalendar({
+    year: 2026,
+    month: 12,
+    readingLog: createEmptyReadingLog(),
+    athkarStats: createEmptyAthkarStats(),
+    awammEntries: [HADITH_IMAN_SERIES_SEED],
+    todayKey: '2026-12-03',
+  });
+  const dec1 = decCal.cells.find((c) => c.dateKey === '2026-12-01')!;
+  assert.equal(dec1.awammMinutes, 100);
+  assert.equal(decCal.totalAwammMinutes, 100);
 });

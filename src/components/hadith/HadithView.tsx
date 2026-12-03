@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardEdit,
   ExternalLink,
   Eye,
   EyeOff,
@@ -24,7 +25,12 @@ import {
 } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { getHadeethEncDataset, getNawawi40 } from '../../lib/dataLoader';
+import { hasArabicChars } from '../../lib/arabicSearch';
+import {
+  getHadeethEncDataset,
+  getHadeethEncErrata,
+  getNawawi40,
+} from '../../lib/dataLoader';
 import {
   buildCategoryIndex,
   getCategoryPath,
@@ -32,6 +38,14 @@ import {
   matchesHadithGrade,
   type HadithGradeFilter,
 } from '../../lib/hadithCategories';
+import {
+  applyHadithErrataToField,
+  ERRATA_FIELD_LABELS,
+  ERRATA_STATUS_LABELS,
+  loadLocalHadithErrata,
+  mergeHadithErrata,
+  saveLocalHadithErrata,
+} from '../../lib/hadithErrata';
 import {
   getEffectiveHadithReadCount,
   incrementHadithReadCount,
@@ -43,19 +57,31 @@ import {
   getHadithPartStatuses,
   hadithPartHifzKey,
   splitHadithArabic,
+  splitHadithThai,
   type HadithPartKind,
 } from '../../lib/hadithParts';
+import {
+  buildHadithSearchSuggestionsIndex,
+  getInlineGhostCompletion,
+  getSearchSuggestions,
+  searchAllHadiths,
+  type SearchSuggestion,
+} from '../../lib/hadithSearchSuggest';
 import { applyTypoFixesPreview, formatTypoFixFields } from '../../lib/hadithTypos';
 import { usePageDwellTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import type {
   HadeethEncDataset,
+  HadithErrataEntry,
+  HadithErrataField,
+  HadithErrataStatus,
   HadithItem,
   HifzStatus,
   MaskMode,
 } from '../../types/models';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 import { WordMasker } from '../shared/WordMasker';
+import { HadithErrataModal } from './HadithErrataModal';
 
 const MASK_MODES: Array<{ id: MaskMode; label: string }> = [
   { id: 'full', label: 'แสดงเต็ม' },
@@ -148,11 +174,23 @@ export function HadithView() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
+  const [encLoading, setEncLoading] = useState(false);
   const [gradeFilter, setGradeFilter] = useState<HadithGradeFilter>('all');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [categoryBrowserOpen, setCategoryBrowserOpen] = useState<boolean>(true);
   const [visibleLimit, setVisibleLimit] = useState<number>(DEFAULT_VISIBLE_LIMIT);
   const [previewTypoFix, setPreviewTypoFix] = useState<boolean>(false);
+
+  const [builtinErrata, setBuiltinErrata] = useState<HadithErrataEntry[]>([]);
+  const [localErrata, setLocalErrata] = useState<HadithErrataEntry[]>(() =>
+    loadLocalHadithErrata()
+  );
+  const [showOriginalBeforeErrata, setShowOriginalBeforeErrata] = useState<boolean>(false);
+  const [errataModalOpen, setErrataModalOpen] = useState<boolean>(false);
+  const [errataModalMode, setErrataModalMode] = useState<'form' | 'list'>('list');
+  const [editingErrata, setEditingErrata] = useState<HadithErrataEntry | null>(null);
 
   const [hadithReadCounts, setHadithReadCounts] = useState<Record<string, number>>(() =>
     loadHadithReadCounts()
@@ -165,6 +203,8 @@ export function HadithView() {
   const [hideThai, setHideThai] = useState(false);
   const [showEnglish, setShowEnglish] = useState(false);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const readHadithRef = useRef(readingLog.readHadith);
   readHadithRef.current = readingLog.readHadith;
   const readCountsRef = useRef(hadithReadCounts);
@@ -176,14 +216,15 @@ export function HadithView() {
   const selectedCategoryRef = useRef(selectedCategoryId);
   selectedCategoryRef.current = selectedCategoryId;
 
-  // Load Nawawi40 immediately
+  // Load Nawawi40 + bundled errata immediately
   useEffect(() => {
     let active = true;
     setLoading(true);
-    getNawawi40()
-      .then((list) => {
+    Promise.all([getNawawi40(), getHadeethEncErrata()])
+      .then(([list, errata]) => {
         if (!active) return;
         setNawawiItems(list);
+        setBuiltinErrata(errata);
         setLoading(false);
       })
       .catch((err) => {
@@ -196,15 +237,21 @@ export function HadithView() {
     };
   }, []);
 
-  // Lazy-load HadeethEnc dataset (categories + 846 hadiths) when switched
+  // Lazy-load HadeethEnc dataset (categories + 862 hadiths) when switched OR when searching
   useEffect(() => {
-    if (collection !== 'hadeethenc' || encDataset !== null) return;
+    const shouldLoad =
+      collection === 'hadeethenc' || searchQuery.trim().length > 0;
+    if (!shouldLoad || encDataset !== null) return;
     let active = true;
-    setLoading(true);
+    setEncLoading(true);
+    if (collection === 'hadeethenc') {
+      setLoading(true);
+    }
     getHadeethEncDataset()
       .then((dataset) => {
         if (!active) return;
         setEncDataset(dataset);
+        setEncLoading(false);
         setLoading(false);
         const pool = filterEncPool(
           dataset.items,
@@ -220,20 +267,39 @@ export function HadithView() {
           randomUnreadIds: sampled,
         });
         const targetIsEnc = hadithTargetRef.current?.collection === 'hadeethenc';
-        if (!targetIsEnc && (!selectedId || selectedId.startsWith('nawawi-'))) {
+        if (
+          collection === 'hadeethenc' &&
+          !targetIsEnc &&
+          (!selectedId || selectedId.startsWith('nawawi-'))
+        ) {
           const firstItem = ordered.orderedItems[0] ?? dataset.items[0];
           if (firstItem) setSelectedId(firstItem.id);
         }
       })
       .catch((err) => {
         if (!active) return;
+        setEncLoading(false);
         setError(err instanceof Error ? err.message : 'โหลดสารานุกรมฮะดีษไม่สำเร็จ');
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [collection, encDataset, selectedId]);
+  }, [collection, encDataset, selectedId, searchQuery]);
+
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSuggestOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   useEffect(() => {
     if (hadithTarget) {
@@ -281,9 +347,9 @@ export function HadithView() {
     [searchQuery, surahsIndex]
   );
 
-  const filteredList = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const rawQ = searchQuery.trim();
+  const isSearching = searchQuery.trim() !== '';
+
+  const browseList = useMemo(() => {
     return activeList.filter((item) => {
       if (!matchesHadithGrade(item.gradeTh, gradeFilter)) return false;
       if (
@@ -293,63 +359,65 @@ export function HadithView() {
       ) {
         return false;
       }
-      if (!q) return true;
-      if (
-        String(item.number) === q ||
-        String(item.id) === q ||
-        item.titleTh.toLowerCase().includes(q) ||
-        item.thaiText.toLowerCase().includes(q) ||
-        item.arabic.includes(rawQ) ||
-        item.explanationTh.toLowerCase().includes(q) ||
-        item.takhrijTh.toLowerCase().includes(q)
-      ) {
-        return true;
-      }
-      if ((item.hints ?? []).some((h) => h.toLowerCase().includes(q))) {
-        return true;
-      }
-      if (
-        collection === 'hadeethenc' &&
-        (item.categoryIds ?? []).some((cid) =>
-          categoryIndex.byId.get(cid)?.title.toLowerCase().includes(q)
-        )
-      ) {
-        return true;
-      }
-      return false;
+      return true;
     });
-  }, [
-    activeList,
-    searchQuery,
-    gradeFilter,
-    collection,
-    selectedCategoryId,
-    categoryIndex.byId,
-  ]);
+  }, [activeList, gradeFilter, collection, selectedCategoryId]);
 
-  const isOrderedHadeethEnc =
-    collection === 'hadeethenc' && searchQuery.trim() === '';
+  const unifiedSearch = useMemo(() => {
+    if (!isSearching) return null;
+    return searchAllHadiths(
+      nawawiItems,
+      encItems ?? [],
+      searchQuery,
+      categoryIndex.byId
+    );
+  }, [isSearching, nawawiItems, encItems, searchQuery, categoryIndex.byId]);
+
+  const suggestionIndex = useMemo(
+    () =>
+      buildHadithSearchSuggestionsIndex(
+        [...nawawiItems, ...(encItems ?? [])],
+        encDataset?.categories ?? [],
+        categoryIndex.itemCountById
+      ),
+    [nawawiItems, encItems, encDataset?.categories, categoryIndex.itemCountById]
+  );
+
+  const suggestions = useMemo(
+    () => (isSearching ? getSearchSuggestions(searchQuery, suggestionIndex, 7) : []),
+    [isSearching, searchQuery, suggestionIndex]
+  );
+
+  const ghostSuffix = useMemo(
+    () =>
+      suggestOpen && !hasArabicChars(searchQuery)
+        ? getInlineGhostCompletion(searchQuery, suggestions)
+        : null,
+    [suggestOpen, searchQuery, suggestions]
+  );
+
+  const isOrderedHadeethEnc = collection === 'hadeethenc' && !isSearching;
 
   const hadeethEncOrdering = useMemo(() => {
     if (!isOrderedHadeethEnc) return null;
     return orderHadeethEncList({
-      items: filteredList,
+      items: browseList,
       readMap: readingLog.readHadith,
       readCounts: hadithReadCounts,
       randomUnreadIds,
     });
   }, [
     isOrderedHadeethEnc,
-    filteredList,
+    browseList,
     readingLog.readHadith,
     hadithReadCounts,
     randomUnreadIds,
   ]);
 
-  const displayList = useMemo(
-    () => (hadeethEncOrdering ? hadeethEncOrdering.orderedItems : filteredList),
-    [hadeethEncOrdering, filteredList]
-  );
+  const displayList = useMemo(() => {
+    if (unifiedSearch) return unifiedSearch.combined;
+    return hadeethEncOrdering ? hadeethEncOrdering.orderedItems : browseList;
+  }, [unifiedSearch, hadeethEncOrdering, browseList]);
 
   const currentIdx = displayList.findIndex((h) => h.id === selectedId);
   const currentItem =
@@ -379,12 +447,26 @@ export function HadithView() {
 
   const handleCollectionSwitch = (next: 'nawawi40' | 'hadeethenc') => {
     setCollection(next);
-    setSearchQuery('');
     setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+    if (isSearching) return;
     if (next === 'nawawi40' && nawawiItems[0]) {
       setSelectedId(nawawiItems[0].id);
     } else if (next === 'hadeethenc' && encItems && encItems.length > 0) {
       refreshHadeethEncRandom(gradeFilter, selectedCategoryId, true);
+    }
+  };
+
+  const applySuggestion = (s: SearchSuggestion) => {
+    setSearchQuery(s.text);
+    setSuggestOpen(false);
+    setActiveSuggestIdx(-1);
+    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+    if (s.hadithId && s.collection) {
+      setCollection(s.collection);
+      setSelectedId(s.hadithId);
+    } else if (s.categoryId) {
+      setCollection('hadeethenc');
+      setSelectedCategoryId(s.categoryId);
     }
   };
 
@@ -422,6 +504,86 @@ export function HadithView() {
     setHadithReadCounts(incrementHadithReadCount(col, id));
   };
 
+  const allErrata = useMemo(
+    () => mergeHadithErrata(builtinErrata, localErrata),
+    [builtinErrata, localErrata]
+  );
+
+  const currentItemErrata = useMemo(
+    () =>
+      currentItem
+        ? allErrata.filter(
+            (e) =>
+              e.collection === currentItem.collection &&
+              e.hadithId === currentItem.id
+          )
+        : [],
+    [allErrata, currentItem]
+  );
+
+  const appliedErrataCount = useMemo(
+    () => currentItemErrata.filter((e) => e.status !== 'resolved').length,
+    [currentItemErrata]
+  );
+
+  const errataItemsById = useMemo(() => {
+    const map = new Map<string, HadithItem>();
+    for (const item of nawawiItems) {
+      map.set(`nawawi40:${item.id}`, item);
+      map.set(item.id, item);
+    }
+    for (const item of encItems ?? []) {
+      map.set(`hadeethenc:${item.id}`, item);
+      map.set(item.id, item);
+    }
+    return map;
+  }, [nawawiItems, encItems]);
+
+  const handleSaveErrataEntry = (entry: HadithErrataEntry) => {
+    setLocalErrata((prev) => {
+      const idx = prev.findIndex((x) => x.id === entry.id);
+      const next =
+        idx >= 0
+          ? prev.map((x, i) => (i === idx ? entry : x))
+          : [...prev, entry];
+      saveLocalHadithErrata(next);
+      return next;
+    });
+    setEditingErrata(null);
+  };
+
+  const handleDeleteErrataEntry = (id: string) => {
+    setLocalErrata((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      saveLocalHadithErrata(next);
+      return next;
+    });
+  };
+
+  const handleUpdateErrataStatus = (id: string, status: HadithErrataStatus) => {
+    setLocalErrata((prev) => {
+      const idx = prev.findIndex((x) => x.id === id);
+      let next: HadithErrataEntry[];
+      if (idx >= 0) {
+        next = prev.map((x, i) => (i === idx ? { ...x, status } : x));
+      } else {
+        const base = allErrata.find((x) => x.id === id);
+        if (!base) return prev;
+        next = [...prev, { ...base, status, source: 'local' }];
+      }
+      saveLocalHadithErrata(next);
+      return next;
+    });
+  };
+
+  const handleImportErrataEntries = (imported: HadithErrataEntry[]) => {
+    setLocalErrata((prev) => {
+      const next = mergeHadithErrata(prev, imported);
+      saveLocalHadithErrata(next);
+      return next;
+    });
+  };
+
   const hifzKey = currentItem ? `hadith:${currentItem.collection}:${currentItem.id}` : '';
   const hifzStatus = hifzKey ? getHifzStatus(hifzKey) : 'none';
   const hadithRead = currentItem
@@ -432,9 +594,22 @@ export function HadithView() {
     : 0;
   const bookmarkId = currentItem ? `hadith:${currentItem.collection}:${currentItem.id}` : '';
   const bookmarked = bookmarkId ? isBookmarked(bookmarkId) : false;
+
+  const effectiveArabic = useMemo(() => {
+    if (!currentItem) return '';
+    if (showOriginalBeforeErrata || currentItemErrata.length === 0) {
+      return currentItem.arabic;
+    }
+    return applyHadithErrataToField(
+      currentItem.arabic,
+      'arabic',
+      currentItemErrata
+    ).text;
+  }, [currentItem, showOriginalBeforeErrata, currentItemErrata]);
+
   const hadithParts = useMemo(
-    () => (currentItem ? splitHadithArabic(currentItem.arabic) : null),
-    [currentItem]
+    () => (effectiveArabic ? splitHadithArabic(effectiveArabic) : null),
+    [effectiveArabic]
   );
   const partStatuses = useMemo(
     () =>
@@ -450,10 +625,23 @@ export function HadithView() {
         : [],
     [currentItem, categoryIndex.byId]
   );
-  const displayText = (raw: string): string =>
-    previewTypoFix && currentItem?.typoFixes?.length
-      ? applyTypoFixesPreview(raw, currentItem.typoFixes)
-      : raw;
+  const displayText = (raw: string, field?: HadithErrataField): string => {
+    let out = raw;
+    if (!showOriginalBeforeErrata && field && currentItemErrata.length > 0) {
+      out = applyHadithErrataToField(out, field, currentItemErrata).text;
+    }
+    if (previewTypoFix && currentItem?.typoFixes?.length) {
+      out = applyTypoFixesPreview(out, currentItem.typoFixes);
+    }
+    return out;
+  };
+  const displayedThai = currentItem?.thaiText
+    ? displayText(currentItem.thaiText, 'hadeeth')
+    : '';
+  const thaiParts = useMemo(
+    () => splitHadithThai(displayedThai),
+    [displayedThai]
+  );
 
   const cyclePartStatus = (part: HadithPartKind) => {
     if (!currentItem) return;
@@ -478,7 +666,7 @@ export function HadithView() {
     }
   };
 
-  const hasQuranQuotes = currentItem ? /[{﴿]/.test(currentItem.arabic) : false;
+  const hasQuranQuotes = effectiveArabic ? /[{﴿]/.test(effectiveArabic) : false;
   const { activeMaskWords, activeMutedIndices, activeQuranIndices } = useMemo(() => {
     if (!currentItem || !hadithParts) {
       return {
@@ -564,7 +752,7 @@ export function HadithView() {
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  คลังแปลไทย (846)
+                  คลังแปลไทย ({encDataset?.items.length ?? 862})
                 </button>
               </div>
               <button
@@ -576,26 +764,180 @@ export function HadithView() {
               </button>
             </div>
 
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && surahAyahLookup.kind === 'valid') {
-                    e.preventDefault();
-                    jumpToReader(surahAyahLookup.surah.number, surahAyahLookup.ayah);
-                    setSearchQuery('');
-                    if (window.innerWidth < 1024) setSidebarOpen(false);
-                  }
-                }}
-                placeholder="ค้นหาฮะดีษ หมวดหมู่ หรือ ซูเราะฮ์:อายะฮ์..."
-                className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
+            <div ref={searchContainerRef} className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <div className="relative flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] focus-within:border-[var(--accent)]">
+                {ghostSuffix && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre py-2 pl-9 pr-10 text-sm"
+                  >
+                    <span className="invisible">{searchQuery}</span>
+                    <span className="text-[var(--text-muted)]/60">{ghostSuffix}</span>
+                  </div>
+                )}
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onFocus={() => {
+                    if (searchQuery.trim()) setSuggestOpen(true);
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSearchQuery(val);
+                    setSuggestOpen(val.trim().length > 0);
+                    setActiveSuggestIdx(-1);
+                    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' && suggestions.length > 0) {
+                      e.preventDefault();
+                      setSuggestOpen(true);
+                      setActiveSuggestIdx((i) =>
+                        i < suggestions.length - 1 ? i + 1 : 0
+                      );
+                      return;
+                    }
+                    if (e.key === 'ArrowUp' && suggestions.length > 0) {
+                      e.preventDefault();
+                      setSuggestOpen(true);
+                      setActiveSuggestIdx((i) =>
+                        i > 0 ? i - 1 : suggestions.length - 1
+                      );
+                      return;
+                    }
+                    if (
+                      e.key === 'Tab' &&
+                      ghostSuffix &&
+                      suggestions.length > 0
+                    ) {
+                      e.preventDefault();
+                      applySuggestion(suggestions[0]);
+                      return;
+                    }
+                    if (
+                      e.key === 'ArrowRight' &&
+                      ghostSuffix &&
+                      suggestions.length > 0 &&
+                      e.currentTarget.selectionStart === searchQuery.length
+                    ) {
+                      e.preventDefault();
+                      applySuggestion(suggestions[0]);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      setSuggestOpen(false);
+                      setActiveSuggestIdx(-1);
+                      return;
+                    }
+                    if (e.key === 'Enter') {
+                      if (
+                        suggestOpen &&
+                        activeSuggestIdx >= 0 &&
+                        suggestions[activeSuggestIdx]
+                      ) {
+                        e.preventDefault();
+                        applySuggestion(suggestions[activeSuggestIdx]);
+                        return;
+                      }
+                      if (surahAyahLookup.kind === 'valid') {
+                        e.preventDefault();
+                        jumpToReader(
+                          surahAyahLookup.surah.number,
+                          surahAyahLookup.ayah
+                        );
+                        setSearchQuery('');
+                        setSuggestOpen(false);
+                        if (window.innerWidth < 1024) setSidebarOpen(false);
+                        return;
+                      }
+                      setSuggestOpen(false);
+                    }
+                  }}
+                  placeholder="ค้นหาทุกคลัง (ไทย/อาหรับ) หรือ 2:285..."
+                  className="relative z-10 w-full bg-transparent py-2 pl-9 pr-10 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSuggestOpen(false);
+                      setActiveSuggestIdx(-1);
+                      setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="ล้างคำค้นหา"
+                    title="ล้างคำค้นหา"
+                    className="absolute right-2 top-1/2 z-20 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-red-500 text-white shadow-sm transition-transform hover:scale-105 hover:bg-red-600"
+                  >
+                    <X className="h-3.5 w-3.5 stroke-[2.75]" />
+                  </button>
+                )}
+              </div>
+
+              {suggestOpen && suggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-1 shadow-xl">
+                  {suggestions.map((s, idx) => {
+                    const isActive = idx === activeSuggestIdx;
+                    const qClean = searchQuery.trim();
+                    const matchIdx = qClean
+                      ? s.text.toLowerCase().indexOf(qClean.toLowerCase())
+                      : -1;
+                    const kindLabel =
+                      s.kind === 'category'
+                        ? 'หมวด'
+                        : s.kind === 'arabic'
+                          ? 'อาหรับ'
+                          : s.kind === 'phrase'
+                            ? 'คำค้น'
+                            : 'ฮะดีษ';
+                    return (
+                      <button
+                        key={`${s.kind}-${s.text}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applySuggestion(s);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                          isActive
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                        }`}
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                          <span className="truncate">
+                            {matchIdx >= 0 ? (
+                              <>
+                                {s.text.slice(0, matchIdx)}
+                                <span className="font-bold text-[var(--accent-text)]">
+                                  {s.text.slice(matchIdx, matchIdx + qClean.length)}
+                                </span>
+                                {s.text.slice(matchIdx + qClean.length)}
+                              </>
+                            ) : (
+                              s.text
+                            )}
+                          </span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-medium">
+                            {kindLabel}
+                          </span>
+                          {typeof s.count === 'number' && s.count > 0 && (
+                            <span className="tabular-nums font-bold">
+                              {s.count}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {collection === 'hadeethenc' && (
@@ -753,9 +1095,12 @@ export function HadithView() {
 
                 return (
                   <button
-                    key={item.id}
+                    key={`${item.collection}-${item.id}`}
                     type="button"
                     onClick={() => {
+                      if (item.collection !== collection) {
+                        setCollection(item.collection);
+                      }
                       setSelectedId(item.id);
                       if (window.innerWidth < 1024) setSidebarOpen(false);
                     }}
@@ -778,8 +1123,26 @@ export function HadithView() {
                       <div className="line-clamp-2 text-xs font-semibold leading-snug">
                         {item.titleTh}
                       </div>
-                      {(memorized || readDone || frequentCount > 0 || options?.isRecommended) && (
+                      {(unifiedSearch || item.isCustom || memorized || readDone || frequentCount > 0 || options?.isRecommended) && (
                         <div className="mt-1 flex flex-wrap gap-2 text-[10px] font-bold">
+                          {unifiedSearch && (
+                            <span
+                              className={
+                                active
+                                  ? 'rounded bg-white/20 px-1.5 py-0.2 text-white'
+                                  : 'rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 text-[var(--text-secondary)]'
+                              }
+                            >
+                              {item.collection === 'nawawi40'
+                                ? `นะวาวีย์ #${item.number}`
+                                : item.sourceName || 'HadeethEnc'}
+                            </span>
+                          )}
+                          {item.isCustom && item.sourceName && !unifiedSearch && (
+                            <span className={active ? 'text-white/90' : 'text-[var(--accent-text)]'}>
+                              ★ {item.sourceName}
+                            </span>
+                          )}
                           {options?.isRecommended && !readDone && (
                             <span className={active ? 'text-white/90' : 'text-[var(--gold)]'}>
                               ✦ สุ่มแนะนำ
@@ -872,12 +1235,29 @@ export function HadithView() {
               if (displayList.length === 0) {
                 return (
                   <div className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
-                    ไม่พบฮะดีษที่ตรงกับเงื่อนไข
+                    {unifiedSearch && encLoading
+                      ? 'กำลังค้นหาในคลังแปลไทย...'
+                      : 'ไม่พบฮะดีษที่ตรงกับเงื่อนไข'}
                   </div>
                 );
               }
 
-              return displayList.slice(0, visibleLimit).map((item) => renderSidebarItem(item));
+              return (
+                <>
+                  {unifiedSearch && (
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                      <span>
+                        ค้นทุกคลัง: พบ {unifiedSearch.combined.length} บท
+                      </span>
+                      <span className="text-[10px] text-[var(--text-secondary)]">
+                        นะวาวีย์ {unifiedSearch.nawawiMatches.length} • คลังแปลไทย{' '}
+                        {encLoading ? '…' : unifiedSearch.encMatches.length}
+                      </span>
+                    </div>
+                  )}
+                  {displayList.slice(0, visibleLimit).map((item) => renderSidebarItem(item))}
+                </>
+              );
             })()}
 
             {displayList.length > visibleLimit && (
@@ -941,6 +1321,20 @@ export function HadithView() {
 
           {/* Read vs Memorize shared engine switch */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingErrata(null);
+                setErrataModalMode('list');
+                setErrataModalOpen(true);
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+              title="ดูรายการปรับปรุงแก้ไขคำแปลและส่งออกรายงานให้ HadeethEnc"
+            >
+              <ClipboardEdit className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>รายการแก้ไข ({allErrata.length})</span>
+            </button>
+
             <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
               <button
                 type="button"
@@ -990,16 +1384,23 @@ export function HadithView() {
                       <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-0.5 font-bold text-[var(--accent-text)]">
                         {currentItem.collection === 'nawawi40'
                           ? `40 ฮะดีษ นะวาวีย์ • บทที่ ${currentItem.number}`
-                          : `HadeethEnc #${currentItem.number}`}
+                          : currentItem.isCustom && currentItem.sourceName
+                            ? `${currentItem.sourceName} • ${currentItem.number}`
+                            : `HadeethEnc #${currentItem.number}`}
                       </span>
+                      {currentItem.sourceBook && (
+                        <span className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--text-secondary)]">
+                          {currentItem.sourceBook}
+                        </span>
+                      )}
                       {currentItem.gradeTh && (
                         <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 font-medium text-[var(--text-primary)]">
-                          {displayText(currentItem.gradeTh)}
+                          {displayText(currentItem.gradeTh, 'grade')}
                         </span>
                       )}
                     </div>
                     <h2 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-                      {displayText(currentItem.titleTh)}
+                      {displayText(currentItem.titleTh, 'title')}
                     </h2>
                     {itemCategoryPaths.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -1069,6 +1470,20 @@ export function HadithView() {
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       {hifzStatus === 'memorized' ? 'ท่องจำแล้ว' : 'บันทึกว่าจำได้'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingErrata(null);
+                        setErrataModalMode('form');
+                        setErrataModalOpen(true);
+                      }}
+                      title="แจ้ง/แก้ไขคำแปลหะดีษนี้"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                    >
+                      <ClipboardEdit className="h-4 w-4" />
+                      <span className="hidden sm:inline">แจ้ง/แก้ไขคำแปล</span>
                     </button>
 
                     <button
@@ -1244,7 +1659,7 @@ export function HadithView() {
                       )}
                       <span className="font-medium text-[var(--ayah-marker)]">
                         {renderHadithArabicWithQuranQuotes(
-                          hadithParts?.matn || currentItem.arabic
+                          hadithParts?.matn || effectiveArabic
                         )}
                       </span>
                       {hadithParts?.takhrij && (
@@ -1256,13 +1671,20 @@ export function HadithView() {
                   )}
                 </div>
 
-                {/* Thai Translation */}
+                {/* Thai Translation (Sunnah.com-style Narrator / Matn separation) */}
                 {(!hideThai || studyMode === 'read') ? (
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-[var(--accent-text)]">
-                        คำแปลภาษาไทย
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-[var(--accent-text)]">
+                          คำแปลภาษาไทย
+                        </span>
+                        {thaiParts.narrator && (
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            • ผู้รายงานสีอ่อน / ตัวบทคำแปลสีเข้ม
+                          </span>
+                        )}
+                      </div>
                       {currentItem.englishText && (
                         <button
                           type="button"
@@ -1273,14 +1695,31 @@ export function HadithView() {
                         </button>
                       )}
                     </div>
-                    <p
-                      className="font-thai m-0 rounded-xl bg-[var(--bg-subtle)]/55 p-3.5 text-[var(--text-primary)] whitespace-pre-line"
+                    <div
+                      className="font-thai rounded-xl bg-[var(--bg-subtle)]/55 p-3.5 whitespace-pre-line space-y-1.5"
                       style={{ fontSize: `${settings.thaiFontSize}px` }}
                     >
-                      {currentItem.thaiText
-                        ? displayText(currentItem.thaiText)
-                        : 'ไม่มีคำแปลภาษาไทยสำหรับรายการนี้'}
-                    </p>
+                      {displayedThai ? (
+                        thaiParts.narrator ? (
+                          <>
+                            <div className="text-[0.94em] text-[var(--text-muted)]">
+                              {thaiParts.narrator}
+                            </div>
+                            <div className="text-[var(--text-primary)] leading-relaxed">
+                              {thaiParts.matn}
+                            </div>
+                          </>
+                        ) : (
+                          <p className="m-0 text-[var(--text-primary)]">
+                            {thaiParts.matn}
+                          </p>
+                        )
+                      ) : (
+                        <p className="m-0 text-[var(--text-muted)]">
+                          ไม่มีคำแปลภาษาไทยสำหรับรายการนี้
+                        </p>
+                      )}
+                    </div>
                     {showEnglish && currentItem.englishText && (
                       <p className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-sm leading-relaxed text-[var(--text-secondary)]">
                         {currentItem.englishText}
@@ -1295,6 +1734,94 @@ export function HadithView() {
                   >
                     คำแปลถูกซ่อนอยู่ — แตะเพื่อแสดงคำแปลไทย
                   </button>
+                )}
+
+                {/* Curated / Local Errata Notice Card */}
+                {currentItemErrata.length > 0 && (
+                  <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/55 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--accent-text)]">
+                        <ClipboardEdit className="h-4 w-4 shrink-0" />
+                        <span>ปรับปรุงคำแปลเฉพาะในแอป (บันทึกสำหรับส่ง HadeethEnc)</span>
+                        <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-bold">
+                          {appliedErrataCount > 0
+                            ? `แก้ไขแล้ว ${appliedErrataCount} รายการ`
+                            : `${currentItemErrata.length} รายการ (ต้นทางแก้แล้ว)`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {appliedErrataCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowOriginalBeforeErrata((v) => !v)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                              showOriginalBeforeErrata
+                                ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                                : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            {showOriginalBeforeErrata
+                              ? 'แสดงฉบับที่แก้ไขแล้ว'
+                              : 'ดูต้นฉบับก่อนแก้'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingErrata(null);
+                            setErrataModalMode('list');
+                            setErrataModalOpen(true);
+                          }}
+                          className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                        >
+                          ดูรายการทั้งหมด
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {currentItemErrata.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                {ERRATA_FIELD_LABELS[entry.field]}
+                              </span>
+                              <span className="text-[var(--text-muted)] line-through">
+                                {entry.originalText}
+                              </span>
+                              <span className="text-[var(--text-muted)]">→</span>
+                              <span className="font-bold text-[var(--accent-text)]">
+                                {entry.correctedText}
+                              </span>
+                              <span className="rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
+                                {ERRATA_STATUS_LABELS[entry.status]}
+                              </span>
+                            </div>
+                            {entry.reason && (
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                เหตุผล: {entry.reason}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingErrata(entry);
+                              setErrataModalMode('form');
+                              setErrataModalOpen(true);
+                            }}
+                            className="shrink-0 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                          >
+                            แก้ไข
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
 
                 {/* Non-destructive Typo Fix Callout */}
@@ -1361,7 +1888,7 @@ export function HadithView() {
                       className="font-thai m-0 whitespace-pre-line text-[var(--text-primary)]"
                       style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
                     >
-                      {displayText(currentItem.explanationTh)}
+                      {displayText(currentItem.explanationTh, 'explanation')}
                     </p>
                   </div>
                 )}
@@ -1377,7 +1904,7 @@ export function HadithView() {
                     >
                       {currentItem.hints.map((hint, idx) => (
                         <li key={idx} className="leading-relaxed">
-                          {displayText(hint)}
+                          {displayText(hint, 'hints')}
                         </li>
                       ))}
                     </ol>
@@ -1391,7 +1918,7 @@ export function HadithView() {
                       className="font-thai m-0 whitespace-pre-line text-[var(--text-secondary)]"
                       style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
                     >
-                      {displayText(currentItem.benefitsTh)}
+                      {displayText(currentItem.benefitsTh, 'hints')}
                     </p>
                   </div>
                 ) : null}
@@ -1417,19 +1944,24 @@ export function HadithView() {
                   <div className="space-y-1 border-t border-[var(--border-color)]/70 pt-3 text-xs text-[var(--text-muted)]">
                     {currentItem.takhrijTh && (
                       <div>
-                        <strong>ผู้บันทึกหะดีษ (ตัครีจญ์):</strong> {displayText(currentItem.takhrijTh)}
+                        <strong>ผู้บันทึกหะดีษ (ตัครีจญ์):</strong> {displayText(currentItem.takhrijTh, 'attribution')}
                       </div>
                     )}
                     {currentItem.referenceTh && (
                       <div>
-                        <strong>เลขอ้างอิง:</strong> {currentItem.referenceTh}
+                        <strong>เลขอ้างอิง:</strong> {displayText(currentItem.referenceTh, 'reference')}
                       </div>
                     )}
                     {currentItem.collection === 'hadeethenc' && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
                         <span>
-                          ที่มาข้อมูล: {encDataset?.source || 'HadeethEnc.com'} (ต้นฉบับภาษาไทย)
-                          {encDataset?.updatedAt ? ` • อัปเดต ${encDataset.updatedAt}` : ''}
+                          {currentItem.sourceName
+                            ? `ที่มาข้อมูล: ${currentItem.sourceName}${
+                                currentItem.sourceBook ? ` — ${currentItem.sourceBook}` : ''
+                              }`
+                            : `ที่มาข้อมูล: ${encDataset?.source || 'HadeethEnc.com'} (ต้นฉบับภาษาไทย)${
+                                encDataset?.updatedAt ? ` • อัปเดต ${encDataset.updatedAt}` : ''
+                              }`}
                         </span>
                         {currentItem.link && (
                           <a
@@ -1438,7 +1970,7 @@ export function HadithView() {
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
                           >
-                            ดูต้นฉบับบน HadeethEnc
+                            ดูต้นฉบับบน {currentItem.sourceName || 'HadeethEnc'}
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         )}
@@ -1451,6 +1983,28 @@ export function HadithView() {
           ) : null}
         </div>
       </section>
+
+      <HadithErrataModal
+        open={errataModalOpen}
+        initialMode={errataModalMode}
+        currentItem={currentItem}
+        editingEntry={editingErrata}
+        allEntries={allErrata}
+        itemsById={errataItemsById}
+        onClose={() => {
+          setErrataModalOpen(false);
+          setEditingErrata(null);
+        }}
+        onSaveEntry={handleSaveErrataEntry}
+        onDeleteEntry={handleDeleteErrataEntry}
+        onUpdateStatus={handleUpdateErrataStatus}
+        onImportEntries={handleImportErrataEntries}
+        onJumpToHadith={(col, id) => {
+          setCollection(col);
+          setSelectedId(id);
+          setSearchQuery('');
+        }}
+      />
     </div>
   );
 }
