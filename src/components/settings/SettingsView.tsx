@@ -19,7 +19,9 @@ import {
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import { AWAMM_SEED_VERSION } from '../../lib/awammSeed';
 import { getBookmarkAyahs } from '../../lib/bookmarks';
+import { CURRENT_SYNC_SCHEMA_VERSION } from '../../lib/storage';
 import { APPS_SCRIPT_CODE } from '../../lib/syncCodeTemplate';
 import type { ThemeMode } from '../../types/models';
 import { AudioLibraryView } from '../audio/AudioLibraryView';
@@ -511,11 +513,18 @@ export function SettingsView() {
           {syncState.lastSyncedAt > 0
             ? new Date(syncState.lastSyncedAt).toLocaleString('th-TH')
             : 'ยังไม่เคยซิงก์'}{' '}
-          • Device ID: <code>{syncConfig.deviceId}</code>
+          • Device ID: <code>{syncConfig.deviceId}</code> • ซิงก์ v
+          {CURRENT_SYNC_SCHEMA_VERSION} ({AWAMM_SEED_VERSION})
         </div>
 
         {(syncMessage || syncState.lastError) && (
-          <div className="rounded-xl bg-[var(--bg-subtle)]/70 px-3 py-2 text-xs font-medium text-[var(--accent-text)]">
+          <div
+            className={`rounded-xl px-3 py-2 text-xs font-medium ${
+              !syncMessage && syncState.lastError
+                ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                : 'bg-[var(--bg-subtle)]/70 text-[var(--accent-text)]'
+            }`}
+          >
             {syncMessage ?? syncState.lastError}
           </div>
         )}

@@ -5,7 +5,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const SW_CACHE_VERSION = 'noorpath-layout-v12';
+const SW_CACHE_VERSION = 'noorpath-layout-v13';
 
 function swCacheBustVersionPlugin(): Plugin {
   let outDir = 'dist';

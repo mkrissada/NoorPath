@@ -43,6 +43,7 @@ export interface SyncRunResult {
   serverTime?: number;
   pushedCount: number;
   pulledCount: number;
+  pulledRecords?: SyncRecord[];
   mergedState: LocalSyncState;
   stateChanged: boolean;
   nextLastPulledAt: number;
@@ -410,6 +411,19 @@ export function computeMissingOrNewerLocalRecords(
   return out;
 }
 
+function unwrapRecordValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+    return value;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
 export function mergeRemoteRecords(
   local: LocalSyncState,
   remoteRecords: SyncRecord[]
@@ -452,6 +466,7 @@ export function mergeRemoteRecords(
 
   for (const rec of remoteRecords) {
     if (!rec || typeof rec.key !== 'string') continue;
+    const rawVal = unwrapRecordValue(rec.value);
 
     if (rec.key.startsWith('hifz:')) {
       const hifzKey = rec.key.slice('hifz:'.length);
@@ -462,12 +477,12 @@ export function mergeRemoteRecords(
       );
       if (rec.updatedAt <= localTs) continue;
 
-      if (rec.deleted || !rec.value) {
+      if (rec.deleted || !rawVal) {
         if (existing) changed = true;
         delete nextHifz[hifzKey];
         nextTombstones[rec.key] = rec.updatedAt;
       } else {
-        const val = rec.value as Partial<HifzProgressEntry>;
+        const val = rawVal as Partial<HifzProgressEntry>;
         if (
           val.status === 'learning' ||
           val.status === 'memorized' ||
@@ -493,12 +508,12 @@ export function mergeRemoteRecords(
       );
       if (rec.updatedAt <= localTs) continue;
 
-      if (rec.deleted || !rec.value) {
+      if (rec.deleted || !rawVal) {
         if (existing) changed = true;
         bookmarkMap.delete(bmId);
         nextTombstones[rec.key] = rec.updatedAt;
       } else {
-        const val = rec.value as BookmarkItem;
+        const val = rawVal as BookmarkItem;
         delete nextTombstones[rec.key];
         bookmarkMap.set(bmId, {
           ...val,
@@ -510,7 +525,7 @@ export function mergeRemoteRecords(
     } else if (rec.key.startsWith('read:')) {
       if (rec.deleted) continue;
       const ayahKey = rec.key.slice('read:'.length);
-      const val = rec.value as { readAt?: number } | null;
+      const val = rawVal as { readAt?: number } | null;
       const remoteReadAt = typeof val?.readAt === 'number' ? val.readAt : rec.updatedAt;
       const localReadAt = nextReading.readAyahs[ayahKey] ?? 0;
       if (remoteReadAt > localReadAt) {
@@ -520,7 +535,7 @@ export function mergeRemoteRecords(
     } else if (rec.key.startsWith('readHadith:')) {
       if (rec.deleted) continue;
       const hadithKey = rec.key.slice('readHadith:'.length);
-      const val = rec.value as { readAt?: number } | null;
+      const val = rawVal as { readAt?: number } | null;
       const remoteReadAt = typeof val?.readAt === 'number' ? val.readAt : rec.updatedAt;
       const localReadAt = nextReading.readHadith[hadithKey] ?? 0;
       if (remoteReadAt > localReadAt) {
@@ -535,7 +550,7 @@ export function mergeRemoteRecords(
       const dateKey = rest.slice(0, sepIdx);
       const devId = rest.slice(sepIdx + 1);
       if (!devId) continue;
-      const val = rec.value as { count?: number } | null;
+      const val = rawVal as { count?: number } | null;
       const remoteCount = typeof val?.count === 'number' ? val.count : 0;
       const prevCount = nextReading.dailyByDevice[dateKey]?.[devId] ?? 0;
       if (remoteCount > prevCount) {
@@ -546,8 +561,8 @@ export function mergeRemoteRecords(
         changed = true;
       }
     } else if (rec.key === 'singleton:lastRead') {
-      if (rec.deleted || !rec.value) continue;
-      const val = rec.value as Partial<LastReadState>;
+      if (rec.deleted || !rawVal) continue;
+      const val = rawVal as Partial<LastReadState>;
       const remoteTs = typeof val.timestamp === 'number' ? val.timestamp : rec.updatedAt;
       if (remoteTs > (nextLastRead.timestamp ?? 0) && typeof val.surah === 'number') {
         nextLastRead = {
@@ -558,8 +573,8 @@ export function mergeRemoteRecords(
         changed = true;
       }
     } else if (rec.key === 'singleton:mushafPage') {
-      if (rec.deleted || !rec.value) continue;
-      const val = rec.value as Partial<MushafPageState>;
+      if (rec.deleted || !rawVal) continue;
+      const val = rawVal as Partial<MushafPageState>;
       const remoteTs = typeof val.updatedAt === 'number' ? val.updatedAt : rec.updatedAt;
       if (remoteTs > (nextMushafPage.updatedAt ?? 0) && typeof val.page === 'number') {
         nextMushafPage = {
@@ -569,8 +584,8 @@ export function mergeRemoteRecords(
         changed = true;
       }
     } else if (rec.key === 'singleton:khatm') {
-      if (rec.deleted || !rec.value) continue;
-      const val = rec.value as Partial<KhatmHistory>;
+      if (rec.deleted || !rawVal) continue;
+      const val = rawVal as Partial<KhatmHistory>;
       const remoteTs = typeof val.updatedAt === 'number' ? val.updatedAt : rec.updatedAt;
       if (remoteTs > (nextReading.khatm.updatedAt ?? 0)) {
         nextReading.khatm = {
@@ -592,12 +607,12 @@ export function mergeRemoteRecords(
       );
       if (rec.updatedAt <= localTs) continue;
 
-      if (rec.deleted || !rec.value) {
+      if (rec.deleted || !rawVal) {
         if (existing) changed = true;
         awammMap.delete(entryId);
         nextTombstones[rec.key] = rec.updatedAt;
       } else {
-        const val = rec.value as Partial<AwammEntry>;
+        const val = rawVal as Partial<AwammEntry>;
         const normalized = normalizeAwammEntries([
           { ...val, id: entryId, updatedAt: rec.updatedAt },
         ]);
@@ -616,12 +631,12 @@ export function mergeRemoteRecords(
       );
       if (rec.updatedAt <= localTs) continue;
 
-      if (rec.deleted || !rec.value) {
+      if (rec.deleted || !rawVal) {
         if (existing) changed = true;
         donationMap.delete(entryId);
         nextTombstones[rec.key] = rec.updatedAt;
       } else {
-        const val = rec.value as Partial<DonationEntry>;
+        const val = rawVal as Partial<DonationEntry>;
         const normalized = normalizeDonationEntries([
           { ...val, id: entryId, updatedAt: rec.updatedAt },
         ]);
@@ -640,12 +655,12 @@ export function mergeRemoteRecords(
       );
       if (rec.updatedAt <= localTs) continue;
 
-      if (rec.deleted || !rec.value) {
+      if (rec.deleted || !rawVal) {
         if (existing && !existing.isPreset) changed = true;
         goalMap.delete(goalId);
         nextTombstones[rec.key] = rec.updatedAt;
       } else {
-        const val = rec.value as Partial<SavingsGoal>;
+        const val = rawVal as Partial<SavingsGoal>;
         const normalized = normalizeSavingsGoals([
           { ...val, id: goalId, updatedAt: rec.updatedAt },
         ]);
@@ -712,12 +727,34 @@ async function parseAppsScriptResponse(res: Response): Promise<AppsScriptRespons
   }
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 25_000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error('หมดเวลาเชื่อมต่อ Google Sheets — กรุณาลองซิงก์ใหม่');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
 async function postAppsScript(
   url: string,
   payload: Record<string, unknown>
 ): Promise<AppsScriptResponse> {
   // Important: text/plain avoids CORS OPTIONS preflight which Apps Script rejects
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     redirect: 'follow',
@@ -726,6 +763,39 @@ async function postAppsScript(
     body: JSON.stringify(payload),
   });
   return parseAppsScriptResponse(res);
+}
+
+async function pullRemoteWithFallback(
+  url: string,
+  tok: string,
+  config: SyncConfig,
+  since: number
+): Promise<AppsScriptResponse> {
+  try {
+    const sep = url.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(
+      `${url}${sep}action=pull&since=${since}&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
+      { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
+    );
+    const data = await parseAppsScriptResponse(res);
+    if (!data.ok) {
+      throw new Error(data.error || 'ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ');
+    }
+    return data;
+  } catch {
+    const data = await postAppsScript(url, {
+      token: tok,
+      deviceId: config.deviceId,
+      deviceName: config.deviceName,
+      records: [],
+      pull: true,
+      since,
+    });
+    if (!data.ok) {
+      throw new Error(data.error || 'ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ');
+    }
+    return data;
+  }
 }
 
 export async function pingSyncEndpoint(
@@ -738,12 +808,23 @@ export async function pingSyncEndpoint(
     return { ok: false, error: 'กรุณากรอก Web App URL และ Token ให้ครบ' };
   }
   try {
-    const sep = url.includes('?') ? '&' : '?';
-    const res = await fetch(
-      `${url}${sep}action=ping&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
-      { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
-    );
-    const data = await parseAppsScriptResponse(res);
+    let data: AppsScriptResponse;
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const res = await fetchWithTimeout(
+        `${url}${sep}action=ping&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
+        { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
+      );
+      data = await parseAppsScriptResponse(res);
+    } catch {
+      data = await postAppsScript(url, {
+        token: tok,
+        deviceId: 'ping',
+        deviceName: 'ping',
+        records: [],
+        pull: false,
+      });
+    }
     if (!data.ok) {
       return { ok: false, error: data.error || 'การตอบกลับไม่ถูกต้อง' };
     }
@@ -804,32 +885,12 @@ export async function syncNow(
 
     // Step 1: Push pending outbox (if any) and pull remote records since `since`
     if (recordsToPush.length === 0) {
-      let data: AppsScriptResponse;
-      try {
-        const sep = url.includes('?') ? '&' : '?';
-        const res = await fetch(
-          `${url}${sep}action=pull&since=${since}&token=${encodeURIComponent(tok)}&_t=${Date.now()}`,
-          { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }
-        );
-        data = await parseAppsScriptResponse(res);
-      } catch {
-        // Fallback to POST pull (more reliable across Safari ITP / redirect / cache quirks)
-        data = await postAppsScript(url, {
-          token: tok,
-          deviceId: config.deviceId,
-          deviceName: config.deviceName,
-          records: [],
-          pull: true,
-          since,
-        });
-      }
-      if (!data.ok) {
-        throw new Error(data.error || 'ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ');
-      }
+      const data = await pullRemoteWithFallback(url, tok, config, since);
       serverTime = data.serverTime ?? serverTime;
       pullServerTime = serverTime;
       pulledRecords = data.records ?? [];
     } else {
+      let gotPullRecords = false;
       for (let i = 0; i < recordsToPush.length; i += BATCH_SIZE) {
         const chunk = recordsToPush.slice(i, i + BATCH_SIZE);
         const isLast = i + BATCH_SIZE >= recordsToPush.length;
@@ -850,6 +911,7 @@ export async function syncNow(
           pullServerTime = serverTime;
           if (Array.isArray(data.records)) {
             pulledRecords = data.records;
+            gotPullRecords = true;
           }
         }
       }
@@ -863,6 +925,13 @@ export async function syncNow(
         }
       }
       saveSyncOutbox(freshOutbox);
+
+      if (!gotPullRecords) {
+        const pullData = await pullRemoteWithFallback(url, tok, config, since);
+        serverTime = pullData.serverTime ?? serverTime;
+        pullServerTime = pullData.serverTime ?? pullServerTime;
+        pulledRecords = pullData.records ?? [];
+      }
     }
 
     // Step 2 (Full Sync only): Push local records missing from remote or newer than remote
@@ -901,6 +970,7 @@ export async function syncNow(
       serverTime,
       pushedCount,
       pulledCount: pulledRecords.length,
+      pulledRecords,
       mergedState: next,
       stateChanged: changed,
       nextLastPulledAt: pullServerTime,

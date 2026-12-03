@@ -395,7 +395,16 @@ test('Online course 74-episode tracking normalizes episodes, formats ranges, sum
 });
 
 test('Built-in series seeds import Hadith Iman (74 eps), Al-Kabair (44 eps), and 5 HFC groups (51 videos)', () => {
-  assert.equal(AWAMM_SEED_VERSION, 'awamm-series-seed-v5');
+  assert.equal(AWAMM_SEED_VERSION, 'awamm-series-seed-v6');
+  const beforeSeedTs = Date.now();
+  const freshSeedResult = applyBuiltInAwammSeed([], {});
+  assert.equal(freshSeedResult.changedEntries.length, 7);
+  for (const seeded of freshSeedResult.changedEntries) {
+    assert.ok(
+      seeded.updatedAt >= beforeSeedTs,
+      `Newly inserted seed ${seeded.id} should use fresh updatedAt`
+    );
+  }
   assert.equal(HADITH_IMAN_SERIES_SEED.id, HADITH_IMAN_SERIES_ID);
   assert.equal(HADITH_IMAN_SERIES_SEED.totalEpisodes, 74);
   assert.equal(HADITH_IMAN_SERIES_SEED.source, 'อ.อามีน ลอนา');
@@ -643,6 +652,7 @@ test('Built-in series seeds import Hadith Iman (74 eps), Al-Kabair (44 eps), and
   );
   const updatedV4 = backfilled.entries.find((e) => e.id === HADITH_IMAN_SERIES_ID)!;
   const ep1 = updatedV4.studiedEpisodes?.find((e) => e.episodeNumber === 1)!;
+  assert.ok(updatedV4.updatedAt > v3ImanWithoutClip.updatedAt);
   assert.equal(ep1.clipDurationMinutes, 142);
   assert.equal(ep1.clipDurationHms, '02:21:48');
   assert.equal(ep1.durationMinutes, 187);
@@ -653,6 +663,45 @@ test('Built-in series seeds import Hadith Iman (74 eps), Al-Kabair (44 eps), and
     updatedV4.studiedEpisodes?.some((e) => e.episodeNumber === 68),
     false
   );
+
+  // Post-sync backfill: merging older remote HADITH_IMAN_SERIES_ID then running applyBuiltInAwammSeed
+  // restores clipDurationHms/clipDurationMinutes while preserving remote edits and deletions
+  const remoteMerged = mergeRemoteRecords(
+    {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      awammEntries: [],
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    },
+    [
+      makeAwammRecord(
+        HADITH_IMAN_SERIES_ID,
+        {
+          ...v3ImanWithoutClip,
+          updatedAt: Date.now() + 5000,
+        },
+        'android',
+        Date.now() + 5000
+      ),
+    ]
+  );
+  const postSyncSeeded = applyBuiltInAwammSeed(
+    remoteMerged.next.awammEntries ?? [],
+    remoteMerged.next.tombstones
+  );
+  const healedIman = postSyncSeeded.entries.find((e) => e.id === HADITH_IMAN_SERIES_ID)!;
+  const healedEp1 = healedIman.studiedEpisodes?.find((e) => e.episodeNumber === 1)!;
+  assert.equal(healedEp1.clipDurationHms, '02:21:48');
+  assert.equal(healedEp1.clipDurationMinutes, 142);
+  assert.equal(healedEp1.note, 'ทบทวนซ้ำรอบที่ 2');
+  assert.equal(
+    healedIman.studiedEpisodes?.some((e) => e.episodeNumber === 68),
+    false
+  );
+  assert.ok(healedIman.updatedAt > (remoteMerged.next.awammEntries?.[0]?.updatedAt ?? 0));
 });
 
 test('clipDurationMinutes stays independent from rewatched sessions through normalization, backup, and LWW sync', () => {

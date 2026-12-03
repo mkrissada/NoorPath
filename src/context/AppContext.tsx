@@ -65,6 +65,7 @@ import {
   makeReadAyahRecord,
   makeReadHadithRecord,
   makeSavingsGoalRecord,
+  mergeRemoteRecords,
   pingSyncEndpoint,
   syncNow as runSyncNow,
 } from '../lib/sync';
@@ -399,30 +400,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await runSyncNow(syncConfigRef.current, localStateRef.current, options);
       if (res.ok) {
-        if (res.stateChanged) {
-          setHifzProgress(res.mergedState.hifzProgress);
-          saveHifzProgress(res.mergedState.hifzProgress);
-          setBookmarks(res.mergedState.bookmarks);
-          saveBookmarks(res.mergedState.bookmarks);
-          setReadingLog(res.mergedState.readingLog);
-          saveReadingLog(res.mergedState.readingLog);
-          if (res.mergedState.awammEntries) {
-            setAwammEntries(res.mergedState.awammEntries);
-            saveAwammEntries(res.mergedState.awammEntries);
-          }
-          if (res.mergedState.donationEntries) {
-            setDonationEntries(res.mergedState.donationEntries);
-            saveDonationEntries(res.mergedState.donationEntries);
-          }
-          if (res.mergedState.savingsGoals) {
-            setSavingsGoals(res.mergedState.savingsGoals);
-            saveSavingsGoals(res.mergedState.savingsGoals);
-          }
-          setLastRead(res.mergedState.lastRead);
-          saveLastRead(res.mergedState.lastRead);
-          setMushafPage(res.mergedState.mushafPage);
-          saveMushafPage(res.mergedState.mushafPage);
+        let mergedState = res.mergedState;
+        let stateChanged = res.stateChanged;
+
+        if (Array.isArray(res.pulledRecords) && res.pulledRecords.length > 0) {
+          const remerged = mergeRemoteRecords(localStateRef.current, res.pulledRecords);
+          mergedState = remerged.next;
+          stateChanged = stateChanged || remerged.changed;
         }
+
+        const seeded = applyBuiltInAwammSeed(
+          mergedState.awammEntries ?? [],
+          mergedState.tombstones
+        );
+        if (seeded.changedEntries.length > 0) {
+          mergedState = { ...mergedState, awammEntries: seeded.entries };
+          stateChanged = true;
+          enqueueSyncRecords(
+            seeded.changedEntries.map((entry) =>
+              makeAwammRecord(entry.id, entry, syncConfigRef.current.deviceId, entry.updatedAt)
+            )
+          );
+        }
+
+        localStateRef.current = mergedState;
+
+        if (stateChanged) {
+          setHifzProgress(mergedState.hifzProgress);
+          saveHifzProgress(mergedState.hifzProgress);
+          setBookmarks(mergedState.bookmarks);
+          saveBookmarks(mergedState.bookmarks);
+          setReadingLog(mergedState.readingLog);
+          saveReadingLog(mergedState.readingLog);
+          if (mergedState.awammEntries) {
+            setAwammEntries(mergedState.awammEntries);
+            saveAwammEntries(mergedState.awammEntries);
+          }
+          if (mergedState.donationEntries) {
+            setDonationEntries(mergedState.donationEntries);
+            saveDonationEntries(mergedState.donationEntries);
+          }
+          if (mergedState.savingsGoals) {
+            setSavingsGoals(mergedState.savingsGoals);
+            saveSavingsGoals(mergedState.savingsGoals);
+          }
+          setLastRead(mergedState.lastRead);
+          saveLastRead(mergedState.lastRead);
+          setMushafPage(mergedState.mushafPage);
+          saveMushafPage(mergedState.mushafPage);
+        }
+
+        const pendingCount = Object.keys(loadSyncOutbox()).length;
         const syncedAt = res.serverTime ?? Date.now();
         updateSyncConfig({
           lastSyncedAt: syncedAt,
@@ -431,10 +459,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         setSyncState({
           status: 'idle',
-          pendingCount: res.pendingCount,
+          pendingCount,
           lastSyncedAt: syncedAt,
           lastError: null,
         });
+        return {
+          ...res,
+          mergedState,
+          stateChanged,
+          pendingCount,
+        };
       } else {
         setSyncState((prev) => ({
           ...prev,
@@ -497,11 +531,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Auto-sync on launch, reconnect, and tab visibility return
+  // Auto-sync on launch (full reconciliation), reconnect, and tab visibility return
   useEffect(() => {
     const cfg = syncConfigRef.current;
     if (cfg.enabled && cfg.autoSync && cfg.webAppUrl.trim() && cfg.token.trim()) {
-      void syncNow();
+      void syncNow({ full: true });
     }
 
     const handleOnline = () => {
@@ -993,6 +1027,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : [savedEntry, ...prev]
         );
         saveAwammEntries(next);
+        localStateRef.current = { ...localStateRef.current, awammEntries: next };
         return next;
       });
 
@@ -1012,6 +1047,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         removed = true;
         const next = prev.filter((e) => e.id !== id);
         saveAwammEntries(next);
+        localStateRef.current = { ...localStateRef.current, awammEntries: next };
         return next;
       });
       if (removed) {

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
 
-const SW_CLEANED_KEY = 'noorpath:sw-cleaned:v12';
+const SW_CLEANED_KEY = 'noorpath:sw-cleaned:v13';
 
 async function cleanupLegacyServiceWorkers(): Promise<void> {
   if (typeof window === 'undefined') return;

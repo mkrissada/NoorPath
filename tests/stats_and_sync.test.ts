@@ -17,12 +17,14 @@ import {
 } from '../src/lib/storage.ts';
 import {
   buildInitialOutboxFromLocalState,
+  enqueueSyncRecords,
   makeAwammRecord,
   makeBookmarkRecord,
   makeDonationRecord,
   makeHifzRecord,
   makeSavingsGoalRecord,
   mergeRemoteRecords,
+  pingSyncEndpoint,
   syncNow,
   type LocalSyncState,
 } from '../src/lib/sync.ts';
@@ -422,6 +424,8 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
   });
 
   try {
+    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 4);
+
     // Legacy v1 config (no syncSchemaVersion) with non-zero lastPulledAt
     mockStorage.setItem(
       STORAGE_KEYS.SYNC_CONFIG,
@@ -442,22 +446,24 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
     assert.equal(migrated.lastPulledAt, 0);
     assert.equal(migrated.lastSyncedAt, 900000);
 
-    // v2 config also migrates to v3 by resetting lastPulledAt once
-    mockStorage.setItem(
-      STORAGE_KEYS.SYNC_CONFIG,
-      JSON.stringify({
-        ...migrated,
-        lastPulledAt: 920000,
-        syncSchemaVersion: 2,
-      })
-    );
-    const migratedFromV2 = loadSyncConfig();
-    assert.equal(migratedFromV2.syncSchemaVersion, CURRENT_SYNC_SCHEMA_VERSION);
-    assert.equal(migratedFromV2.lastPulledAt, 0);
+    // v2 and v3 configs also migrate to v4 by resetting lastPulledAt once
+    for (const oldVer of [2, 3]) {
+      mockStorage.setItem(
+        STORAGE_KEYS.SYNC_CONFIG,
+        JSON.stringify({
+          ...migrated,
+          lastPulledAt: 920000,
+          syncSchemaVersion: oldVer,
+        })
+      );
+      const migratedOld = loadSyncConfig();
+      assert.equal(migratedOld.syncSchemaVersion, CURRENT_SYNC_SCHEMA_VERSION);
+      assert.equal(migratedOld.lastPulledAt, 0);
+    }
 
     // Subsequent loads with current version preserve lastPulledAt
     saveSyncConfig({
-      ...migratedFromV2,
+      ...migrated,
       lastPulledAt: 950000,
       syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
     });
@@ -821,4 +827,138 @@ test('apps-script/Code.gs and syncCodeTemplate.ts match and track server syncedA
   );
   assert.ok(codeGs.includes("'syncedAt'"));
   assert.ok(codeGs.includes('Math.max(r.updatedAt, r.syncedAt || 0) > since'));
+});
+
+test('mergeRemoteRecords unwraps JSON-stringified payloads and sync fallbacks recover omitted pull records', async () => {
+  const prevStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // 1. JSON-stringified awamm payload in remote record
+    const stringifiedAwamm: SyncRecord = {
+      key: 'awamm:aw-json-str',
+      type: 'awamm',
+      value: JSON.stringify({
+        id: 'aw-json-str',
+        date: '2026-12-03',
+        category: 'online_study',
+        title: 'JSON String Record',
+        keyTakeaways: 'unwrapped cleanly',
+        createdAt: 1000,
+        updatedAt: 2000,
+      }),
+      updatedAt: 2000,
+      deviceId: 'android',
+      deleted: false,
+    };
+
+    const local: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      awammEntries: [],
+      donationEntries: [],
+      savingsGoals: [],
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+    const unwrapped = mergeRemoteRecords(local, [stringifiedAwamm]);
+    assert.equal(unwrapped.changed, true);
+    assert.equal(unwrapped.next.awammEntries?.[0]?.title, 'JSON String Record');
+
+    // 2. pingSyncEndpoint falls back to POST when GET returns HTML
+    let pingCalls: string[] = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      pingCalls.push(method);
+      if (method === 'GET') {
+        return new Response('<html>Redirect</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, serverTime: 1000, applied: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const pingRes = await pingSyncEndpoint('https://script.google.com/macros/s/TEST/exec', 'tok');
+    assert.equal(pingRes.ok, true);
+    assert.deepEqual(pingCalls, ['GET', 'POST']);
+
+    // 3. syncNow falls back to pullRemoteWithFallback when POST push response omits records[]
+    enqueueSyncRecords([
+      makeAwammRecord(
+        'aw-outbox-1',
+        {
+          id: 'aw-outbox-1',
+          date: '2026-12-03',
+          category: 'live_lecture',
+          title: 'ส่งออกจากเครื่องนี้',
+          keyTakeaways: '',
+          createdAt: 1000,
+          updatedAt: 3000,
+        },
+        'ipad-1',
+        3000
+      ),
+    ]);
+
+    const seq: string[] = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      seq.push(method);
+      if (method === 'POST') {
+        // Legacy server omits `records` in POST response
+        return new Response(JSON.stringify({ ok: true, serverTime: 4000, applied: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          serverTime: 5000,
+          records: [stringifiedAwamm],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const syncRes = await syncNow(
+      {
+        enabled: true,
+        autoSync: true,
+        webAppUrl: 'https://script.google.com/macros/s/TEST/exec',
+        token: 'tok',
+        deviceId: 'ipad-1',
+        deviceName: 'iPad',
+        lastSyncedAt: 0,
+        lastPulledAt: 0,
+        syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+      },
+      local,
+      { full: true }
+    );
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.pushedCount, 1);
+    assert.equal(syncRes.pulledCount, 1);
+    assert.equal(syncRes.pulledRecords?.length, 1);
+    assert.equal(syncRes.mergedState.awammEntries?.[0]?.id, 'aw-json-str');
+    assert.deepEqual(seq, ['POST', 'GET']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
 });

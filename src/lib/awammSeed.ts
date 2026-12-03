@@ -30,7 +30,7 @@ export {
   splitMinutesAcrossDates,
 };
 
-export const AWAMM_SEED_VERSION = 'awamm-series-seed-v5';
+export const AWAMM_SEED_VERSION = 'awamm-series-seed-v6';
 export const HADITH_IMAN_SERIES_ID = 'awamm-series-hadith-iman-74';
 export const KABAIR_SERIES_ID = 'awamm-series-kabair-44';
 
@@ -259,6 +259,7 @@ export function applyBuiltInAwammSeed(
   existingEntries: AwammEntry[],
   tombstones: Record<string, number>
 ): { entries: AwammEntry[]; changedEntries: AwammEntry[]; changedEntry: AwammEntry | null } {
+  const now = Date.now();
   let nextEntries = [...existingEntries];
   const changedEntries: AwammEntry[] = [];
 
@@ -348,14 +349,18 @@ export function applyBuiltInAwammSeed(
         studiedEpisodes: mergedEpisodes,
         durationMinutes: epMins > 0 ? epMins : existing.durationMinutes,
         date: latestDate,
-        updatedAt: Date.now(),
+        updatedAt: Math.max(now, (existing.updatedAt ?? 0) + 1),
       };
 
       nextEntries = nextEntries.map((e, i) => (i === matchingIdx ? updatedEntry : e));
       changedEntries.push(updatedEntry);
     } else {
-      nextEntries = [seed, ...nextEntries];
-      changedEntries.push(seed);
+      const freshSeed: AwammEntry = {
+        ...seed,
+        updatedAt: Math.max(seed.updatedAt, now),
+      };
+      nextEntries = [freshSeed, ...nextEntries];
+      changedEntries.push(freshSeed);
     }
   }
 

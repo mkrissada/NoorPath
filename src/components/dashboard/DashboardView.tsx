@@ -389,7 +389,12 @@ export function DashboardView() {
                 {syncConfig.enabled
                   ? syncState.lastError
                     ? 'ซิงก์ขัดข้อง'
-                    : syncConfig.deviceName || 'ซิงก์เปิดอยู่'
+                    : syncState.lastSyncedAt > 0
+                      ? `ซิงก์ ${new Date(syncState.lastSyncedAt).toLocaleTimeString('th-TH', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : syncConfig.deviceName || 'ซิงก์เปิดอยู่'
                   : 'ยังไม่เชื่อมซิงก์'}
               </span>
             </div>
