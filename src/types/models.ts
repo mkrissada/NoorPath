@@ -2,6 +2,7 @@ export type AppTab =
   | 'dashboard'
   | 'reader'
   | 'mushaf'
+  | 'tafsir'
   | 'hifz'
   | 'hadith'
   | 'athkar'
@@ -15,6 +16,73 @@ export type ThemeMode = 'parchment' | 'light' | 'night';
 export type MushafRenderMode = 'qcf-v2' | 'uthmani';
 
 export type TranslationKey = 'th_kfgqpc' | 'th_rowwad';
+
+export type TafsirKey = 'th_mokhtasar' | 'th_ibn_kathir';
+
+export type TafsirContentBlockType =
+  | 'heading'
+  | 'arabic'
+  | 'paragraph'
+  | 'list-item'
+  | 'footnote';
+
+export interface TafsirContentBlock {
+  type: TafsirContentBlockType;
+  text: string;
+}
+
+export interface TafsirIbnKathirCategory {
+  id: string;
+  titleTh: string;
+  descriptionTh: string;
+}
+
+export interface TafsirIbnKathirArticle {
+  id: string;
+  wpId: number;
+  categoryId: string;
+  order: number;
+  titleTh: string;
+  subtitleTh?: string;
+  relatedSurah?: number;
+  publishedAt: string;
+  sourceUrl: string;
+  blocks: TafsirContentBlock[];
+}
+
+export interface TafsirIbnKathirAyahEntry {
+  id: string;
+  wpId: number;
+  surah: number;
+  fromAyah: number;
+  toAyah: number;
+  ayahLabel: string;
+  titleTh: string;
+  publishedAt: string;
+  sourceUrl: string;
+  blocks: TafsirContentBlock[];
+}
+
+export interface TafsirIbnKathirDataset {
+  version: number;
+  sourceName: string;
+  sourceUrl: string;
+  fetchedAt: string;
+  unavailableLinks?: Array<{
+    titleTh: string;
+    url: string;
+    reasonTh: string;
+  }>;
+  coverage: {
+    totalArticles: number;
+    totalAyahEntries: number;
+    totalCoveredAyahs: number;
+    coveredSurahs: number[];
+  };
+  categories: TafsirIbnKathirCategory[];
+  articles: TafsirIbnKathirArticle[];
+  ayahEntries: TafsirIbnKathirAyahEntry[];
+}
 
 export type EnglishTranslationKey = 'en_saheeh' | 'en_rowwad' | 'en_hilali_khan';
 
@@ -300,6 +368,26 @@ export interface BookmarkItem {
   updatedAt?: number;
 }
 
+export interface QuranNote {
+  id: string;
+  surah: number;
+  surahNameTh: string;
+  ayahs: number[];
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HadithNote {
+  id: string;
+  collection: 'nawawi40' | 'hadeethenc';
+  hadithId: string;
+  hadithTitleTh: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface HifzProgressEntry {
   status: HifzStatus;
   reviewCount: number;
@@ -342,6 +430,7 @@ export interface AppSettings {
   mushafTwoPageSpread: boolean;
   autoTrackReading: boolean;
   activeTranslations: TranslationKey[];
+  activeTafsir: TafsirKey;
   compareTranslations: boolean;
   englishTranslation: EnglishTranslationKey;
   showFootnotes: boolean;
@@ -454,6 +543,7 @@ export interface SavingsGoal {
 export type SyncRecordType =
   | 'hifz'
   | 'bookmark'
+  | 'quranNote'
   | 'read'
   | 'readHadith'
   | 'daily'
@@ -484,6 +574,7 @@ export interface UserBackupPayload {
   settings: AppSettings;
   lastRead: LastReadState;
   bookmarks: BookmarkItem[];
+  quranNotes?: QuranNote[];
   hifzProgress: Record<string, HifzProgressEntry>;
   mushafPage?: MushafPageState;
   readingLog?: ReadingLog;

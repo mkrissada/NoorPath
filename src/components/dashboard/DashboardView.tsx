@@ -9,6 +9,7 @@ import {
   Cloud,
   CloudOff,
   Flame,
+  HandHeart,
   Moon,
   NotebookPen,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Target,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
@@ -34,6 +36,7 @@ import {
   getHadeethEncIndex,
   getNawawi40,
 } from '../../lib/dataLoader';
+import { computeDonationSummary, formatBaht } from '../../lib/donationStats';
 import { loadHadithReadCounts } from '../../lib/hadithOrdering';
 import { getHadithPartStatuses } from '../../lib/hadithParts';
 import { computeContentStats, computePersonalStats } from '../../lib/stats';
@@ -50,6 +53,7 @@ import {
   ProgressRing,
   StackedRatioBar,
 } from './DashboardCharts';
+import { DashboardGlobalSearch } from './DashboardGlobalSearch';
 
 type DashboardSegment = 'overview' | 'quran' | 'hadith' | 'athkar';
 
@@ -78,12 +82,18 @@ export function DashboardView() {
     getHifzStatus,
     isHadithRead,
     awammEntries,
+    donationEntries,
+    savingsGoals,
     bookmarks,
+    quranNotes,
     lastRead,
     mushafPage,
     jumpToReader,
     jumpToMushaf,
+    jumpToTafsir,
     jumpToHadith,
+    jumpToAwamm,
+    jumpToSettings,
     setActiveTab,
     completeKhatmAndReset,
     syncConfig,
@@ -148,6 +158,27 @@ export function DashboardView() {
   );
 
   const awammStats = useMemo(() => computeAwammStats(awammEntries), [awammEntries]);
+
+  const donationSummary = useMemo(
+    () => computeDonationSummary(donationEntries, savingsGoals),
+    [donationEntries, savingsGoals]
+  );
+  const thisMonthDonationTotal =
+    donationSummary.thisMonthDonations + donationSummary.thisMonthGoalSaved;
+  const currentMonthShortLabel =
+    donationSummary.monthlySeries[donationSummary.monthlySeries.length - 1]?.label ?? 'เดือนนี้';
+  const qurbanGoal = donationSummary.goalProgressList.find(
+    (gp) => gp.goal.id === 'goal-qurban'
+  );
+  const otherGoals = donationSummary.goalProgressList.filter(
+    (gp) => gp.goal.id !== 'goal-qurban'
+  );
+  const otherGoalsSaved = otherGoals.reduce((sum, gp) => sum + gp.savedAmount, 0);
+  const otherGoalsTarget = otherGoals.reduce((sum, gp) => sum + gp.goal.targetAmount, 0);
+  const otherGoalsPercent =
+    otherGoalsTarget > 0
+      ? Math.min(100, Math.round((otherGoalsSaved / otherGoalsTarget) * 100))
+      : 0;
 
   const contentStats = useMemo(
     () =>
@@ -326,8 +357,54 @@ export function DashboardView() {
 
   const todayWeeklyHabit = athkarStats.weeklyHabit.find((d) => d.isToday);
 
+  const { hadithBookmarks, quranBookmarks } = useMemo(() => {
+    const sorted = [...bookmarks].sort((a, b) => {
+      const diff = (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0);
+      if (diff !== 0) return diff;
+      return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+    });
+    return {
+      hadithBookmarks: sorted.filter((b) => b.type === 'hadith'),
+      quranBookmarks: sorted.filter((b) => b.type === 'quran'),
+    };
+  }, [bookmarks]);
+
+  const handleJumpToAthkarCategory = (categoryId: string) => {
+    try {
+      const raw = localStorage.getItem('noorpath:athkar-prefs');
+      const prev = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      localStorage.setItem(
+        'noorpath:athkar-prefs',
+        JSON.stringify({
+          showTransliteration: true,
+          showTranslation: true,
+          ...prev,
+          selectedCategoryId: categoryId,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveTab('athkar');
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-3 sm:px-6 py-5">
+      {/* Global App Search (Quran + Hadith + Athkar + Notes) */}
+      <DashboardGlobalSearch
+        surahsIndex={surahsIndex}
+        nawawiItems={nawawiItems}
+        athkarDataset={athkarDataset}
+        quranNotes={quranNotes}
+        bookmarks={bookmarks}
+        awammEntries={awammEntries}
+        onJumpToQuran={(surah, ayah) => jumpToReader(surah, ayah)}
+        onJumpToTafsir={(target) => jumpToTafsir(target)}
+        onJumpToHadith={(collection, id) => jumpToHadith(collection, id)}
+        onJumpToAthkar={handleJumpToAthkarCategory}
+        onJumpToAwamm={() => jumpToAwamm()}
+      />
+
       {/* Top Segmented Control + Compact Sync Pill */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
@@ -433,63 +510,207 @@ export function DashboardView() {
       {/* ================= OVERVIEW SEGMENT ================= */}
       {segment === 'overview' && (
         <div className="space-y-5">
-          {/* Top Bookmarks Visual Strip */}
-          <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bookmark className="h-4 w-4 text-[var(--gold)]" />
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  บุ๊กมาร์ก
-                </h3>
-                <div className="flex items-center gap-1 text-[10px]">
-                  <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent-text)] tabular-nums">
-                    กุรอาน {personal.bookmarks.quran}
-                  </span>
-                  <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-primary)] tabular-nums">
-                    ฮะดีษ {personal.bookmarks.hadith}
-                  </span>
+          {/* Top Bookmarks Visual Strip + Donations 50/50 Row */}
+          <div className="grid gap-4 md:grid-cols-2">
+            {/* Bookmarks Visual Card */}
+            <section className="flex flex-col justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bookmark className="h-4 w-4 text-[var(--gold)]" />
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    บุ๊กมาร์ก ({bookmarks.length})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => jumpToSettings('bookmarks')}
+                  className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                >
+                  ทั้งหมด →
+                </button>
+              </div>
+
+              {bookmarks.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center rounded-xl bg-[var(--bg-subtle)]/50 p-3.5 text-xs text-[var(--text-muted)]">
+                  ยังไม่มีบุ๊กมาร์กที่บันทึกไว้
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Left: Hadith Bookmarks */}
+                  <div className="flex flex-col rounded-xl border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/60 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-1.5 px-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        <span className="h-2 w-2 rounded-full bg-[var(--gold)]" />
+                        ฮะดีษ
+                      </span>
+                      <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] tabular-nums">
+                        {hadithBookmarks.length}
+                      </span>
+                    </div>
+
+                    {hadithBookmarks.length === 0 ? (
+                      <div className="flex min-h-[76px] items-center justify-center rounded-lg bg-[var(--bg-subtle)]/40 px-2 py-3 text-[11px] text-[var(--text-muted)]">
+                        ยังไม่มีบุ๊กมาร์กฮะดีษ
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto pr-1 space-y-1.5">
+                        {hadithBookmarks.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            title={b.note || b.title}
+                            onClick={() => {
+                              if (b.collection && b.hadithId) {
+                                jumpToHadith(b.collection, b.hadithId);
+                              }
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--gold)]"
+                          >
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--gold)]" />
+                            <span className="truncate">{b.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: Quran Bookmarks */}
+                  <div className="flex flex-col rounded-xl border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/60 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-1.5 px-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                        กุรอาน
+                      </span>
+                      <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                        {quranBookmarks.length}
+                      </span>
+                    </div>
+
+                    {quranBookmarks.length === 0 ? (
+                      <div className="flex min-h-[76px] items-center justify-center rounded-lg bg-[var(--bg-subtle)]/40 px-2 py-3 text-[11px] text-[var(--text-muted)]">
+                        ยังไม่มีบุ๊กมาร์กกุรอาน
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto pr-1 space-y-1.5">
+                        {quranBookmarks.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            title={b.note || b.title}
+                            onClick={() => {
+                              if (b.surah) {
+                                jumpToReader(b.surah, b.ayah ?? 1, getBookmarkAyahs(b));
+                              }
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                          >
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                            <span className="truncate">{b.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Donations & Savings Goals Summary Card */}
+            <section className="flex flex-col justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HandHeart className="h-4 w-4 text-[var(--accent)]" />
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    การบริจาค &amp; เป้าหมาย
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => jumpToAwamm('donations')}
+                  className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                >
+                  ทั้งหมด →
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                    ยอดรวมทั้งหมด
+                  </div>
+                  <div className="mt-0.5 text-sm sm:text-base font-bold tabular-nums text-[var(--text-primary)]">
+                    {formatBaht(donationSummary.grandTotalCombined)}
+                  </div>
+                  <div className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                    บริจาคตรง {formatBaht(donationSummary.totalDirectDonations)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                    เดือนนี้ ({currentMonthShortLabel})
+                  </div>
+                  <div className="mt-0.5 text-sm sm:text-base font-bold tabular-nums text-[var(--accent-text)]">
+                    {formatBaht(thisMonthDonationTotal)}
+                  </div>
+                  <div className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                    ปีนี้{' '}
+                    {formatBaht(
+                      donationSummary.thisYearDonations + donationSummary.thisYearGoalSaved
+                    )}
+                  </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                className="text-xs font-semibold text-[var(--accent)] hover:underline"
-              >
-                ทั้งหมด →
-              </button>
-            </div>
 
-            {bookmarks.length === 0 ? (
-              <div className="flex items-center justify-center rounded-xl bg-[var(--bg-subtle)]/50 p-3.5 text-xs text-[var(--text-muted)]">
-                ยังไม่มีบุ๊กมาร์กที่บันทึกไว้
-              </div>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {bookmarks.slice(0, 4).map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    title={b.note || b.title}
-                    onClick={() => {
-                      if (b.type === 'quran' && b.surah) {
-                        jumpToReader(b.surah, b.ayah ?? 1, getBookmarkAyahs(b));
-                      } else if (b.type === 'hadith' && b.collection && b.hadithId) {
-                        jumpToHadith(b.collection, b.hadithId);
-                      }
-                    }}
-                    className="flex items-center gap-2 truncate rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
-                  >
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        b.type === 'quran' ? 'bg-[var(--accent)]' : 'bg-[var(--gold)]'
-                      }`}
+              <div className="space-y-2">
+                {qurbanGoal && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1 min-w-0 truncate font-semibold text-[var(--text-primary)]">
+                        <Target className="h-3 w-3 shrink-0 text-[var(--gold)]" />
+                        <span className="truncate">{qurbanGoal.goal.name}</span>
+                      </span>
+                      <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                        {qurbanGoal.savedAmount.toLocaleString('th-TH')}/
+                        {qurbanGoal.goal.targetAmount.toLocaleString('th-TH')} ฿{' '}
+                        <strong className="text-[var(--accent-text)]">
+                          ({qurbanGoal.percent}%)
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)] transition-all"
+                        style={{ width: `${Math.min(100, qurbanGoal.percent)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 min-w-0 truncate font-semibold text-[var(--text-primary)]">
+                      <Target className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                      <span className="truncate">เป้าหมายอื่นรวมทั้งหมด</span>
+                    </span>
+                    <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                      {otherGoalsSaved.toLocaleString('th-TH')}/
+                      {otherGoalsTarget.toLocaleString('th-TH')} ฿{' '}
+                      <strong className="text-[var(--accent-text)]">
+                        ({otherGoalsPercent}%)
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--gold)] transition-all"
+                      style={{ width: `${otherGoalsPercent}%` }}
                     />
-                    <span className="truncate">{b.title}</span>
-                  </button>
-                ))}
+                  </div>
+                </div>
               </div>
-            )}
-          </section>
+            </section>
+          </div>
 
           {/* Row 1: 4-Pillar Visual Rings */}
           <section className="grid gap-3 grid-cols-2 lg:grid-cols-4">

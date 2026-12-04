@@ -172,6 +172,26 @@ export function AthkarHifzPanel() {
     const k = athkarItemKey(categoryId, item.id);
     const status = getEffectiveAthkarMemoryStatus(stats, categoryId, item, hifzProgress);
     const isExpanded = expandedKeys[k] ?? autoExpand;
+    const similarPair = analysis.pairByKey.get(k);
+    const isMorningSide = categoryId === 'sabah';
+    const diffIndices = similarPair
+      ? isMorningSide
+        ? similarPair.morningArabicDiffIndices
+        : similarPair.eveningArabicDiffIndices
+      : undefined;
+    const translitSegs = similarPair
+      ? isMorningSide
+        ? similarPair.morningTranslitSegments
+        : similarPair.eveningTranslitSegments
+      : null;
+    const thaiSegs = similarPair
+      ? isMorningSide
+        ? similarPair.morningThaiSegments
+        : similarPair.eveningThaiSegments
+      : null;
+    const diffTextClass = isMorningSide
+      ? 'rounded px-0.5 font-bold text-[var(--diff-morning)] bg-[var(--diff-morning-bg)]'
+      : 'rounded px-0.5 font-bold text-[var(--diff-evening)] bg-[var(--diff-evening-bg)]';
     const resolvedQcf = resolveAthkarItemQcf(item, qcfAyahIndex);
     const qcfReady =
       qcfFontTick >= 0 &&
@@ -184,6 +204,15 @@ export function AthkarHifzPanel() {
     const useStrippedForMask =
       hasIstiadhah && bodyWords.length === resolvedQcf.maskWords.length;
     const maskWords = useStrippedForMask ? bodyWords : fullWords;
+    const maskerOffset = fullWords.length - maskWords.length;
+    const maskerDiffIndices =
+      diffIndices && maskerOffset > 0
+        ? new Set(
+            Array.from(diffIndices)
+              .map((idxDiff) => idxDiff - maskerOffset)
+              .filter((idxDiff) => idxDiff >= 0)
+          )
+        : diffIndices;
     const qcfWords =
       qcfReady && resolvedQcf.maskWords.length === maskWords.length
         ? resolvedQcf.maskWords
@@ -219,8 +248,18 @@ export function AthkarHifzPanel() {
                 </span>
               )}
             </div>
-            <p className="line-clamp-1 text-xs text-[var(--text-muted)]">
-              {item.translation_th}
+            <p className="line-clamp-2 text-xs text-[var(--text-muted)]">
+              {thaiSegs
+                ? thaiSegs.map((seg, segIdx) =>
+                    seg.isDiff ? (
+                      <span key={segIdx} className={diffTextClass}>
+                        {seg.text}
+                      </span>
+                    ) : (
+                      <Fragment key={segIdx}>{seg.text}</Fragment>
+                    )
+                  )
+                : item.translation_th}
             </p>
           </div>
 
@@ -309,6 +348,8 @@ export function AthkarHifzPanel() {
                 resetKey={`${k}-${maskMode}`}
                 arabicFontSize={settings.arabicFontSize}
                 fontClassName={item.is_quran ? 'font-arabic' : 'font-hadith'}
+                highlightWordIndices={maskerDiffIndices}
+                highlightTone={similarPair ? (isMorningSide ? 'green' : 'red') : undefined}
                 qcfWords={qcfWords}
                 qcfTrailingGlyph={qcfWords ? resolvedQcf.trailingEndGlyph : null}
               />
@@ -317,7 +358,17 @@ export function AthkarHifzPanel() {
             {item.transliteration && (
               <div className="rounded-xl bg-[var(--bg-subtle)]/45 px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <strong className="text-[var(--text-muted)]">คำอ่าน: </strong>
-                {item.transliteration}
+                {translitSegs
+                  ? translitSegs.map((seg, segIdx) =>
+                      seg.isDiff ? (
+                        <span key={segIdx} className={diffTextClass}>
+                          {seg.text}
+                        </span>
+                      ) : (
+                        <Fragment key={segIdx}>{seg.text}</Fragment>
+                      )
+                    )
+                  : item.transliteration}
               </div>
             )}
 
@@ -464,7 +515,10 @@ export function AthkarHifzPanel() {
         <div className="space-y-4">
           <div className="rounded-xl border border-[var(--gold)]/35 bg-[var(--gold-soft)]/40 px-3.5 py-2.5 text-xs text-[var(--text-primary)]">
             <strong>เทียบคำที่เปลี่ยนระหว่างเช้า ↔ เย็น:</strong> ท่องโครงสร้างหลักครั้งเดียว แล้วสังเกตคำสลับ เช่น{' '}
-            <span className="font-semibold">อัศบะฮ์นา ↔ อัมซัยนา</span> เพื่อลดภาระการจำ
+            <span className="font-bold text-[var(--diff-morning)]">อัศบะฮ์นา (เช้า=เขียว)</span>{' '}
+            ↔{' '}
+            <span className="font-bold text-[var(--diff-evening)]">อัมซัยนา (เย็น=แดง)</span>{' '}
+            เพื่อลดภาระการจำ
           </div>
           {analysis.similarPairs.map((pair) => (
             <div
@@ -486,16 +540,24 @@ export function AthkarHifzPanel() {
                     key={idx}
                     className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs"
                   >
-                    <span className="font-hadith text-sm text-[var(--accent-text)]">
+                    <span className="font-hadith text-sm font-bold text-[var(--diff-morning)]">
                       {dp.morningAr}
                     </span>
                     <span className="text-[var(--text-muted)]">↔</span>
-                    <span className="font-hadith text-sm text-[var(--gold)]">
+                    <span className="font-hadith text-sm font-bold text-[var(--diff-evening)]">
                       {dp.eveningAr}
                     </span>
                     {dp.morningTh && dp.eveningTh && (
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        ({dp.morningTh} ↔ {dp.eveningTh})
+                      <span className="text-[11px]">
+                        (
+                        <span className="font-semibold text-[var(--diff-morning)]">
+                          {dp.morningTh}
+                        </span>{' '}
+                        <span className="text-[var(--text-muted)]">↔</span>{' '}
+                        <span className="font-semibold text-[var(--diff-evening)]">
+                          {dp.eveningTh}
+                        </span>
+                        )
                       </span>
                     )}
                   </div>

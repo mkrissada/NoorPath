@@ -12,6 +12,8 @@ interface WordMaskerProps {
   fontClassName?: string;
   quranWordIndices?: Set<number>;
   mutedWordIndices?: Set<number>;
+  highlightWordIndices?: Set<number>;
+  highlightTone?: 'green' | 'red';
   qcfWords?: QcfGlyphWord[];
   qcfTrailingGlyph?: QcfGlyphWord | null;
   onRevealStatsChange?: (revealed: number, totalMasked: number) => void;
@@ -58,6 +60,8 @@ export function WordMasker({
   fontClassName = 'font-arabic',
   quranWordIndices,
   mutedWordIndices,
+  highlightWordIndices,
+  highlightTone,
   qcfWords,
   qcfTrailingGlyph,
   onRevealStatsChange,
@@ -195,6 +199,19 @@ export function WordMasker({
           const isVoiceHit = voiceMatched.has(idx);
           const isQuranWord = Boolean(quranWordIndices?.has(idx));
           const isMutedWord = Boolean(mutedWordIndices?.has(idx));
+          const isDiffWord = Boolean(highlightWordIndices?.has(idx) && highlightTone);
+          const diffVisibleClass =
+            highlightTone === 'green'
+              ? 'bg-[var(--diff-morning-bg)] text-[var(--diff-morning)] font-bold'
+              : 'bg-[var(--diff-evening-bg)] text-[var(--diff-evening)] font-bold';
+          const diffRevealedClass =
+            highlightTone === 'green'
+              ? 'border-[var(--diff-morning)]/65 bg-[var(--diff-morning-bg)] text-[var(--diff-morning)] font-bold'
+              : 'border-[var(--diff-evening)]/65 bg-[var(--diff-evening-bg)] text-[var(--diff-evening)] font-bold';
+          const diffMaskedBorder =
+            highlightTone === 'green'
+              ? 'border-[var(--diff-morning)]/60 bg-[var(--diff-morning-bg)]/45'
+              : 'border-[var(--diff-evening)]/60 bg-[var(--diff-evening-bg)]/45';
           const displayWord = isQuranWord
             ? word.replace(/\{/g, '﴿').replace(/\}/g, '﴾')
             : word;
@@ -214,12 +231,14 @@ export function WordMasker({
                 key={idx}
                 style={qcfStyle}
                 className={`inline-flex items-center rounded-lg px-1 transition-colors ${
-                  isQuranWord
-                    ? 'font-arabic text-[1.1em] border border-[var(--gold)]/45 bg-[var(--gold-soft)]/55 text-[var(--accent-text)]'
-                    : isMutedWord
-                      ? 'text-[var(--text-muted)]'
-                      : ''
-                } ${isVoiceHit ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : ''}`}
+                  isDiffWord
+                    ? diffVisibleClass
+                    : isQuranWord
+                      ? 'font-arabic text-[1.1em] border border-[var(--gold)]/45 bg-[var(--gold-soft)]/55 text-[var(--accent-text)]'
+                      : isMutedWord
+                        ? 'text-[var(--text-muted)]'
+                        : ''
+                } ${isVoiceHit && !isDiffWord ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : ''}`}
               >
                 {renderedToken}
               </span>
@@ -237,13 +256,15 @@ export function WordMasker({
                 className={`inline-flex min-h-[44px] items-center rounded-xl border px-2 py-0.5 transition-all active:scale-95 ${
                   isQuranWord ? 'font-arabic text-[1.1em]' : ''
                 } ${
-                  isVoiceHit
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : isQuranWord
-                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--accent-text)]'
-                      : isMutedWord
-                        ? 'border-[var(--border-color)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)]'
-                        : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                  isDiffWord
+                    ? diffRevealedClass
+                    : isVoiceHit
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : isQuranWord
+                        ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--accent-text)]'
+                        : isMutedWord
+                          ? 'border-[var(--border-color)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)]'
+                          : 'border-[var(--gold)]/60 bg-[var(--gold-soft)] text-[var(--text-primary)]'
                 }`}
               >
                 {renderedToken}
@@ -261,9 +282,11 @@ export function WordMasker({
               onClick={() => toggleWord(idx)}
               aria-label={`เปิดคำที่ ${idx + 1}`}
               className={`inline-flex min-h-[44px] min-w-[60px] items-center justify-center rounded-xl border border-dashed px-3 py-1 text-[0.72em] text-[var(--text-muted)] transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95 ${
-                isMutedWord
-                  ? 'border-[var(--border-color)]/60 bg-[var(--bg-subtle)]/50'
-                  : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
+                isDiffWord
+                  ? diffMaskedBorder
+                  : isMutedWord
+                    ? 'border-[var(--border-color)]/60 bg-[var(--bg-subtle)]/50'
+                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
               }`}
             >
               {placeholder}

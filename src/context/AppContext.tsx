@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { bookmarkCoversAyah } from '../lib/bookmarks';
+import { bookmarkCoversAyah, normalizeAyahNumbers } from '../lib/bookmarks';
 import {
   AWAMM_SEED_VERSION,
   HADITH_IMAN_SERIES_ID,
@@ -19,6 +19,10 @@ import {
   validateGoalContribution,
 } from '../lib/donationStats';
 import {
+  getQuranNotesForAyah as filterQuranNotesForAyah,
+  sortQuranNotes,
+} from '../lib/quranNotes';
+import {
   CURRENT_SYNC_SCHEMA_VERSION,
   exportUserData,
   getLocalDateKey,
@@ -30,6 +34,7 @@ import {
   loadHifzProgress,
   loadLastRead,
   loadMushafPage,
+  loadQuranNotes,
   loadReadingLog,
   loadSavingsGoals,
   loadSettings,
@@ -46,6 +51,7 @@ import {
   saveHifzProgress,
   saveLastRead,
   saveMushafPage,
+  saveQuranNotes,
   saveReadingLog,
   saveSavingsGoals,
   saveSettings,
@@ -68,6 +74,7 @@ import {
   makeKhatmRecord,
   makeLastReadRecord,
   makeMushafPageRecord,
+  makeQuranNoteRecord,
   makeReadAyahRecord,
   makeReadHadithRecord,
   makeSavingsGoalRecord,
@@ -87,6 +94,7 @@ import type {
   LastReadState,
   MushafPageInfo,
   MushafPageState,
+  QuranNote,
   QuranViewMode,
   ReadingLog,
   SavingsGoal,
@@ -117,15 +125,32 @@ interface HifzTarget {
   nonce: number;
 }
 
+export type AwammSubTab = 'learning' | 'donations';
+export type SettingsSubTab = 'general' | 'bookmarks' | 'audio';
+
 interface HadithTarget {
   collection: 'nawawi40' | 'hadeethenc';
   id: string;
   nonce: number;
 }
 
+export interface TafsirTarget {
+  articleId?: string;
+  surah?: number;
+  ayah?: number;
+  categoryId?: string;
+  nonce: number;
+}
+
 interface AppContextValue {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
+  awammSubTab: AwammSubTab;
+  setAwammSubTab: (tab: AwammSubTab) => void;
+  jumpToAwamm: (subTab?: AwammSubTab) => void;
+  settingsSubTab: SettingsSubTab;
+  setSettingsSubTab: (tab: SettingsSubTab) => void;
+  jumpToSettings: (subTab?: SettingsSubTab) => void;
   quranViewMode: QuranViewMode;
   setQuranViewMode: (mode: QuranViewMode) => void;
   isFullscreen: boolean;
@@ -151,6 +176,16 @@ interface AppContextValue {
   saveBookmark: (item: Omit<BookmarkItem, 'createdAt' | 'note'> & { note?: string }) => void;
   removeBookmark: (id: string) => void;
   updateBookmarkNote: (id: string, note: string) => void;
+  quranNotes: QuranNote[];
+  getQuranNotesForAyah: (surah: number, ayah: number) => QuranNote[];
+  saveQuranNote: (input: {
+    id?: string;
+    surah: number;
+    surahNameTh: string;
+    ayahs: number[];
+    content: string;
+  }) => QuranNote | null;
+  removeQuranNote: (id: string) => void;
   hifzProgress: Record<string, HifzProgressEntry>;
   getHifzStatus: (key: string) => HifzStatus;
   setHifzStatus: (key: string, status: HifzStatus) => void;
@@ -186,6 +221,8 @@ interface AppContextValue {
   jumpToHifz: (surah: number, startAyah: number, endAyah?: number) => void;
   hadithTarget: HadithTarget | null;
   jumpToHadith: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
+  tafsirTarget: TafsirTarget | null;
+  jumpToTafsir: (target?: Omit<TafsirTarget, 'nonce'>) => void;
   exportBackupJson: () => string;
   importBackupJson: (rawJson: string) => void;
   syncConfig: SyncConfig;
@@ -208,6 +245,8 @@ const THEME_META_COLOR: Record<AppSettings['theme'], string> = {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeTab, setActiveTabState] = useState<AppTab>('dashboard');
+  const [awammSubTab, setAwammSubTab] = useState<AwammSubTab>('learning');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
   const [quranViewMode, setQuranViewMode] = useState<QuranViewMode>('reader');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isFullWidth, setIsFullWidth] = useState(false);
@@ -215,6 +254,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lastRead, setLastRead] = useState<LastReadState>(() => loadLastRead());
   const [mushafPage, setMushafPage] = useState<MushafPageState>(() => loadMushafPage());
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => loadBookmarks());
+  const [quranNotes, setQuranNotes] = useState<QuranNote[]>(() => loadQuranNotes());
   const [hifzProgress, setHifzProgress] = useState<Record<string, HifzProgressEntry>>(() =>
     loadHifzProgress()
   );
@@ -242,6 +282,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mushafTarget, setMushafTarget] = useState<MushafTarget | null>(null);
   const [hifzTarget, setHifzTarget] = useState<HifzTarget | null>(null);
   const [hadithTarget, setHadithTarget] = useState<HadithTarget | null>(null);
+  const [tafsirTarget, setTafsirTarget] = useState<TafsirTarget | null>(null);
 
   const syncConfigRef = useRef(syncConfig);
   syncConfigRef.current = syncConfig;
@@ -250,10 +291,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   donationEntriesRef.current = donationEntries;
   const savingsGoalsRef = useRef(savingsGoals);
   savingsGoalsRef.current = savingsGoals;
+  const quranNotesRef = useRef(quranNotes);
+  quranNotesRef.current = quranNotes;
 
   const localStateRef = useRef<LocalSyncState>({
     hifzProgress,
     bookmarks,
+    quranNotes,
     readingLog,
     awammEntries,
     donationEntries,
@@ -265,6 +309,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   localStateRef.current = {
     hifzProgress,
     bookmarks,
+    quranNotes,
     readingLog,
     awammEntries,
     donationEntries,
@@ -462,6 +507,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
           saveHifzProgress(mergedState.hifzProgress);
           setBookmarks(mergedState.bookmarks);
           saveBookmarks(mergedState.bookmarks);
+          if (mergedState.quranNotes) {
+            setQuranNotes(mergedState.quranNotes);
+            saveQuranNotes(mergedState.quranNotes);
+          }
           setReadingLog(mergedState.readingLog);
           saveReadingLog(mergedState.readingLog);
           if (mergedState.awammEntries) {
@@ -769,6 +818,77 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       });
       if (updatedItem) {
         queueSync([makeBookmarkRecord(id, updatedItem, devId, now)]);
+      }
+    },
+    [queueSync]
+  );
+
+  const getQuranNotesForAyah = useCallback(
+    (surah: number, ayah: number) => filterQuranNotesForAyah(quranNotes, surah, ayah),
+    [quranNotes]
+  );
+
+  const saveQuranNote = useCallback(
+    (input: {
+      id?: string;
+      surah: number;
+      surahNameTh: string;
+      ayahs: number[];
+      content: string;
+    }): QuranNote | null => {
+      const content = input.content.trim();
+      const ayahs = normalizeAyahNumbers(input.ayahs);
+      if (!content || ayahs.length === 0 || input.surah < 1 || input.surah > 114) {
+        return null;
+      }
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const noteId =
+        input.id?.trim() ||
+        `qnote-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const existing = quranNotesRef.current.find((n) => n.id === noteId);
+
+      const savedNote: QuranNote = {
+        id: noteId,
+        surah: Math.floor(input.surah),
+        surahNameTh: input.surahNameTh.trim() || `ซูเราะฮ์ที่ ${input.surah}`,
+        ayahs,
+        content,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+
+      setQuranNotes((prev) => {
+        const hasPrev = prev.some((n) => n.id === noteId);
+        const next = sortQuranNotes(
+          hasPrev
+            ? prev.map((n) => (n.id === noteId ? savedNote : n))
+            : [savedNote, ...prev]
+        );
+        saveQuranNotes(next);
+        return next;
+      });
+
+      queueSync([makeQuranNoteRecord(noteId, savedNote, devId, now)]);
+      return savedNote;
+    },
+    [queueSync]
+  );
+
+  const removeQuranNote = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let removed = false;
+      setQuranNotes((prev) => {
+        if (!prev.some((n) => n.id === id)) return prev;
+        removed = true;
+        const next = prev.filter((n) => n.id !== id);
+        saveQuranNotes(next);
+        return next;
+      });
+      if (removed) {
+        queueSync([makeQuranNoteRecord(id, null, devId, now)]);
       }
     },
     [queueSync]
@@ -1340,6 +1460,32 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     [setActiveTab]
   );
 
+  const jumpToTafsir = useCallback(
+    (target?: Omit<TafsirTarget, 'nonce'>) => {
+      if (target) {
+        setTafsirTarget({ ...target, nonce: Date.now() });
+      }
+      setActiveTab('tafsir');
+    },
+    [setActiveTab]
+  );
+
+  const jumpToAwamm = useCallback(
+    (subTab?: AwammSubTab) => {
+      if (subTab) setAwammSubTab(subTab);
+      setActiveTab('awamm');
+    },
+    [setActiveTab]
+  );
+
+  const jumpToSettings = useCallback(
+    (subTab?: SettingsSubTab) => {
+      setSettingsSubTab(subTab ?? 'general');
+      setActiveTab('settings');
+    },
+    [setActiveTab]
+  );
+
   const exportBackupJson = useCallback(() => exportUserData(), []);
 
   const importBackupJson = useCallback(
@@ -1348,6 +1494,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       setSettings(restored.settings);
       setLastRead(restored.lastRead);
       setBookmarks(restored.bookmarks);
+      if (restored.quranNotes) setQuranNotes(restored.quranNotes);
       setHifzProgress(restored.hifzProgress);
       if (restored.mushafPage) setMushafPage(restored.mushafPage);
       if (restored.readingLog) setReadingLog(restored.readingLog);
@@ -1358,6 +1505,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       const snapshot: LocalSyncState = {
         hifzProgress: restored.hifzProgress,
         bookmarks: restored.bookmarks,
+        quranNotes: restored.quranNotes ?? loadQuranNotes(),
         readingLog: restored.readingLog ?? loadReadingLog(),
         awammEntries: restored.awammLogs ?? loadAwammEntries(),
         donationEntries: restored.donationLogs ?? loadDonationEntries(),
@@ -1389,6 +1537,12 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       value={{
         activeTab,
         setActiveTab,
+        awammSubTab,
+        setAwammSubTab,
+        jumpToAwamm,
+        settingsSubTab,
+        setSettingsSubTab,
+        jumpToSettings,
         quranViewMode,
         setQuranViewMode,
         isFullscreen,
@@ -1414,6 +1568,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         saveBookmark,
         removeBookmark,
         updateBookmarkNote,
+        quranNotes,
+        getQuranNotesForAyah,
+        saveQuranNote,
+        removeQuranNote,
         hifzProgress,
         getHifzStatus,
         setHifzStatus,
@@ -1443,6 +1601,8 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         jumpToHifz,
         hadithTarget,
         jumpToHadith,
+        tafsirTarget,
+        jumpToTafsir,
         exportBackupJson,
         importBackupJson,
         syncConfig,

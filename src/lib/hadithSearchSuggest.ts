@@ -57,6 +57,15 @@ const SEED_THAI_TOPICS = [
   'อิบนุอุมัร',
   'อิบนุอับบาส',
   'มุอาวิยะฮ์',
+  'บุคอรีย์',
+  'อัล-บุคอรีย์',
+  'มุสลิม',
+  'อบูดาวูด',
+  'ติรมิซีย์',
+  'นะซาอีย์',
+  'อิบนุ มาญะฮ์',
+  'อะห์มัด',
+  'มาลิก',
 ];
 
 const KIND_PRIORITY: Record<SearchSuggestion['kind'], number> = {
@@ -73,10 +82,53 @@ function cleanSuggestionTitle(raw: string): string {
     .trim();
 }
 
+const THAI_PUNCT_AND_SPACE_RE = /[\s\-–—_/\\'"“”«»()[\]{},.:;?!ฯ]+/g;
+
+export function normalizeThaiForSearch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u0E3A\u0E47\u0E4C]/g, '')
+    .replace(THAI_PUNCT_AND_SPACE_RE, ' ')
+    .trim();
+}
+
+export function compactThaiForSearch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/ีย(?:\u0E4C)?(?=$|[\s\-–—'"“”«»()[\],.:;?!ฯ])/g, 'ี')
+    .replace(/[\u0E3A\u0E47\u0E4C]/g, '')
+    .replace(/ฮ/g, 'ห')
+    .replace(/ติรมีซี/g, 'ติรมิซี')
+    .replace(/นะสาอี/g, 'นะซาอี')
+    .replace(/อบีดาวูด/g, 'อบูดาวูด')
+    .replace(THAI_PUNCT_AND_SPACE_RE, '');
+}
+
+export function matchesThaiQuery(
+  text: string | undefined,
+  query: string
+): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = query.trim();
+  if (!trimmed) return false;
+
+  const lowQ = trimmed.toLowerCase();
+  if (text.toLowerCase().includes(lowQ)) return true;
+
+  const normQ = normalizeThaiForSearch(trimmed);
+  if (normQ && normalizeThaiForSearch(text).includes(normQ)) return true;
+
+  const compactQ = compactThaiForSearch(trimmed);
+  if (compactQ && compactThaiForSearch(text).includes(compactQ)) return true;
+
+  return false;
+}
+
 export function matchesHadithSearchQuery(
   item: HadithItem,
   query: string,
-  categoryById: Map<string, HadeethCategory>
+  categoryById: Map<string, HadeethCategory>,
+  extraTexts?: string[]
 ): boolean {
   const rawQ = query.trim();
   if (!rawQ) return true;
@@ -84,48 +136,60 @@ export function matchesHadithSearchQuery(
 
   if (
     String(item.number).toLowerCase() === q ||
-    String(item.id).toLowerCase() === q ||
-    item.titleTh.toLowerCase().includes(q) ||
-    item.thaiText.toLowerCase().includes(q) ||
-    matchesArabicQuery(item.arabic, rawQ) ||
-    item.explanationTh.toLowerCase().includes(q) ||
-    item.takhrijTh.toLowerCase().includes(q) ||
-    (item.sourceName ?? '').toLowerCase().includes(q) ||
-    (item.sourceBook ?? '').toLowerCase().includes(q)
+    String(item.id).toLowerCase() === q
   ) {
     return true;
   }
 
-  if ((item.hints ?? []).some((h) => h.toLowerCase().includes(q))) {
-    return true;
+  if (hasArabicChars(rawQ)) {
+    if (
+      matchesArabicQuery(item.arabic, rawQ) ||
+      matchesArabicQuery(item.titleAr ?? '', rawQ) ||
+      matchesArabicQuery(item.takhrijTh, rawQ) ||
+      matchesArabicQuery(item.thaiText, rawQ) ||
+      matchesArabicQuery(item.explanationTh, rawQ) ||
+      matchesArabicQuery(item.referenceTh ?? '', rawQ) ||
+      (item.appNotes ?? []).some((n) => matchesArabicQuery(n, rawQ)) ||
+      (extraTexts ?? []).some((t) => matchesArabicQuery(t, rawQ))
+    ) {
+      return true;
+    }
   }
 
-  if (
-    (item.categoryIds ?? []).some((cid) =>
-      categoryById.get(cid)?.title.toLowerCase().includes(q)
-    )
-  ) {
-    return true;
-  }
+  const candidateFields: Array<string | undefined> = [
+    item.titleTh,
+    item.thaiText,
+    item.explanationTh,
+    item.takhrijTh,
+    item.gradeTh,
+    item.referenceTh,
+    item.sourceName,
+    item.sourceBook,
+    ...(item.appNotes ?? []),
+    ...(item.hints ?? []),
+    ...(item.categoryIds ?? []).map((cid) => categoryById.get(cid)?.title),
+    ...(extraTexts ?? []),
+  ];
 
-  return false;
+  return candidateFields.some((field) => matchesThaiQuery(field, rawQ));
 }
 
 export function searchAllHadiths(
   nawawiItems: HadithItem[],
   encItems: HadithItem[],
   query: string,
-  categoryById: Map<string, HadeethCategory>
+  categoryById: Map<string, HadeethCategory>,
+  getExtraTexts?: (item: HadithItem) => string[] | undefined
 ): {
   nawawiMatches: HadithItem[];
   encMatches: HadithItem[];
   combined: HadithItem[];
 } {
   const nawawiMatches = nawawiItems.filter((item) =>
-    matchesHadithSearchQuery(item, query, categoryById)
+    matchesHadithSearchQuery(item, query, categoryById, getExtraTexts?.(item))
   );
   const encMatches = encItems.filter((item) =>
-    matchesHadithSearchQuery(item, query, categoryById)
+    matchesHadithSearchQuery(item, query, categoryById, getExtraTexts?.(item))
   );
   return {
     nawawiMatches,
@@ -164,12 +228,13 @@ export function buildHadithSearchSuggestionsIndex(
   }
 
   for (const topic of SEED_THAI_TOPICS) {
-    const low = topic.toLowerCase();
     const count = items.reduce(
       (acc, item) =>
-        item.titleTh.toLowerCase().includes(low) ||
-        item.thaiText.toLowerCase().includes(low) ||
-        item.explanationTh.toLowerCase().includes(low)
+        matchesThaiQuery(item.titleTh, topic) ||
+        matchesThaiQuery(item.thaiText, topic) ||
+        matchesThaiQuery(item.explanationTh, topic) ||
+        matchesThaiQuery(item.takhrijTh, topic) ||
+        matchesThaiQuery(item.referenceTh, topic)
           ? acc + 1
           : acc,
       0
@@ -214,7 +279,8 @@ export function getSearchSuggestions(
 
   const isArabic = hasArabicChars(trimmed);
   const normQ = isArabic ? normalizeArabicForSearch(trimmed) : trimmed.toLowerCase();
-  if (!normQ) return [];
+  const compactQ = isArabic ? '' : compactThaiForSearch(trimmed);
+  if (!normQ && !compactQ) return [];
 
   const scored: Array<{ tier: number; entry: SearchSuggestion }> = [];
 
@@ -224,7 +290,12 @@ export function getSearchSuggestions(
       : entry.text.toLowerCase();
     if (!candidate || candidate === normQ) continue;
 
-    const matchIdx = candidate.indexOf(normQ);
+    let matchIdx = candidate.indexOf(normQ);
+    if (matchIdx < 0 && !isArabic && compactQ) {
+      const compactCandidate = compactThaiForSearch(entry.text);
+      if (compactCandidate === compactQ) continue;
+      matchIdx = compactCandidate.indexOf(compactQ);
+    }
     if (matchIdx < 0) continue;
 
     let tier = 2;

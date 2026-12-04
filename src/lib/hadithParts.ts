@@ -114,11 +114,20 @@ export function splitHadithArabic(arabic: string): HadithParts {
       }
     }
   } else {
-    // Fallback 1: narration chain starting with عن ... قال:
+    // Fallback 1: narration chain starting with عن ... قال: (plus optional قال رسول الله ﷺ:)
     const simpleChainRe = /^عن\s+[\s\S]{3,110}?(?:قال|قالت)\s*[:：]\s*/;
     const chainMatch = normBody.match(simpleChainRe);
     if (chainMatch && chainMatch[0].length < normBody.length * 0.7) {
-      splitRawIdx = mapNormalizedIdxToRaw(body, chainMatch[0].length, true);
+      let candLen = chainMatch[0].length;
+      const afterChain = normBody.slice(candLen);
+      const propChainRe = new RegExp(
+        `^(?:(?:قال|قالت)\\s*[:：]?\\s*)?(?:رسول\\s+الله|النبي|نبي\\s+الله)\\s+${SALAWAT_PATTERN}\\s*(?:أنه\\s+)?(?:قال|يقول)?\\s*[:：]?\\s*`
+      );
+      const pcMatch = afterChain.match(propChainRe);
+      if (pcMatch && candLen + pcMatch[0].length < normBody.length * 0.78) {
+        candLen += pcMatch[0].length;
+      }
+      splitRawIdx = mapNormalizedIdxToRaw(body, candLen, true);
     } else {
       // Fallback 2: up to first ﷺ / صلى الله عليه وسلم قال:
       const prophetFallbackRe = new RegExp(

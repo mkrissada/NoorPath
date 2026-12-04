@@ -933,3 +933,32 @@ test('hh:mm:ss duration helpers normalize, parse to rounded minutes, and format 
   assert.equal(formatMinutesToHms(0), '');
   assert.equal(formatMinutesToHms(undefined), '');
 });
+
+test('AwammView and AwammDonationsSection use hh:mm:ss duration inputs and ModalDialog for add/edit forms', () => {
+  const awammViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/awamm/AwammView.tsx'),
+    'utf8'
+  );
+  const donationsSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/awamm/AwammDonationsSection.tsx'),
+    'utf8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/shared/ModalDialog.tsx'),
+    'utf8'
+  );
+
+  assert.ok(modalSrc.includes('aria-modal="true"'));
+  assert.ok(modalSrc.includes("e.key === 'Escape'"));
+
+  assert.ok(awammViewSrc.includes("import { ModalDialog } from '../shared/ModalDialog'"));
+  assert.ok(awammViewSrc.includes('open={formOpen}'));
+  assert.ok(awammViewSrc.includes('const parsedDurationMins = parseDurationToMinutes(durationInput)'));
+  assert.ok(awammViewSrc.includes('placeholder="hh:mm:ss เช่น 00:45:00"'));
+  assert.ok(awammViewSrc.includes('placeholder="hh:mm:ss เช่น 01:10:00"'));
+  assert.ok(awammViewSrc.includes('formatMinutesToHms(s.durationMinutes)'));
+
+  assert.ok(donationsSrc.includes("import { ModalDialog } from '../shared/ModalDialog'"));
+  assert.ok(donationsSrc.includes('open={donationFormOpen}'));
+  assert.ok(donationsSrc.includes('open={goalFormOpen}'));
+});

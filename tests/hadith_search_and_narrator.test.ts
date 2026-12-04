@@ -37,7 +37,7 @@ function loadAllDatasets() {
     }>;
   };
   const customRaw = JSON.parse(
-    fs.readFileSync(path.join(ROOT_DIR, 'public', 'data', 'custom_hadeeths.json'), 'utf8')
+    fs.readFileSync(path.join(ROOT_DIR, 'public', 'data', 'hadith', 'custom_hadeeths.json'), 'utf8')
   ) as RawCustomHadeethFile;
 
   const categories: HadeethCategory[] = encRaw.categories.map((c) => ({
@@ -73,7 +73,7 @@ function loadAllDatasets() {
 test('splitHadithThai separates narrator intro and matn cleanly across >98% of all 904 hadiths', () => {
   const { nawawi, encItems } = loadAllDatasets();
   const all = [...nawawi, ...encItems];
-  assert.equal(all.length, 42 + 846 + 16);
+  assert.equal(all.length, 42 + 846 + 17);
 
   let splitCount = 0;
   for (const item of all) {

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Columns2,
+  ExternalLink,
   FileText,
   Headphones,
   Loader2,
@@ -14,12 +15,14 @@ import {
   Minimize2,
   Moon,
   MoveHorizontal,
+  Pencil,
   Play,
   Search,
   Settings,
   Sparkles,
   Sun,
   SwatchBook,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -36,6 +39,7 @@ import {
   getEnglishTranslation,
   getMushafQcfPages,
   getSurah,
+  getTafsirIbnKathirTh,
 } from '../../lib/dataLoader';
 import {
   ensureQcfPageFont,
@@ -48,18 +52,28 @@ import {
 } from '../../lib/readingScroll';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
+import {
+  TAFSIR_NOT_AVAILABLE_TH,
+  findIbnKathirAyahEntry,
+  getIbnKathirArticlesForSurah,
+  getIbnKathirSurahCoverage,
+} from '../../lib/tafsirIbnKathir';
 import type {
   AyahData,
   EnglishTranslationKey,
   EnglishTranslationPayload,
   QcfPageData,
+  QuranNote,
   SurahPayload,
+  TafsirIbnKathirDataset,
   ThemeMode,
   TranslationKey,
 } from '../../types/models';
 import { QuranHeaderBar } from '../quran/QuranHeaderBar';
+import { QuranNoteModal } from '../quran/QuranNoteModal';
 import { ReciterSelector } from '../shared/ReciterSelector';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
+import { TafsirBlocksView } from '../tafsir/TafsirBlocksView';
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -139,6 +153,9 @@ export function ReaderView() {
     removeBookmark,
     bookmarks,
     updateBookmarkNote,
+    getQuranNotesForAyah,
+    saveQuranNote,
+    removeQuranNote,
     getHifzStatus,
     isAyahRead,
     markAyahsRead,
@@ -147,6 +164,7 @@ export function ReaderView() {
     jumpToReader,
     jumpToMushaf,
     jumpToHifz,
+    jumpToTafsir,
   } = useApp();
 
   const {
@@ -177,7 +195,12 @@ export function ReaderView() {
   const { chromeHidden } = useHeaderSlot();
 
   const [openTafsirAyahs, setOpenTafsirAyahs] = useState<Set<number>>(new Set());
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteModalState, setNoteModalState] = useState<{
+    anchorAyah: number;
+    initialAyahs?: number[];
+    editingNote?: QuranNote | null;
+    previewText?: string;
+  } | null>(null);
   const [scrollToAyah, setScrollToAyah] = useState<number | null>(
     () => readerTarget?.ayah ?? null
   );
@@ -197,6 +220,8 @@ export function ReaderView() {
   );
   const [englishPayload, setEnglishPayload] = useState<EnglishTranslationPayload | null>(null);
   const [loadingEnglish, setLoadingEnglish] = useState(false);
+  const [ibnKathirDataset, setIbnKathirDataset] = useState<TafsirIbnKathirDataset | null>(null);
+  const [loadingIbnKathir, setLoadingIbnKathir] = useState(false);
 
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
   const pinnedTargetRef = useRef<{ surah: number; ayah: number } | null>(
@@ -286,6 +311,24 @@ export function ReaderView() {
       active = false;
     };
   }, [settings.compareTranslations, settings.englishTranslation]);
+
+  useEffect(() => {
+    if (ibnKathirDataset !== null) return;
+    let active = true;
+    setLoadingIbnKathir(true);
+    getTafsirIbnKathirTh()
+      .then((ds) => {
+        if (!active) return;
+        setIbnKathirDataset(ds);
+        setLoadingIbnKathir(false);
+      })
+      .catch(() => {
+        if (active) setLoadingIbnKathir(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ibnKathirDataset]);
 
   useAyahViewportTracker(
     settings.autoTrackReading && !loading && Boolean(surahData),
@@ -1001,6 +1044,50 @@ export function ReaderView() {
                 </div>
               </div>
 
+              {/* Thai Tafsir Source */}
+              <div className="space-y-2 border-t border-[var(--border-color)] pt-4">
+                <div className="font-semibold text-[var(--text-secondary)]">
+                  ตัฟซีรภาษาไทย (คำอธิบายอายะฮ์)
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ activeTafsir: 'th_mokhtasar' })}
+                    className={`flex min-h-[38px] items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                      settings.activeTafsir === 'th_mokhtasar'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>อัล-มุคตะศ็อร (ครบ 114 ซูเราะฮ์)</span>
+                    {settings.activeTafsir === 'th_mokhtasar' && <Check className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ activeTafsir: 'th_ibn_kathir' })}
+                    className={`flex min-h-[38px] items-center justify-between rounded-xl border px-3 font-medium transition-colors ${
+                      settings.activeTafsir === 'th_ibn_kathir'
+                        ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)] font-semibold'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>อิบนุกะษีร (almustofasite)</span>
+                    {settings.activeTafsir === 'th_ibn_kathir' && <Check className="h-4 w-4" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGearOpen(false);
+                    jumpToTafsir();
+                  }}
+                  className="flex min-h-[36px] w-full items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                >
+                  <span>เปิดหมวดบทความตัฟซีร อิบนุกะษีร</span>
+                  <span>→</span>
+                </button>
+              </div>
+
               {/* English Compare & Footnotes */}
               <div className="space-y-2.5 border-t border-[var(--border-color)] pt-4">
                 <button
@@ -1148,6 +1235,39 @@ export function ReaderView() {
                           มีเสียงเชค อับดุลลอฮ์ ({currentMeta.sheikhTrackCount} ไฟล์)
                         </span>
                       )}
+                      {(() => {
+                        if (!ibnKathirDataset) return null;
+                        const cov = getIbnKathirSurahCoverage(
+                          ibnKathirDataset,
+                          currentMeta.number,
+                          currentMeta.ayahCount
+                        );
+                        const relArts = getIbnKathirArticlesForSurah(
+                          ibnKathirDataset,
+                          currentMeta.number
+                        );
+                        if (cov.coveredAyahs === 0 && relArts.length === 0) return null;
+                        const label =
+                          cov.coveredAyahs > 0
+                            ? cov.coveredAyahs >= currentMeta.ayahCount
+                              ? `ตัฟซีร อิบนุกะษีร (ครบ ${cov.coveredAyahs} อายะฮ์)`
+                              : `ตัฟซีร อิบนุกะษีร (${cov.coveredAyahs}/${currentMeta.ayahCount} อายะฮ์${relArts.length > 0 ? ' + บทนำ' : ''})`
+                            : `บทความ อิบนุกะษีร (${relArts.length})`;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              cov.coveredAyahs > 0
+                                ? jumpToTafsir({ surah: currentMeta.number })
+                                : jumpToTafsir({ articleId: relArts[0].id })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 px-2 py-0.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                          >
+                            <BookOpenText className="h-3 w-3 text-[var(--gold)]" />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })()}
                     </div>
                     <div className="mt-2">
                       <h2 className="text-2xl font-bold text-[var(--text-primary)]">
@@ -1322,6 +1442,7 @@ export function ReaderView() {
                   const multiBookmarks = matchingBookmarks.filter(
                     (b) => getBookmarkAyahs(b).length > 1
                   );
+                  const ayahNotes = getQuranNotesForAyah(surahData.number, ayah.number);
                   const isSelectedForMulti = selectedBookmarkAyahs.includes(ayah.number);
                   const isHighlighted =
                     highlightedAyahs.has(ayah.number) || focusedAyah === ayah.number;
@@ -1490,20 +1611,34 @@ export function ReaderView() {
                           />
                         </button>
 
-                        {singleBookmarked && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditingNoteId((prev) =>
-                                prev === bookmarkId ? null : bookmarkId
-                              )
-                            }
-                            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-                            title="จดโน้ตส่วนตัว"
-                          >
-                            <MessageSquarePlus className="h-4 w-4" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNoteModalState({
+                              anchorAyah: ayah.number,
+                              initialAyahs: [ayah.number],
+                              editingNote: ayahNotes.length === 1 ? ayahNotes[0] : null,
+                              previewText:
+                                activeThaiTranslation === 'th_kfgqpc'
+                                  ? ayah.translations.th_kfgqpc
+                                  : ayah.translations.th_rowwad,
+                            })
+                          }
+                          className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                            ayahNotes.length > 0
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                              : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                          }`}
+                          title="จดโน้ตส่วนตัว / Reflection (ไม่ต้องบุ๊กมาร์กก็จดได้)"
+                          aria-label={`จดโน้ตอายะฮ์ ${surahData.number}:${ayah.number}`}
+                        >
+                          <MessageSquarePlus className="h-4 w-4" />
+                          {ayahNotes.length > 0 && (
+                            <span className="text-[11px] font-bold tabular-nums">
+                              {ayahNotes.length}
+                            </span>
+                          )}
+                        </button>
                       </div>
                     </div>
 
@@ -1619,19 +1754,176 @@ export function ReaderView() {
                       </div>
                     )}
 
-                    {/* Collapsible Thai Mokhtasar Tafsir */}
+                    {/* Collapsible Thai Tafsir (Al-Mokhtasar / Ibn Kathir) */}
                     {tafsirOpen && (
-                      <div className="mt-3 rounded-xl border border-[var(--gold)]/35 bg-[var(--gold-soft)]/50 p-3.5">
-                        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[var(--gold)]">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          ตัฟซีร อัล-มุคตะศ็อร (ภาษาไทย)
+                      <div className="mt-3 rounded-xl border border-[var(--gold)]/35 bg-[var(--gold-soft)]/50 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--gold)]">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>
+                              {settings.activeTafsir === 'th_ibn_kathir'
+                                ? 'ตัฟซีร อิบนุกะษีร (แปลไทย)'
+                                : 'ตัฟซีร อัล-มุคตะศ็อร (ภาษาไทย)'}
+                            </span>
+                          </div>
+
+                          <div
+                            className="inline-flex items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+                            role="group"
+                            aria-label="เลือกชุดข้อมูลตัฟซีร"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => updateSettings({ activeTafsir: 'th_mokhtasar' })}
+                              className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                                settings.activeTafsir === 'th_mokhtasar'
+                                  ? 'bg-[var(--accent)] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              อัล-มุคตะศ็อร
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateSettings({ activeTafsir: 'th_ibn_kathir' })}
+                              className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                                settings.activeTafsir === 'th_ibn_kathir'
+                                  ? 'bg-[var(--gold)] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              อิบนุกะษีร
+                            </button>
+                          </div>
                         </div>
-                        <p
-                          className="font-thai m-0 text-[var(--text-primary)]"
-                          style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
-                        >
-                          {ayah.tafsir || 'ยังไม่มีคำอธิบายตัฟซีรสำหรับอายะฮ์นี้'}
-                        </p>
+
+                        {settings.activeTafsir === 'th_mokhtasar' ? (
+                          <p
+                            className="font-thai m-0 text-[var(--text-primary)]"
+                            style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                          >
+                            {ayah.tafsir || TAFSIR_NOT_AVAILABLE_TH}
+                          </p>
+                        ) : loadingIbnKathir ? (
+                          <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            กำลังโหลดตัฟซีร อิบนุกะษีร...
+                          </div>
+                        ) : (() => {
+                          const entry = findIbnKathirAyahEntry(
+                            ibnKathirDataset,
+                            surahData.number,
+                            ayah.number
+                          );
+                          const relatedArticles = getIbnKathirArticlesForSurah(
+                            ibnKathirDataset,
+                            surahData.number
+                          );
+
+                          if (entry) {
+                            return (
+                              <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                                  {entry.fromAyah !== entry.toAyah ? (
+                                    <span className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
+                                      ครอบคลุมอายะฮ์ที่ {entry.ayahLabel}
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
+                                      อายะฮ์ที่ {entry.ayahLabel}
+                                    </span>
+                                  )}
+                                  <a
+                                    href={entry.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    almustofasite
+                                  </a>
+                                </div>
+
+                                <TafsirBlocksView
+                                  blocks={entry.blocks}
+                                  thaiFontSize={settings.thaiFontSize}
+                                  arabicFontSize={settings.arabicFontSize}
+                                  compact
+                                />
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--gold)]/25 pt-2 text-xs">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      jumpToTafsir({
+                                        surah: surahData.number,
+                                        ayah: ayah.number,
+                                      })
+                                    }
+                                    className="font-semibold text-[var(--accent-text)] hover:underline"
+                                  >
+                                    เปิดอ่านในหมวดตัฟซีร อิบนุกะษีร →
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleTafsir(ayah.number)}
+                                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  >
+                                    ซ่อนตัฟซีร
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-2.5">
+                              <p
+                                className="font-thai m-0 font-medium text-[var(--text-primary)]"
+                                style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                              >
+                                {TAFSIR_NOT_AVAILABLE_TH}
+                              </p>
+
+                              {relatedArticles.length > 0 && (
+                                <div className="space-y-1.5 rounded-lg border border-[var(--gold)]/30 bg-[var(--bg-surface)]/80 p-2.5">
+                                  <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                                    บทความตัฟซีร อิบนุกะษีร ที่เกี่ยวข้องกับซูเราะฮ์นี้:
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {relatedArticles.map((art) => (
+                                      <button
+                                        key={art.id}
+                                        type="button"
+                                        onClick={() => jumpToTafsir({ articleId: art.id })}
+                                        className="rounded-md border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                                      >
+                                        {art.titleTh} →
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => updateSettings({ activeTafsir: 'th_mokhtasar' })}
+                                  className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 font-semibold text-[var(--accent-text)] border border-[var(--border-color)] hover:border-[var(--accent)]"
+                                >
+                                  สลับดูตัฟซีร อัล-มุคตะศ็อร
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToTafsir()}
+                                  className="font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+                                >
+                                  เปิดหมวดบทความอิบนุกะษีร →
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -1665,15 +1957,69 @@ export function ReaderView() {
                       </div>
                     )}
 
-                    {/* Bookmark Personal Note */}
-                    {singleBookmarked && (editingNoteId === bookmarkId || bookmarkEntry?.note) && (
+                    {/* Standalone Personal Notes / Reflections */}
+                    {ayahNotes.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        {ayahNotes.map((qn) => (
+                          <div
+                            key={qn.id}
+                            className="rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[var(--accent-text)]">
+                                <MessageSquarePlus className="h-3.5 w-3.5" />
+                                <span>
+                                  Reflection {surahData.number}:{formatAyahSelectionLabel(qn.ayahs)}
+                                  {qn.ayahs.length > 1 ? ` (${qn.ayahs.length} อายะฮ์)` : ''}
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setNoteModalState({
+                                      anchorAyah: ayah.number,
+                                      editingNote: qn,
+                                      previewText:
+                                        activeThaiTranslation === 'th_kfgqpc'
+                                          ? ayah.translations.th_kfgqpc
+                                          : ayah.translations.th_rowwad,
+                                    })
+                                  }
+                                  className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]"
+                                  title="แก้ไขโน้ต"
+                                  aria-label="แก้ไขโน้ต"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeQuranNote(qn.id)}
+                                  className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                                  title="ลบโน้ต"
+                                  aria-label="ลบโน้ต"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <p className="font-thai m-0 whitespace-pre-line text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+                              {qn.content}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Legacy Bookmark Personal Note */}
+                    {singleBookmarked && bookmarkEntry?.note && (
                       <div className="mt-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2.5">
                         <label className="block text-[11px] font-semibold text-[var(--text-muted)]">
-                          โน้ตส่วนตัวสำหรับ {surahData.number}:{ayah.number}
+                          โน้ตในบุ๊กมาร์ก {surahData.number}:{ayah.number}
                         </label>
                         <input
                           type="text"
-                          value={bookmarkEntry?.note ?? ''}
+                          value={bookmarkEntry.note}
                           onChange={(e) => updateBookmarkNote(bookmarkId, e.target.value)}
                           placeholder="พิมพ์ข้อคิด หรือจุดที่ต้องระวังในการอ่าน..."
                           className="mt-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
@@ -1785,6 +2131,34 @@ export function ReaderView() {
             </div>
           </div>
         )}
+
+        <QuranNoteModal
+          open={Boolean(noteModalState)}
+          surah={surahData?.number ?? selectedSurah}
+          surahNameTh={
+            surahData?.metadata.nameTh ??
+            currentMeta?.nameTh ??
+            `ซูเราะฮ์ที่ ${selectedSurah}`
+          }
+          maxAyah={surahData?.metadata.ayahCount ?? currentMeta?.ayahCount ?? 286}
+          anchorAyah={noteModalState?.anchorAyah ?? 1}
+          initialAyahs={noteModalState?.initialAyahs}
+          editingNote={noteModalState?.editingNote ?? null}
+          existingAyahNotes={
+            noteModalState
+              ? getQuranNotesForAyah(
+                  surahData?.number ?? selectedSurah,
+                  noteModalState.anchorAyah
+                )
+              : []
+          }
+          ayahPreviewText={noteModalState?.previewText}
+          onSave={(payload) => {
+            saveQuranNote(payload);
+          }}
+          onDelete={(id) => removeQuranNote(id)}
+          onClose={() => setNoteModalState(null)}
+        />
       </section>
     </div>
   );

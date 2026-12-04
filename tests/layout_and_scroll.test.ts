@@ -165,7 +165,7 @@ test('layout and CSS use native document scroll, edge-to-edge reading, auto-hide
     path.join(ROOT_DIR, 'src', 'components', 'mushaf', 'MushafView.tsx'),
     'utf8'
   );
-  assert.ok(mushafView.includes('top-1/2 -translate-y-1/2'));
+  assert.equal(mushafView.includes('top-1/2 -translate-y-1/2'), false);
   assert.equal(mushafView.includes('Bottom Centered Page Navigator'), false);
 
   const athkarView = fs.readFileSync(

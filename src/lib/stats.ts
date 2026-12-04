@@ -133,7 +133,7 @@ export function computeContentStats(input: {
     totalMushafPages: input.mushafPagesCount || 604,
     totalJuz: input.juzCount || 30,
     thaiTranslationsCount: 2,
-    thaiTafsirCount: 1,
+    thaiTafsirCount: 2,
     nawawiCount: input.nawawiCount,
     hadeethEncCount: input.hadeethEncCount,
     totalHadith: input.nawawiCount + input.hadeethEncCount,

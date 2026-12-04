@@ -7,6 +7,7 @@ import { AppShell } from './components/layout/AppShell';
 import { MushafView } from './components/mushaf/MushafView';
 import { ReaderView } from './components/reader/ReaderView';
 import { SettingsView } from './components/settings/SettingsView';
+import { TafsirView } from './components/tafsir/TafsirView';
 import { AppProvider, useApp } from './context/AppContext';
 import { AudioProvider } from './context/AudioContext';
 
@@ -18,6 +19,7 @@ function NoorPathRouter() {
       {activeTab === 'dashboard' && <DashboardView />}
       {(activeTab === 'reader' || activeTab === 'mushaf') &&
         (quranViewMode === 'mushaf' ? <MushafView /> : <ReaderView />)}
+      {activeTab === 'tafsir' && <TafsirView />}
       {activeTab === 'hifz' && <HifzView />}
       {activeTab === 'hadith' && <HadithView />}
       {activeTab === 'athkar' && <AthkarView />}

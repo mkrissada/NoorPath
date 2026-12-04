@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  BookOpenText,
   Brain,
   LayoutDashboard,
   Menu,
@@ -30,6 +31,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
   { id: 'reader', label: 'อัลกุรอาน', shortLabel: 'อัลกุรอาน', icon: BookOpen, mobilePrimary: true },
+  { id: 'tafsir', label: 'ตัฟซีร อิบนุกะษีร', shortLabel: 'ตัฟซีร', icon: BookOpenText },
   { id: 'hifz', label: 'โหมดท่องจำ', shortLabel: 'ท่องจำ', icon: Brain, mobilePrimary: true },
   { id: 'hadith', label: 'ฮะดีษ', shortLabel: 'ฮะดีษ', icon: ScrollText, mobilePrimary: true },
   { id: 'athkar', label: 'อัซการ (Azkar)', shortLabel: 'อัซการ', icon: Sparkles, mobilePrimary: true },
@@ -63,7 +65,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { currentSurah, isLoadingAudio } = useAudio();
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
+  const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
+  const dashboardSettingsRef = useRef<HTMLDivElement | null>(null);
   const readerTargetRef = useRef(readerTarget);
   readerTargetRef.current = readerTarget;
 
@@ -72,9 +76,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const hasAudioDock = currentSurah !== null || isLoadingAudio;
 
   const { chromeHidden, showChrome, handleReadingAreaClick } = useAutoHideChrome({
-    disabled: moreMenuOpen || navDrawerOpen,
+    disabled: moreMenuOpen || navDrawerOpen || dashboardSettingsOpen,
     resetKey: `${activeTab}:${quranViewMode}`,
   });
+
+  useEffect(() => {
+    setDashboardSettingsOpen(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!dashboardSettingsOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        dashboardSettingsRef.current &&
+        !dashboardSettingsRef.current.contains(e.target as Node)
+      ) {
+        setDashboardSettingsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDashboardSettingsOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [dashboardSettingsOpen]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -248,58 +277,165 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </h1>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-                  {/* Quick Arabic font stepper */}
-                  <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+                {activeTab === 'dashboard' ? (
+                  <div ref={dashboardSettingsRef} className="relative shrink-0">
                     <button
                       type="button"
-                      onClick={() => adjustArabicSize(-2)}
-                      className="min-h-[34px] px-2 sm:px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      title="ลดขนาดตัวอักษรอาหรับ"
+                      onClick={() => setDashboardSettingsOpen((v) => !v)}
+                      aria-expanded={dashboardSettingsOpen}
+                      aria-label="ตั้งค่าการแสดงผล Dashboard"
+                      title="ตั้งค่าการแสดงผล"
+                      className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+                        dashboardSettingsOpen
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
+                      }`}
                     >
-                      ع-
+                      <Settings className="h-4.5 w-4.5" />
                     </button>
-                    <span className="px-1 sm:px-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {settings.arabicFontSize}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => adjustArabicSize(2)}
-                      className="min-h-[34px] px-2 sm:px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      title="เพิ่มขนาดตัวอักษรอาหรับ"
-                    >
-                      ع+
-                    </button>
-                  </div>
 
-                  {/* Quick 3-theme pill switcher */}
-                  <div
-                    className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5"
-                    role="group"
-                    aria-label="ธีมการอ่าน"
-                  >
-                    {THEME_OPTIONS.map((opt) => {
-                      const Icon = opt.icon;
-                      const selected = settings.theme === opt.id;
-                      return (
+                    {dashboardSettingsOpen && (
+                      <div className="absolute right-0 top-full z-40 mt-2 w-72 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 shadow-xl space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-[var(--text-primary)]">
+                            ตั้งค่าการแสดงผลด่วน
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDashboardSettingsOpen(false)}
+                            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                            aria-label="ปิดเมนูตั้งค่า"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            ขนาดตัวอักษรอาหรับ
+                          </div>
+                          <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-1 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => adjustArabicSize(-2)}
+                              className="min-h-[34px] flex-1 rounded-lg font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                              title="ลดขนาดตัวอักษรอาหรับ"
+                            >
+                              ع-
+                            </button>
+                            <span className="px-3 text-xs font-bold tabular-nums text-[var(--text-primary)]">
+                              {settings.arabicFontSize}px
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => adjustArabicSize(2)}
+                              className="min-h-[34px] flex-1 rounded-lg font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                              title="เพิ่มขนาดตัวอักษรอาหรับ"
+                            >
+                              ع+
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            ธีมการอ่าน
+                          </div>
+                          <div
+                            className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-1"
+                            role="group"
+                            aria-label="ธีมการอ่าน"
+                          >
+                            {THEME_OPTIONS.map((opt) => {
+                              const Icon = opt.icon;
+                              const selected = settings.theme === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => updateSettings({ theme: opt.id })}
+                                  className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                                    selected
+                                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                  title={`ธีม${opt.label}`}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                  <span>{opt.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
                         <button
-                          key={opt.id}
                           type="button"
-                          onClick={() => updateSettings({ theme: opt.id })}
-                          className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 sm:px-2.5 text-xs font-medium transition-colors ${
-                            selected
-                              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                          title={`ธีม${opt.label}`}
+                          onClick={() => {
+                            setDashboardSettingsOpen(false);
+                            selectTab('settings');
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] py-2 text-xs font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
                         >
-                          <Icon className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">{opt.label}</span>
+                          เปิดหน้าตั้งค่าทั้งหมด →
                         </button>
-                      );
-                    })}
+                      </div>
+                    )}
                   </div>
-                </div>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                    {/* Quick Arabic font stepper */}
+                    <div className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => adjustArabicSize(-2)}
+                        className="min-h-[34px] px-2 sm:px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        title="ลดขนาดตัวอักษรอาหรับ"
+                      >
+                        ع-
+                      </button>
+                      <span className="px-1 sm:px-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {settings.arabicFontSize}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustArabicSize(2)}
+                        className="min-h-[34px] px-2 sm:px-2.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        title="เพิ่มขนาดตัวอักษรอาหรับ"
+                      >
+                        ع+
+                      </button>
+                    </div>
+
+                    {/* Quick 3-theme pill switcher */}
+                    <div
+                      className="flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5"
+                      role="group"
+                      aria-label="ธีมการอ่าน"
+                    >
+                      {THEME_OPTIONS.map((opt) => {
+                        const Icon = opt.icon;
+                        const selected = settings.theme === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => updateSettings({ theme: opt.id })}
+                            className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 sm:px-2.5 text-xs font-medium transition-colors ${
+                              selected
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                            title={`ธีม${opt.label}`}
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </header>

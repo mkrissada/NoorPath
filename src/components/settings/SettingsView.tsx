@@ -7,6 +7,7 @@ import {
   EyeOff,
   Headphones,
   KeyRound,
+  MessageSquarePlus,
   Moon,
   RefreshCw,
   SlidersHorizontal,
@@ -21,6 +22,7 @@ import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
 import { AWAMM_SEED_VERSION } from '../../lib/awammSeed';
 import { getBookmarkAyahs } from '../../lib/bookmarks';
+import { formatQuranNoteReference } from '../../lib/quranNotes';
 import { CURRENT_SYNC_SCHEMA_VERSION } from '../../lib/storage';
 import { APPS_SCRIPT_CODE } from '../../lib/syncCodeTemplate';
 import type { ThemeMode } from '../../types/models';
@@ -32,6 +34,8 @@ export function SettingsView() {
     updateSettings,
     bookmarks,
     removeBookmark,
+    quranNotes,
+    removeQuranNote,
     jumpToReader,
     jumpToHadith,
     exportBackupJson,
@@ -41,10 +45,11 @@ export function SettingsView() {
     syncState,
     syncNow,
     pingSync,
+    settingsSubTab: settingsTab,
+    setSettingsSubTab: setSettingsTab,
   } = useApp();
   const { reciters, switchReciter } = useAudio();
 
-  const [settingsTab, setSettingsTab] = useState<'general' | 'audio'>('general');
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
 
   const [showToken, setShowToken] = useState(false);
@@ -148,9 +153,9 @@ export function SettingsView() {
         settingsTab === 'audio' ? 'max-w-6xl' : 'max-w-4xl'
       }`}
     >
-      {/* Top Sub-tabs: General Settings vs Audio Library */}
+      {/* Top Sub-tabs: General Settings | Bookmarks | Audio Library */}
       <div
-        className="inline-flex rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-card)]"
+        className="inline-flex flex-wrap rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-card)]"
         role="tablist"
         aria-label="หมวดตั้งค่า"
       >
@@ -171,6 +176,20 @@ export function SettingsView() {
         <button
           type="button"
           role="tab"
+          aria-selected={settingsTab === 'bookmarks'}
+          onClick={() => setSettingsTab('bookmarks')}
+          className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors ${
+            settingsTab === 'bookmarks'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Bookmark className="h-4 w-4" />
+          บุ๊กมาร์ก ({bookmarks.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={settingsTab === 'audio'}
           onClick={() => setSettingsTab('audio')}
           className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors ${
@@ -186,6 +205,152 @@ export function SettingsView() {
 
       {settingsTab === 'audio' ? (
         <AudioLibraryView embedded />
+      ) : settingsTab === 'bookmarks' ? (
+        <>
+        <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+          <div className="flex items-center gap-2">
+            <Bookmark className="h-4 w-4 text-[var(--gold)]" />
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              บุ๊กมาร์กที่บันทึกไว้ ({bookmarks.length})
+            </h2>
+          </div>
+
+          {bookmarks.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)]">
+              ยังไม่มีบุ๊กมาร์ก — กดไอคอนรูปบุ๊กมาร์กที่อายะฮ์หรือฮะดีษเพื่อบันทึกจุดสำคัญไว้กลับมาทบทวน
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {bookmarks.map((b) => {
+                const ayahList = b.type === 'quran' ? getBookmarkAyahs(b) : [];
+                return (
+                  <div
+                    key={b.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 hover:border-[var(--accent)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (b.type === 'quran' && b.surah) {
+                          jumpToReader(b.surah, b.ayah ?? 1, ayahList);
+                        } else if (b.type === 'hadith' && b.collection && b.hadithId) {
+                          jumpToHadith(b.collection, b.hadithId);
+                        }
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-bold text-[var(--text-primary)]">
+                          {b.title}
+                        </span>
+                        {ayahList.length > 1 && (
+                          <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
+                            {ayahList.length} อายะฮ์
+                          </span>
+                        )}
+                      </div>
+                      {b.note && (
+                        <div className="mt-0.5 text-xs text-[var(--accent-text)]">
+                          โน้ต: {b.note}
+                        </div>
+                      )}
+                      <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                        {b.subtitle}
+                      </div>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (b.type === 'quran' && b.surah) {
+                            jumpToReader(b.surah, b.ayah ?? 1, ayahList);
+                          } else if (b.type === 'hadith' && b.collection && b.hadithId) {
+                            jumpToHadith(b.collection, b.hadithId);
+                          }
+                        }}
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        เปิดดู →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeBookmark(b.id)}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        title="ลบบุ๊กมาร์กนี้"
+                        aria-label={`ลบบุ๊กมาร์ก ${b.title}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+          <div className="flex items-center gap-2">
+            <MessageSquarePlus className="h-4 w-4 text-[var(--accent)]" />
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              โน้ตส่วนตัว / Reflection อัลกุรอาน ({quranNotes.length})
+            </h2>
+          </div>
+
+          {quranNotes.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)]">
+              ยังไม่มีโน้ตส่วนตัว — กดไอคอนโน้ตในหน้าอ่านอัลกุรอานหรือมุศฮัฟเพื่อจดข้อคิดของอายะฮ์เดียวหรือหลายอายะฮ์ได้โดยไม่ต้องสร้างบุ๊กมาร์ก
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {quranNotes.map((n) => (
+                <div
+                  key={n.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 hover:border-[var(--accent)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => jumpToReader(n.surah, n.ayahs[0] ?? 1, n.ayahs)}
+                    className="min-w-0 flex-1 text-left space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-[var(--accent-text)]">
+                        {formatQuranNoteReference(n)}
+                      </span>
+                      {n.ayahs.length > 1 && (
+                        <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
+                          {n.ayahs.length} อายะฮ์
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-thai m-0 line-clamp-3 whitespace-pre-line text-xs text-[var(--text-primary)]">
+                      {n.content}
+                    </p>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => jumpToReader(n.surah, n.ayahs[0] ?? 1, n.ayahs)}
+                      className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      เปิดดู →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeQuranNote(n.id)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                      title="ลบโน้ตนี้"
+                      aria-label={`ลบโน้ต ${formatQuranNoteReference(n)}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+        </>
       ) : (
         <>
       {/* Reading Theme & Fonts */}
@@ -585,89 +750,6 @@ export function SettingsView() {
 
         {backupMessage && (
           <div className="text-xs font-medium text-[var(--accent-text)]">{backupMessage}</div>
-        )}
-      </section>
-
-      {/* Bookmarks Quick List */}
-      <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
-        <div className="flex items-center gap-2">
-          <Bookmark className="h-4 w-4 text-[var(--gold)]" />
-          <h2 className="text-base font-bold text-[var(--text-primary)]">
-            บุ๊กมาร์กที่บันทึกไว้ ({bookmarks.length})
-          </h2>
-        </div>
-
-        {bookmarks.length === 0 ? (
-          <p className="text-xs text-[var(--text-muted)]">
-            ยังไม่มีบุ๊กมาร์ก — กดไอคอนรูปบุ๊กมาร์กที่อายะฮ์หรือฮะดีษเพื่อบันทึกจุดสำคัญไว้กลับมาทบทวน
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {bookmarks.map((b) => {
-              const ayahList = b.type === 'quran' ? getBookmarkAyahs(b) : [];
-              return (
-                <div
-                  key={b.id}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 hover:border-[var(--accent)]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (b.type === 'quran' && b.surah) {
-                        jumpToReader(b.surah, b.ayah ?? 1, ayahList);
-                      } else if (b.type === 'hadith' && b.collection && b.hadithId) {
-                        jumpToHadith(b.collection, b.hadithId);
-                      }
-                    }}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-bold text-[var(--text-primary)]">
-                        {b.title}
-                      </span>
-                      {ayahList.length > 1 && (
-                        <span className="rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
-                          {ayahList.length} อายะฮ์
-                        </span>
-                      )}
-                    </div>
-                    {b.note && (
-                      <div className="mt-0.5 text-xs text-[var(--accent-text)]">
-                        โน้ต: {b.note}
-                      </div>
-                    )}
-                    <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                      {b.subtitle}
-                    </div>
-                  </button>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (b.type === 'quran' && b.surah) {
-                          jumpToReader(b.surah, b.ayah ?? 1, ayahList);
-                        } else if (b.type === 'hadith' && b.collection && b.hadithId) {
-                          jumpToHadith(b.collection, b.hadithId);
-                        }
-                      }}
-                      className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
-                    >
-                      เปิดดู →
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeBookmark(b.id)}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                      title="ลบบุ๊กมาร์กนี้"
-                      aria-label={`ลบบุ๊กมาร์ก ${b.title}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         )}
       </section>
 

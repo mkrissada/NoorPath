@@ -12,20 +12,24 @@ import type {
   HifzProgressEntry,
   LastReadState,
   MushafPageState,
+  QuranNote,
   ReadingLog,
   SavingsGoal,
   SyncConfig,
   SyncRecord,
+  TafsirKey,
   TranslationKey,
   UserBackupPayload,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
+import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
 
 export const STORAGE_KEYS = {
   SETTINGS: 'noorpath:settings:v1',
   LAST_READ: 'noorpath:lastRead:v1',
   MUSHAF_PAGE: 'noorpath:mushafPage:v1',
   BOOKMARKS: 'noorpath:bookmarks:v1',
+  QURAN_NOTES: 'noorpath:quranNotes:v1',
   HIFZ: 'noorpath:hifz:v1',
   READING: 'noorpath:reading:v1',
   AWAMM_LOGS: 'noorpath:awammLogs:v1',
@@ -47,6 +51,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mushafTwoPageSpread: true,
   autoTrackReading: true,
   activeTranslations: ['th_kfgqpc'],
+  activeTafsir: 'th_mokhtasar',
   compareTranslations: false,
   englishTranslation: 'en_saheeh',
   showFootnotes: true,
@@ -149,6 +154,8 @@ function normalizeSavedSettings(saved: Partial<AppSettings> | undefined): AppSet
     raw.englishTranslation && VALID_ENGLISH_KEYS.includes(raw.englishTranslation)
       ? raw.englishTranslation
       : DEFAULT_SETTINGS.englishTranslation;
+  const activeTafsir: TafsirKey =
+    raw.activeTafsir === 'th_ibn_kathir' ? 'th_ibn_kathir' : 'th_mokhtasar';
 
   return {
     ...DEFAULT_SETTINGS,
@@ -159,6 +166,7 @@ function normalizeSavedSettings(saved: Partial<AppSettings> | undefined): AppSet
         ? raw.mushafFontSize
         : raw.arabicFontSize ?? DEFAULT_SETTINGS.mushafFontSize,
     activeTranslations: isLegacySettings ? DEFAULT_SETTINGS.activeTranslations : [firstThai],
+    activeTafsir,
     compareTranslations: isLegacySettings ? false : Boolean(raw.compareTranslations),
     englishTranslation,
   };
@@ -271,6 +279,14 @@ export function loadBookmarks(): BookmarkItem[] {
 
 export function saveBookmarks(bookmarks: BookmarkItem[]): void {
   writeJson(STORAGE_KEYS.BOOKMARKS, bookmarks);
+}
+
+export function loadQuranNotes(): QuranNote[] {
+  return normalizeQuranNotes(readJson<unknown>(STORAGE_KEYS.QURAN_NOTES, []));
+}
+
+export function saveQuranNotes(notes: QuranNote[]): void {
+  writeJson(STORAGE_KEYS.QURAN_NOTES, sortQuranNotes(notes));
 }
 
 export function normalizeHifzProgress(
@@ -927,6 +943,7 @@ export function exportUserData(): string {
     settings: loadSettings(),
     lastRead: loadLastRead(),
     bookmarks: loadBookmarks(),
+    quranNotes: loadQuranNotes(),
     hifzProgress: loadHifzProgress(),
     mushafPage: loadMushafPage(),
     readingLog: loadReadingLog(),
@@ -957,6 +974,9 @@ export function importUserData(rawJson: string): UserBackupPayload {
       }
     : DEFAULT_LAST_READ;
   const nextBookmarks = normalizeBookmarks(parsed.bookmarks);
+  const nextQuranNotes: QuranNote[] = Array.isArray(parsed.quranNotes)
+    ? normalizeQuranNotes(parsed.quranNotes)
+    : loadQuranNotes();
   const nextHifz = normalizeHifzProgress(parsed.hifzProgress);
   const nextMushafPage: MushafPageState = parsed.mushafPage
     ? {
@@ -984,6 +1004,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
   saveSettings(nextSettings);
   saveLastRead(nextLastRead);
   saveBookmarks(nextBookmarks);
+  saveQuranNotes(nextQuranNotes);
   saveHifzProgress(nextHifz);
   saveMushafPage(nextMushafPage);
   saveReadingLog(nextReadingLog);
@@ -998,6 +1019,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
     settings: nextSettings,
     lastRead: nextLastRead,
     bookmarks: nextBookmarks,
+    quranNotes: nextQuranNotes,
     hifzProgress: nextHifz,
     mushafPage: nextMushafPage,
     readingLog: nextReadingLog,

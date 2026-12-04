@@ -12,16 +12,23 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { matchesArabicQuery } from '../../lib/arabicSearch';
 import { getHadeethEncFull, getNawawi40 } from '../../lib/dataLoader';
+import { matchesHadithSearchQuery } from '../../lib/hadithSearchSuggest';
 import {
   getHadithPartStatuses,
   hadithPartHifzKey,
   splitHadithArabic,
   type HadithPartKind,
 } from '../../lib/hadithParts';
-import type { HadithItem, HifzStatus, MaskMode } from '../../types/models';
+import type {
+  HadeethCategory,
+  HadithItem,
+  HifzStatus,
+  MaskMode,
+} from '../../types/models';
 import { WordMasker } from '../shared/WordMasker';
+
+const EMPTY_CATEGORY_MAP = new Map<string, HadeethCategory>();
 
 const MASK_MODES: Array<{ id: MaskMode; label: string }> = [
   { id: 'full', label: 'แสดงเต็ม' },
@@ -144,12 +151,7 @@ export function HadithHifzPanel() {
         return false;
       }
       if (!q) return true;
-      return (
-        String(item.number) === q ||
-        item.titleTh.toLowerCase().includes(q) ||
-        item.thaiText.toLowerCase().includes(q) ||
-        matchesArabicQuery(item.arabic, searchQuery)
-      );
+      return matchesHadithSearchQuery(item, searchQuery, EMPTY_CATEGORY_MAP);
     });
   }, [activeList, searchQuery, statusFilter, getHifzStatus]);
 
@@ -267,7 +269,7 @@ export function HadithHifzPanel() {
                 : 'text-[var(--text-secondary)]'
             }`}
           >
-            คลังแปลไทย ({encItems?.length ?? 862})
+            คลังแปลไทย ({encItems?.length ?? 863})
           </button>
         </div>
 

@@ -198,6 +198,29 @@ test('DashboardView uses renamed tabs and isolates Juz/Surah details to Quran se
   assert.ok(calIdx > overviewIdx && calIdx < quranIdx);
   assert.ok(juzIdx > quranIdx);
   assert.ok(surahIdx > quranIdx);
+
+  // Bookmarks + Donations share a 50/50 row inside overview with total, monthly, and goal %
+  assert.match(src, /import\s*\{[^}]*computeDonationSummary[^}]*\}\s*from\s*'\.\.\/\.\.\/lib\/donationStats'/);
+  const splitRowIdx = src.indexOf('<div className="grid gap-4 md:grid-cols-2">');
+  const bookmarkCardIdx = src.indexOf('บุ๊กมาร์ก', splitRowIdx);
+  const donationCardIdx = src.indexOf('การบริจาค &amp; เป้าหมาย', bookmarkCardIdx);
+  assert.ok(splitRowIdx > overviewIdx && splitRowIdx < hadithIdx);
+  assert.ok(bookmarkCardIdx > splitRowIdx && donationCardIdx > bookmarkCardIdx);
+  assert.ok(src.includes('donationSummary.grandTotalCombined'));
+  assert.ok(src.includes('donationSummary.thisMonthDonations'));
+  assert.ok(src.includes('donationSummary.thisMonthGoalSaved'));
+  assert.ok(src.includes("gp.goal.id === 'goal-qurban'"));
+  assert.ok(src.includes('เป้าหมายอื่นรวมทั้งหมด'));
+  assert.ok(src.includes("jumpToAwamm('donations')"));
+  assert.ok(src.includes("jumpToSettings('bookmarks')"));
+
+  // SettingsView has Bookmarks tab between General Settings and Audio
+  const settingsPath = path.join(ROOT_DIR, 'src/components/settings/SettingsView.tsx');
+  const settingsSrc = fs.readFileSync(settingsPath, 'utf-8');
+  const tabGeneralIdx = settingsSrc.indexOf('ตั้งค่าทั่วไป');
+  const tabBookmarksIdx = settingsSrc.indexOf("setSettingsTab('bookmarks')");
+  const tabAudioIdx = settingsSrc.indexOf('เสียงอ่าน (คลังเสียง)');
+  assert.ok(tabGeneralIdx >= 0 && tabBookmarksIdx > tabGeneralIdx && tabAudioIdx > tabBookmarksIdx);
 });
 
 test('buildMonthlyActivityCalendar credits multi-day episode sessions across days and months', () => {

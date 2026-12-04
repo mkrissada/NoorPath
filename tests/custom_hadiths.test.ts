@@ -9,14 +9,16 @@ import {
   normalizeCustomHadithItems,
   type RawCustomHadeethFile,
 } from '../src/lib/customHadiths.ts';
-import { buildCategoryIndex } from '../src/lib/hadithCategories.ts';
+import { buildCategoryIndex, matchesHadithGrade } from '../src/lib/hadithCategories.ts';
 import { splitHadithArabic } from '../src/lib/hadithParts.ts';
 import type { HadeethCategory, HadithItem } from '../src/types/models.ts';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('public/data/custom_hadeeths.json is valid, non-duplicate, categorized, and clean', () => {
-  const customPath = path.join(ROOT_DIR, 'public', 'data', 'custom_hadeeths.json');
+test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categorized, and clean', () => {
+  const customPath = path.join(ROOT_DIR, 'public', 'data', 'hadith', 'custom_hadeeths.json');
+  const legacyPath = path.join(ROOT_DIR, 'public', 'data', 'custom_hadeeths.json');
+  assert.equal(fs.existsSync(legacyPath), false, 'old public/data/custom_hadeeths.json must be removed');
   const encPath = path.join(ROOT_DIR, 'public', 'data', 'hadith', 'hadeethenc_th.json');
   const nawawiPath = path.join(ROOT_DIR, 'public', 'data', 'hadith', 'nawawi40.json');
 
@@ -28,7 +30,7 @@ test('public/data/custom_hadeeths.json is valid, non-duplicate, categorized, and
   const nawawi = JSON.parse(fs.readFileSync(nawawiPath, 'utf8')) as HadithItem[];
 
   assert.equal(rawCustom.schema_version, 1);
-  assert.ok(Array.isArray(rawCustom.hadeeths) && rawCustom.hadeeths.length === 16);
+  assert.ok(Array.isArray(rawCustom.hadeeths) && rawCustom.hadeeths.length === 17);
 
   const validCatIds = new Set(rawEnc.categories.map((c) => String(c.id)));
   const existingIds = new Set([
@@ -65,7 +67,7 @@ test('public/data/custom_hadeeths.json is valid, non-duplicate, categorized, and
   }
 
   const normalizedCustom = normalizeCustomHadithItems(rawCustom);
-  assert.equal(normalizedCustom.length, 16);
+  assert.equal(normalizedCustom.length, 17);
   assert.equal(normalizedCustom[0].isCustom, true);
   assert.equal(normalizedCustom[0].sourceName, 'SalafiLibrary');
 
@@ -73,6 +75,18 @@ test('public/data/custom_hadeeths.json is valid, non-duplicate, categorized, and
   assert.ok(jariyah, 'custom-jariyah-1 (Hadith al-Jariyah) must exist');
   assert.equal(matchesArabicQuery(jariyah.arabic, 'أين الله'), true);
   assert.equal(matchesArabicQuery(jariyah.arabic, 'اين الله قالت في السماء'), true);
+
+  const ibnMajah224 = normalizedCustom.find((h) => h.id === 'custom-ibnmajah-224');
+  assert.ok(ibnMajah224, 'custom-ibnmajah-224 (Seeking Knowledge) must exist');
+  assert.equal(ibnMajah224.appNotes?.length, 1);
+  assert.ok(ibnMajah224.appNotes?.[0].includes('เฎาะอีฟ'));
+  assert.ok(ibnMajah224.appNotes?.[0].includes('ศอฮีห์ ลิฆ็อยริฮ์'));
+  assert.deepEqual(ibnMajah224.categoryIds, ['5', '265', '270', '267', '284']);
+  assert.equal(matchesHadithGrade(ibnMajah224.gradeTh, 'sahih'), true);
+  assert.equal(matchesArabicQuery(ibnMajah224.arabic, 'طلب العلم فريضة'), true);
+  const ibmParts = splitHadithArabic(ibnMajah224.arabic);
+  assert.ok(ibmParts.sanad.includes('رَسُولُ اللَّهِ ﷺ'));
+  assert.ok(ibmParts.matn.includes('طَلَبُ الْعِلْمِ'));
 
   const baseItems: HadithItem[] = rawEnc.hadeeths.map((h) => ({
     id: String(h.id),
@@ -91,7 +105,7 @@ test('public/data/custom_hadeeths.json is valid, non-duplicate, categorized, and
   }));
 
   const merged = mergeHadeethEncWithCustom(baseItems, normalizedCustom);
-  assert.equal(merged.length, 846 + 16);
+  assert.equal(merged.length, 846 + 17);
 
   const cats: HadeethCategory[] = rawEnc.categories.map((c) => ({
     id: String(c.id),

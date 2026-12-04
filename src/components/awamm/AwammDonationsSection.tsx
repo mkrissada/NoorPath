@@ -30,6 +30,7 @@ import type {
   SavingsGoal,
 } from '../../types/models';
 import { StackedRatioBar } from '../dashboard/DashboardCharts';
+import { ModalDialog } from '../shared/ModalDialog';
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000];
 const QUICK_GOAL_AMOUNTS = [500, 1000, 2000, 5000];
@@ -555,11 +556,13 @@ export function AwammDonationsSection() {
           </div>
         </div>
 
-        {donationFormOpen && (
-          <form
-            onSubmit={handleDonationSubmit}
-            className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-elevated)] p-4 space-y-4"
-          >
+        <ModalDialog
+          open={donationFormOpen}
+          onClose={() => setDonationFormOpen(false)}
+          title={editingDonationId ? 'แก้ไขรายการบริจาค' : 'บันทึกรายการบริจาค'}
+          maxWidthClass="max-w-2xl"
+        >
+          <form onSubmit={handleDonationSubmit} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex rounded-xl bg-[var(--bg-subtle)] p-1 text-xs">
                 <button
@@ -585,13 +588,6 @@ export function AwammDonationsSection() {
                   บริจาครายการอื่น
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setDonationFormOpen(false)}
-                className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                ปิด
-              </button>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-12">
@@ -816,7 +812,7 @@ export function AwammDonationsSection() {
               </div>
             </div>
           </form>
-        )}
+        </ModalDialog>
       </section>
 
       {/* 3. Savings Goals Section */}
@@ -838,24 +834,14 @@ export function AwammDonationsSection() {
           </button>
         </div>
 
-        {/* Add / Edit Goal Form */}
-        {goalFormOpen && (
-          <form
-            onSubmit={handleGoalFormSubmit}
-            className="rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-bold text-[var(--text-primary)]">
-                {editingGoalId ? 'แก้ไขเป้าหมายสะสม' : 'เพิ่มเป้าหมายการสะสมใหม่'}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setGoalFormOpen(false)}
-                className="text-xs text-[var(--text-muted)]"
-              >
-                ปิด
-              </button>
-            </div>
+        {/* Add / Edit Goal Form Modal */}
+        <ModalDialog
+          open={goalFormOpen}
+          onClose={() => setGoalFormOpen(false)}
+          title={editingGoalId ? 'แก้ไขเป้าหมายสะสม' : 'เพิ่มเป้าหมายการสะสมใหม่'}
+          maxWidthClass="max-w-2xl"
+        >
+          <form onSubmit={handleGoalFormSubmit} className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
@@ -946,15 +932,24 @@ export function AwammDonationsSection() {
                 />
                 <span>หยุดสะสมเพิ่มอัตโนมัติเมื่อครบเป้า</span>
               </label>
-              <button
-                type="submit"
-                className="ml-auto rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white"
-              >
-                บันทึกเป้าหมาย
-              </button>
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGoalFormOpen(false)}
+                  className="min-h-[38px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3.5 text-xs font-semibold text-[var(--text-secondary)]"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[38px] rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:bg-[var(--accent-hover)]"
+                >
+                  บันทึกเป้าหมาย
+                </button>
+              </div>
             </div>
           </form>
-        )}
+        </ModalDialog>
 
         {/* Goals Cards */}
         <div className="grid gap-4 lg:grid-cols-3">

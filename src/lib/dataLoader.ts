@@ -21,6 +21,7 @@ import type {
   SheikhManifest,
   SurahMeta,
   SurahPayload,
+  TafsirIbnKathirDataset,
 } from '../types/models.ts';
 
 const BASE = import.meta.env.BASE_URL || './';
@@ -38,6 +39,7 @@ let hadeethEncDatasetCache: HadeethEncDataset | null = null;
 let hadeethEncErrataCache: HadithErrataEntry[] | null = null;
 let customHadithsCache: HadithItem[] | null = null;
 let athkarCache: AthkarDataset | null = null;
+let tafsirIbnKathirThCache: TafsirIbnKathirDataset | null = null;
 const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
 function dataUrl(relativePath: string): string {
@@ -160,7 +162,7 @@ interface RawHadeethEncFile {
 
 export async function getCustomHadiths(): Promise<HadithItem[]> {
   if (customHadithsCache) return customHadithsCache;
-  const raw = await fetchJson<RawCustomHadeethFile>('data/custom_hadeeths.json').catch(() => null);
+  const raw = await fetchJson<RawCustomHadeethFile>('data/hadith/custom_hadeeths.json').catch(() => null);
   customHadithsCache = normalizeCustomHadithItems(raw);
   return customHadithsCache;
 }
@@ -242,6 +244,12 @@ export async function getAthkarDataset(): Promise<AthkarDataset> {
   if (athkarCache) return athkarCache;
   athkarCache = await fetchJson<AthkarDataset>('data/athkar.json');
   return athkarCache;
+}
+
+export async function getTafsirIbnKathirTh(): Promise<TafsirIbnKathirDataset> {
+  if (tafsirIbnKathirThCache) return tafsirIbnKathirThCache;
+  tafsirIbnKathirThCache = await fetchJson<TafsirIbnKathirDataset>('data/tafsir/ibn-kathir-th.json');
+  return tafsirIbnKathirThCache;
 }
 
 export async function getEnglishTranslation(

@@ -6,12 +6,14 @@ import type {
   KhatmHistory,
   LastReadState,
   MushafPageState,
+  QuranNote,
   ReadingLog,
   SavingsGoal,
   SyncConfig,
   SyncRecord,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
+import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
 import {
   loadSyncOutbox,
   loadSyncTombstones,
@@ -27,6 +29,7 @@ import {
 export interface LocalSyncState {
   hifzProgress: Record<string, HifzProgressEntry>;
   bookmarks: BookmarkItem[];
+  quranNotes?: QuranNote[];
   readingLog: ReadingLog;
   awammEntries?: AwammEntry[];
   donationEntries?: DonationEntry[];
@@ -221,6 +224,23 @@ export function makeSavingsGoalRecord(
   };
 }
 
+export function makeQuranNoteRecord(
+  noteId: string,
+  note: QuranNote | null,
+  deviceId: string,
+  now = Date.now()
+): SyncRecord {
+  const updatedAt = note ? note.updatedAt ?? note.createdAt ?? now : now;
+  return {
+    key: `quranNote:${noteId}`,
+    type: 'quranNote',
+    value: note ? { ...note, updatedAt } : null,
+    updatedAt,
+    deviceId,
+    deleted: !note,
+  };
+}
+
 export function enqueueSyncRecords(records: SyncRecord[]): number {
   if (records.length === 0) return Object.keys(loadSyncOutbox()).length;
   const outbox = loadSyncOutbox();
@@ -319,6 +339,10 @@ export function buildInitialOutboxFromLocalState(
     records.push(makeSavingsGoalRecord(goal.id, goal, deviceId));
   }
 
+  for (const note of local.quranNotes ?? []) {
+    records.push(makeQuranNoteRecord(note.id, note, deviceId));
+  }
+
   return records;
 }
 
@@ -332,6 +356,9 @@ function makeTombstoneRecord(
   }
   if (key.startsWith('bookmark:')) {
     return makeBookmarkRecord(key.slice('bookmark:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('quranNote:')) {
+    return makeQuranNoteRecord(key.slice('quranNote:'.length), null, deviceId, ts);
   }
   if (key.startsWith('awamm:')) {
     return makeAwammRecord(key.slice('awamm:'.length), null, deviceId, ts);
@@ -459,6 +486,10 @@ export function mergeRemoteRecords(
   const goalMap = new Map<string, SavingsGoal>();
   for (const goal of local.savingsGoals ?? []) {
     goalMap.set(goal.id, goal);
+  }
+  const quranNoteMap = new Map<string, QuranNote>();
+  for (const note of local.quranNotes ?? []) {
+    quranNoteMap.set(note.id, note);
   }
   const nextTombstones: Record<string, number> = { ...local.tombstones };
 
@@ -671,12 +702,37 @@ export function mergeRemoteRecords(
           changed = true;
         }
       }
+    } else if (rec.key.startsWith('quranNote:')) {
+      const noteId = rec.key.slice('quranNote:'.length);
+      const existing = quranNoteMap.get(noteId);
+      const localTs = Math.max(
+        existing ? existing.updatedAt ?? existing.createdAt ?? 0 : 0,
+        nextTombstones[rec.key] ?? 0
+      );
+      if (rec.updatedAt <= localTs) continue;
+
+      if (rec.deleted || !rawVal) {
+        if (existing) changed = true;
+        quranNoteMap.delete(noteId);
+        nextTombstones[rec.key] = rec.updatedAt;
+      } else {
+        const val = rawVal as Partial<QuranNote>;
+        const normalized = normalizeQuranNotes([
+          { ...val, id: noteId, updatedAt: rec.updatedAt },
+        ]);
+        if (normalized[0]) {
+          delete nextTombstones[rec.key];
+          quranNoteMap.set(noteId, normalized[0]);
+          changed = true;
+        }
+      }
     }
   }
 
   const nextBookmarks = Array.from(bookmarkMap.values()).sort(
     (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
   );
+  const nextQuranNotes = sortQuranNotes(Array.from(quranNoteMap.values()));
   const nextAwammEntries = sortAwammEntries(Array.from(awammMap.values()));
   const nextDonationEntries = sortDonationEntries(Array.from(donationMap.values()));
   const nextSavingsGoals =
@@ -688,6 +744,7 @@ export function mergeRemoteRecords(
     next: {
       hifzProgress: nextHifz,
       bookmarks: nextBookmarks,
+      quranNotes: nextQuranNotes,
       readingLog: nextReading,
       awammEntries: nextAwammEntries,
       donationEntries: nextDonationEntries,

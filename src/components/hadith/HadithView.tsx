@@ -18,9 +18,12 @@ import {
   NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
+  Plus,
   Search,
   Shuffle,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -36,6 +39,7 @@ import {
   getCategoryPath,
   getHadithCategoryPaths,
   matchesHadithGrade,
+  NAWAWI_CATEGORY_ID,
   type HadithGradeFilter,
 } from '../../lib/hadithCategories';
 import {
@@ -53,6 +57,12 @@ import {
   orderHadeethEncList,
   sampleRandomUnreadIds,
 } from '../../lib/hadithOrdering';
+import {
+  getHadithNotesForItem,
+  loadHadithNotes,
+  makeHadithNoteKey,
+  saveHadithNotes,
+} from '../../lib/hadithNotes';
 import {
   getHadithPartStatuses,
   hadithPartHifzKey,
@@ -76,6 +86,7 @@ import type {
   HadithErrataField,
   HadithErrataStatus,
   HadithItem,
+  HadithNote,
   HifzStatus,
   MaskMode,
 } from '../../types/models';
@@ -162,7 +173,6 @@ export function HadithView() {
     jumpToReader,
   } = useApp();
 
-  const [collection, setCollection] = useState<'nawawi40' | 'hadeethenc'>('nawawi40');
   const [nawawiItems, setNawawiItems] = useState<HadithItem[]>([]);
   const [encDataset, setEncDataset] = useState<HadeethEncDataset | null>(null);
   const encItems = encDataset?.items ?? null;
@@ -176,7 +186,6 @@ export function HadithView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
-  const [encLoading, setEncLoading] = useState(false);
   const [gradeFilter, setGradeFilter] = useState<HadithGradeFilter>('all');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [categoryBrowserOpen, setCategoryBrowserOpen] = useState<boolean>(true);
@@ -191,6 +200,13 @@ export function HadithView() {
   const [errataModalOpen, setErrataModalOpen] = useState<boolean>(false);
   const [errataModalMode, setErrataModalMode] = useState<'form' | 'list'>('list');
   const [editingErrata, setEditingErrata] = useState<HadithErrataEntry | null>(null);
+
+  const [hadithNotes, setHadithNotes] = useState<HadithNote[]>(() =>
+    loadHadithNotes()
+  );
+  const [noteComposerOpen, setNoteComposerOpen] = useState<boolean>(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<string>('');
 
   const [hadithReadCounts, setHadithReadCounts] = useState<Record<string, number>>(() =>
     loadHadithReadCounts()
@@ -207,85 +223,30 @@ export function HadithView() {
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const readHadithRef = useRef(readingLog.readHadith);
   readHadithRef.current = readingLog.readHadith;
-  const readCountsRef = useRef(hadithReadCounts);
-  readCountsRef.current = hadithReadCounts;
-  const hadithTargetRef = useRef(hadithTarget);
-  hadithTargetRef.current = hadithTarget;
-  const gradeFilterRef = useRef(gradeFilter);
-  gradeFilterRef.current = gradeFilter;
-  const selectedCategoryRef = useRef(selectedCategoryId);
-  selectedCategoryRef.current = selectedCategoryId;
 
-  // Load Nawawi40 + bundled errata immediately
+  // Load unified Hadith collections (Nawawi 40 + HadeethEnc + errata) immediately on mount
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([getNawawi40(), getHadeethEncErrata()])
-      .then(([list, errata]) => {
+    Promise.all([getNawawi40(), getHadeethEncDataset(), getHadeethEncErrata()])
+      .then(([nawawi, enc, errata]) => {
         if (!active) return;
-        setNawawiItems(list);
+        setNawawiItems(nawawi);
+        setEncDataset(enc);
         setBuiltinErrata(errata);
+        const sampled = sampleRandomUnreadIds(enc.items, readHadithRef.current, 3);
+        setRandomUnreadIds(sampled);
         setLoading(false);
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'โหลดฮะดีษนะวาวีย์ไม่สำเร็จ');
+        setError(err instanceof Error ? err.message : 'โหลดคลังฮะดีษไม่สำเร็จ');
         setLoading(false);
       });
     return () => {
       active = false;
     };
   }, []);
-
-  // Lazy-load HadeethEnc dataset (categories + 862 hadiths) when switched OR when searching
-  useEffect(() => {
-    const shouldLoad =
-      collection === 'hadeethenc' || searchQuery.trim().length > 0;
-    if (!shouldLoad || encDataset !== null) return;
-    let active = true;
-    setEncLoading(true);
-    if (collection === 'hadeethenc') {
-      setLoading(true);
-    }
-    getHadeethEncDataset()
-      .then((dataset) => {
-        if (!active) return;
-        setEncDataset(dataset);
-        setEncLoading(false);
-        setLoading(false);
-        const pool = filterEncPool(
-          dataset.items,
-          gradeFilterRef.current,
-          selectedCategoryRef.current
-        );
-        const sampled = sampleRandomUnreadIds(pool, readHadithRef.current, 3);
-        setRandomUnreadIds(sampled);
-        const ordered = orderHadeethEncList({
-          items: pool,
-          readMap: readHadithRef.current,
-          readCounts: readCountsRef.current,
-          randomUnreadIds: sampled,
-        });
-        const targetIsEnc = hadithTargetRef.current?.collection === 'hadeethenc';
-        if (
-          collection === 'hadeethenc' &&
-          !targetIsEnc &&
-          (!selectedId || selectedId.startsWith('nawawi-'))
-        ) {
-          const firstItem = ordered.orderedItems[0] ?? dataset.items[0];
-          if (firstItem) setSelectedId(firstItem.id);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setEncLoading(false);
-        setError(err instanceof Error ? err.message : 'โหลดสารานุกรมฮะดีษไม่สำเร็จ');
-        setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [collection, encDataset, selectedId, searchQuery]);
 
   // Close autocomplete dropdown on outside click
   useEffect(() => {
@@ -303,28 +264,26 @@ export function HadithView() {
 
   useEffect(() => {
     if (hadithTarget) {
-      setCollection(hadithTarget.collection);
+      setSelectedCategoryId(null);
+      setGradeFilter('all');
+      setSearchQuery('');
       setSelectedId(hadithTarget.id);
     }
   }, [hadithTarget]);
 
-  const activeList = useMemo(
-    () => (collection === 'nawawi40' ? nawawiItems : encItems ?? []),
-    [collection, nawawiItems, encItems]
+  const allItems = useMemo(
+    () => [...nawawiItems, ...(encItems ?? [])],
+    [nawawiItems, encItems]
   );
 
-  const gradeFilteredEncItems = useMemo(
-    () =>
-      encItems
-        ? encItems.filter((item) => matchesHadithGrade(item.gradeTh, gradeFilter))
-        : [],
-    [encItems, gradeFilter]
+  const gradeFilteredItems = useMemo(
+    () => allItems.filter((item) => matchesHadithGrade(item.gradeTh, gradeFilter)),
+    [allItems, gradeFilter]
   );
 
   const categoryIndex = useMemo(
-    () =>
-      buildCategoryIndex(encDataset?.categories ?? [], gradeFilteredEncItems),
-    [encDataset, gradeFilteredEncItems]
+    () => buildCategoryIndex(encDataset?.categories ?? [], gradeFilteredItems),
+    [encDataset, gradeFilteredItems]
   );
 
   const selectedCategoryPath = useMemo(
@@ -349,19 +308,29 @@ export function HadithView() {
 
   const isSearching = searchQuery.trim() !== '';
 
+  const hadithNoteTextsByKey = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const note of hadithNotes) {
+      const key = makeHadithNoteKey(note.collection, note.hadithId);
+      const list = map.get(key) ?? [];
+      list.push(note.content);
+      map.set(key, list);
+    }
+    return map;
+  }, [hadithNotes]);
+
   const browseList = useMemo(() => {
-    return activeList.filter((item) => {
-      if (!matchesHadithGrade(item.gradeTh, gradeFilter)) return false;
-      if (
-        collection === 'hadeethenc' &&
-        selectedCategoryId &&
-        !(item.categoryIds ?? []).includes(selectedCategoryId)
-      ) {
-        return false;
+    return gradeFilteredItems.filter((item) => {
+      if (!selectedCategoryId) return true;
+      if (selectedCategoryId === NAWAWI_CATEGORY_ID) {
+        return (
+          item.collection === 'nawawi40' ||
+          (item.categoryIds ?? []).includes(NAWAWI_CATEGORY_ID)
+        );
       }
-      return true;
+      return (item.categoryIds ?? []).includes(selectedCategoryId);
     });
-  }, [activeList, gradeFilter, collection, selectedCategoryId]);
+  }, [gradeFilteredItems, selectedCategoryId]);
 
   const unifiedSearch = useMemo(() => {
     if (!isSearching) return null;
@@ -369,18 +338,31 @@ export function HadithView() {
       nawawiItems,
       encItems ?? [],
       searchQuery,
-      categoryIndex.byId
+      categoryIndex.byId,
+      (item) => hadithNoteTextsByKey.get(makeHadithNoteKey(item.collection, item.id))
     );
-  }, [isSearching, nawawiItems, encItems, searchQuery, categoryIndex.byId]);
+  }, [
+    isSearching,
+    nawawiItems,
+    encItems,
+    searchQuery,
+    categoryIndex.byId,
+    hadithNoteTextsByKey,
+  ]);
+
+  const allIndexedCategories = useMemo(
+    () => Array.from(categoryIndex.byId.values()),
+    [categoryIndex.byId]
+  );
 
   const suggestionIndex = useMemo(
     () =>
       buildHadithSearchSuggestionsIndex(
-        [...nawawiItems, ...(encItems ?? [])],
-        encDataset?.categories ?? [],
+        allItems,
+        allIndexedCategories,
         categoryIndex.itemCountById
       ),
-    [nawawiItems, encItems, encDataset?.categories, categoryIndex.itemCountById]
+    [allItems, allIndexedCategories, categoryIndex.itemCountById]
   );
 
   const suggestions = useMemo(
@@ -396,7 +378,8 @@ export function HadithView() {
     [suggestOpen, searchQuery, suggestions]
   );
 
-  const isOrderedHadeethEnc = collection === 'hadeethenc' && !isSearching;
+  const isOrderedHadeethEnc =
+    !isSearching && selectedCategoryId !== NAWAWI_CATEGORY_ID;
 
   const hadeethEncOrdering = useMemo(() => {
     if (!isOrderedHadeethEnc) return null;
@@ -423,13 +406,37 @@ export function HadithView() {
   const currentItem =
     (currentIdx >= 0 ? displayList[currentIdx] : displayList[0]) ?? null;
 
+  const currentItemNotes = useMemo(
+    () =>
+      currentItem
+        ? getHadithNotesForItem(hadithNotes, currentItem.collection, currentItem.id)
+        : [],
+    [hadithNotes, currentItem]
+  );
+
+  useEffect(() => {
+    setNoteComposerOpen(false);
+    setEditingNoteId(null);
+    setNoteDraft('');
+  }, [currentItem?.id, currentItem?.collection]);
+
   const refreshHadeethEncRandom = (
     grade: HadithGradeFilter,
     categoryId: string | null,
     selectFirst: boolean
   ) => {
-    if (!encItems || encItems.length === 0) return;
-    const pool = filterEncPool(encItems, grade, categoryId);
+    if (categoryId === NAWAWI_CATEGORY_ID) {
+      const nawawiFiltered = nawawiItems.filter((item) =>
+        matchesHadithGrade(item.gradeTh, grade)
+      );
+      if (selectFirst && nawawiFiltered[0]) {
+        setSelectedId(nawawiFiltered[0].id);
+      }
+      return;
+    }
+    const basePool = categoryId ? encItems ?? [] : allItems;
+    if (basePool.length === 0) return;
+    const pool = filterEncPool(basePool, grade, categoryId);
     const sampled = sampleRandomUnreadIds(pool, readingLog.readHadith, 3);
     setRandomUnreadIds(sampled);
     if (selectFirst) {
@@ -445,27 +452,15 @@ export function HadithView() {
     }
   };
 
-  const handleCollectionSwitch = (next: 'nawawi40' | 'hadeethenc') => {
-    setCollection(next);
-    setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
-    if (isSearching) return;
-    if (next === 'nawawi40' && nawawiItems[0]) {
-      setSelectedId(nawawiItems[0].id);
-    } else if (next === 'hadeethenc' && encItems && encItems.length > 0) {
-      refreshHadeethEncRandom(gradeFilter, selectedCategoryId, true);
-    }
-  };
-
   const applySuggestion = (s: SearchSuggestion) => {
     setSearchQuery(s.text);
     setSuggestOpen(false);
     setActiveSuggestIdx(-1);
     setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
-    if (s.hadithId && s.collection) {
-      setCollection(s.collection);
+    if (s.hadithId) {
+      setSelectedCategoryId(null);
       setSelectedId(s.hadithId);
     } else if (s.categoryId) {
-      setCollection('hadeethenc');
       setSelectedCategoryId(s.categoryId);
     }
   };
@@ -473,9 +468,7 @@ export function HadithView() {
   const handleGradeFilterChange = (nextGrade: HadithGradeFilter) => {
     setGradeFilter(nextGrade);
     setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
-    if (collection === 'hadeethenc' && encItems && encItems.length > 0) {
-      refreshHadeethEncRandom(nextGrade, selectedCategoryId, true);
-    }
+    refreshHadeethEncRandom(nextGrade, selectedCategoryId, true);
   };
 
   const handleCategorySelect = (
@@ -484,16 +477,16 @@ export function HadithView() {
   ) => {
     setSelectedCategoryId(nextCategoryId);
     setVisibleLimit(DEFAULT_VISIBLE_LIMIT);
-    if (collection === 'hadeethenc' && encItems && encItems.length > 0) {
-      const keepCurrent =
-        preserveCurrentIfIncluded &&
-        Boolean(
-          currentItem &&
-            (!nextCategoryId ||
-              (currentItem.categoryIds ?? []).includes(nextCategoryId))
-        );
-      refreshHadeethEncRandom(gradeFilter, nextCategoryId, !keepCurrent);
-    }
+    const isIncluded =
+      !nextCategoryId ||
+      (nextCategoryId === NAWAWI_CATEGORY_ID
+        ? currentItem?.collection === 'nawawi40'
+        : Boolean(
+            currentItem &&
+              (currentItem.categoryIds ?? []).includes(nextCategoryId)
+          ));
+    const keepCurrent = preserveCurrentIfIncluded && isIncluded;
+    refreshHadeethEncRandom(gradeFilter, nextCategoryId, !keepCurrent);
   };
 
   const handleRecordHadithRead = (
@@ -620,11 +613,47 @@ export function HadithView() {
   );
   const itemCategoryPaths = useMemo(
     () =>
-      currentItem && currentItem.collection === 'hadeethenc'
-        ? getHadithCategoryPaths(currentItem, categoryIndex.byId)
-        : [],
+      currentItem ? getHadithCategoryPaths(currentItem, categoryIndex.byId) : [],
     [currentItem, categoryIndex.byId]
   );
+
+  const handleSaveHadithNote = () => {
+    if (!currentItem) return;
+    const trimmed = noteDraft.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setHadithNotes((prev) => {
+      const next = editingNoteId
+        ? prev.map((n) =>
+            n.id === editingNoteId ? { ...n, content: trimmed, updatedAt: now } : n
+          )
+        : [
+            {
+              id: `hnote-${now}-${Math.random().toString(36).slice(2, 7)}`,
+              collection: currentItem.collection,
+              hadithId: currentItem.id,
+              hadithTitleTh: currentItem.titleTh,
+              content: trimmed,
+              createdAt: now,
+              updatedAt: now,
+            },
+            ...prev,
+          ];
+      return saveHadithNotes(next);
+    });
+    setNoteDraft('');
+    setEditingNoteId(null);
+    setNoteComposerOpen(false);
+  };
+
+  const handleDeleteHadithNote = (noteId: string) => {
+    setHadithNotes((prev) => saveHadithNotes(prev.filter((n) => n.id !== noteId)));
+    if (editingNoteId === noteId) {
+      setEditingNoteId(null);
+      setNoteDraft('');
+      setNoteComposerOpen(false);
+    }
+  };
   const displayText = (raw: string, field?: HadithErrataField): string => {
     let out = raw;
     if (!showOriginalBeforeErrata && field && currentItemErrata.length > 0) {
@@ -731,29 +760,13 @@ export function HadithView() {
         <aside className="fixed inset-y-0 left-0 z-50 flex w-72 sm:w-80 shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl lg:sticky lg:top-0 lg:z-20 lg:h-dvh lg:self-start lg:shadow-none">
           <div className="space-y-2.5 border-b border-[var(--border-color)] p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="grid flex-1 grid-cols-2 gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleCollectionSwitch('nawawi40')}
-                  className={`min-h-[34px] rounded-lg font-semibold ${
-                    collection === 'nawawi40'
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  นะวาวีย์ (42)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCollectionSwitch('hadeethenc')}
-                  className={`min-h-[34px] rounded-lg font-semibold ${
-                    collection === 'hadeethenc'
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  คลังแปลไทย ({encDataset?.items.length ?? 862})
-                </button>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="truncate text-sm font-bold text-[var(--text-primary)]">
+                  คลังฮะดีษทั้งหมด
+                </span>
+                <span className="shrink-0 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-bold tabular-nums text-[var(--accent-text)]">
+                  {allItems.length} บท
+                </span>
               </div>
               <button
                 type="button"
@@ -940,7 +953,6 @@ export function HadithView() {
               )}
             </div>
 
-            {collection === 'hadeethenc' && (
               <>
                 <div className="grid grid-cols-4 gap-1 text-[11px]">
                   {(
@@ -966,8 +978,8 @@ export function HadithView() {
                   ))}
                 </div>
 
-                {/* Hierarchical Category Browser */}
-                {encDataset && (
+                {/* Hierarchical Category Browser (Nawawi 40 first, followed by HadeethEnc categories) */}
+                {categoryIndex.roots.length > 0 && (
                   <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/80">
                     <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
                       <button
@@ -979,7 +991,7 @@ export function HadithView() {
                         <span className="truncate">
                           {selectedCategoryPath.length > 0
                             ? selectedCategoryPath[selectedCategoryPath.length - 1].title
-                            : 'หมวดหมู่หะดีษ (ทั้งหมด)'}
+                            : 'หมวดหมู่ทั้งหมด'}
                         </span>
                         {categoryBrowserOpen ? (
                           <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -1001,7 +1013,7 @@ export function HadithView() {
                     </div>
 
                     {categoryBrowserOpen && (
-                      <div className="max-h-48 space-y-1 overflow-y-auto border-t border-[var(--border-color)]/70 p-2">
+                      <div className="max-h-52 space-y-1 overflow-y-auto border-t border-[var(--border-color)]/70 p-2">
                         {selectedCategoryPath.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 pb-1 text-[10px]">
                             <button
@@ -1038,6 +1050,8 @@ export function HadithView() {
                           <div className="space-y-0.5">
                             {visibleCategories.map((cat) => {
                               const count = categoryIndex.itemCountById.get(cat.id) ?? 0;
+                              const isNawawiCat = cat.id === NAWAWI_CATEGORY_ID;
+                              const isSelectedCat = selectedCategoryId === cat.id;
                               const hasChildren = (
                                 categoryIndex.childrenByParent.get(cat.id) ?? []
                               ).some((ch) => (categoryIndex.itemCountById.get(ch.id) ?? 0) > 0);
@@ -1046,7 +1060,13 @@ export function HadithView() {
                                   key={cat.id}
                                   type="button"
                                   onClick={() => handleCategorySelect(cat.id)}
-                                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] transition-colors ${
+                                    isSelectedCat
+                                      ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent-text)]'
+                                      : isNawawiCat
+                                        ? 'font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                                  }`}
                                 >
                                   <span className="min-w-0 flex-1 truncate">
                                     {cat.title}
@@ -1069,7 +1089,6 @@ export function HadithView() {
                   </div>
                 )}
               </>
-            )}
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
@@ -1098,9 +1117,6 @@ export function HadithView() {
                     key={`${item.collection}-${item.id}`}
                     type="button"
                     onClick={() => {
-                      if (item.collection !== collection) {
-                        setCollection(item.collection);
-                      }
                       setSelectedId(item.id);
                       if (window.innerWidth < 1024) setSidebarOpen(false);
                     }}
@@ -1123,9 +1139,9 @@ export function HadithView() {
                       <div className="line-clamp-2 text-xs font-semibold leading-snug">
                         {item.titleTh}
                       </div>
-                      {(unifiedSearch || item.isCustom || memorized || readDone || frequentCount > 0 || options?.isRecommended) && (
+                      {(unifiedSearch || item.collection === 'nawawi40' || item.isCustom || memorized || readDone || frequentCount > 0 || options?.isRecommended) && (
                         <div className="mt-1 flex flex-wrap gap-2 text-[10px] font-bold">
-                          {unifiedSearch && (
+                          {(unifiedSearch || item.collection === 'nawawi40') && (
                             <span
                               className={
                                 active
@@ -1235,9 +1251,7 @@ export function HadithView() {
               if (displayList.length === 0) {
                 return (
                   <div className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
-                    {unifiedSearch && encLoading
-                      ? 'กำลังค้นหาในคลังแปลไทย...'
-                      : 'ไม่พบฮะดีษที่ตรงกับเงื่อนไข'}
+                    ไม่พบฮะดีษที่ตรงกับเงื่อนไข
                   </div>
                 );
               }
@@ -1251,7 +1265,7 @@ export function HadithView() {
                       </span>
                       <span className="text-[10px] text-[var(--text-secondary)]">
                         นะวาวีย์ {unifiedSearch.nawawiMatches.length} • คลังแปลไทย{' '}
-                        {encLoading ? '…' : unifiedSearch.encMatches.length}
+                        {unifiedSearch.encMatches.length}
                       </span>
                     </div>
                   )}
@@ -1378,6 +1392,47 @@ export function HadithView() {
             <div className="space-y-4">
               {/* Hadith Card */}
               <article className="reading-item rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+                {/* Interactive Breadcrumbs */}
+                <nav
+                  aria-label="เส้นทางหมวดหมู่ฮะดีษ"
+                  className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-color)]/80 bg-[var(--bg-elevated)]/70 px-3 py-2 text-xs"
+                >
+                  <FolderTree className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                  <button
+                    type="button"
+                    onClick={() => handleCategorySelect(null, true)}
+                    className={`font-semibold hover:text-[var(--accent)] hover:underline ${
+                      selectedCategoryId === null
+                        ? 'text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    คลังฮะดีษ
+                  </button>
+                  {(itemCategoryPaths[0] ?? []).map((cat) => (
+                    <Fragment key={cat.id}>
+                      <span className="text-[var(--text-muted)]">›</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCategorySelect(cat.id, true)}
+                        className={`font-medium hover:text-[var(--accent)] hover:underline ${
+                          selectedCategoryId === cat.id
+                            ? 'font-bold text-[var(--accent-text)]'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {cat.title}
+                      </button>
+                    </Fragment>
+                  ))}
+                  <span className="text-[var(--text-muted)]">›</span>
+                  <span className="font-bold text-[var(--text-primary)]">
+                    {currentItem.collection === 'nawawi40'
+                      ? `บทที่ ${currentItem.number}`
+                      : `#${currentItem.number}`}
+                  </span>
+                </nav>
+
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1402,14 +1457,16 @@ export function HadithView() {
                     <h2 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
                       {displayText(currentItem.titleTh, 'title')}
                     </h2>
-                    {itemCategoryPaths.length > 0 && (
+                    {itemCategoryPaths.length > 1 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        {itemCategoryPaths.map((path, pIdx) => (
+                        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                          หมวดอื่นที่เกี่ยวข้อง:
+                        </span>
+                        {itemCategoryPaths.slice(1).map((path, pIdx) => (
                           <div
                             key={pIdx}
                             className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px]"
                           >
-                            <FolderTree className="h-3 w-3 shrink-0 text-[var(--accent)]" />
                             {path.map((cat, cIdx) => (
                               <Fragment key={cat.id}>
                                 {cIdx > 0 && (
@@ -1923,22 +1980,138 @@ export function HadithView() {
                   </div>
                 ) : null}
 
-                {currentItem.appNotes && currentItem.appNotes.length > 0 && (
-                  <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/55 p-4 space-y-1.5">
+                {/* Scholarly Notes & Editable Personal Notes (บันทึกเพิ่มเติม) */}
+                <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/55 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--accent-text)]">
                       <NotebookPen className="h-3.5 w-3.5" />
-                      หมายเหตุเพิ่มเติม
+                      <span>บันทึกเพิ่มเติม</span>
+                      {currentItemNotes.length > 0 && (
+                        <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                          {currentItemNotes.length}
+                        </span>
+                      )}
                     </div>
-                    <ul
-                      className="font-thai m-0 list-disc space-y-1 pl-5 text-[var(--text-primary)]"
-                      style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNoteId(null);
+                        setNoteDraft('');
+                        setNoteComposerOpen((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-white transition-colors"
                     >
-                      {currentItem.appNotes.map((note, idx) => (
-                        <li key={idx}>{note}</li>
-                      ))}
-                    </ul>
+                      <Plus className="h-3.5 w-3.5" />
+                      เพิ่มบันทึก
+                    </button>
                   </div>
-                )}
+
+                  {currentItem.appNotes && currentItem.appNotes.length > 0 && (
+                    <div className="space-y-1 rounded-lg border border-[var(--border-color)]/60 bg-[var(--bg-surface)]/75 p-3">
+                      <div className="text-[11px] font-bold text-[var(--text-secondary)]">
+                        หมายเหตุทางวิชาการจากคลัง
+                      </div>
+                      <ul
+                        className="font-thai m-0 list-disc space-y-1 pl-5 text-[var(--text-primary)]"
+                        style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                      >
+                        {currentItem.appNotes.map((note, idx) => (
+                          <li key={idx}>{note}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {noteComposerOpen && (
+                    <div className="space-y-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-3">
+                      <textarea
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        rows={3}
+                        placeholder="จดข้อคิด สรุปบทเรียน คำอธิบายเพิ่มเติมจากครูผู้สอน หรือจุดที่ต้องทบทวน..."
+                        className="font-thai w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNoteComposerOpen(false);
+                            setEditingNoteId(null);
+                            setNoteDraft('');
+                          }}
+                          className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)]"
+                        >
+                          ยกเลิก
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!noteDraft.trim()}
+                          onClick={handleSaveHadithNote}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {editingNoteId ? 'บันทึกการแก้ไข' : 'บันทึก'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {currentItemNotes.length > 0 ? (
+                    <div className="space-y-2">
+                      {currentItemNotes.map((note) => (
+                        <div
+                          key={note.id}
+                          className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 space-y-1.5"
+                        >
+                          <p
+                            className="font-thai m-0 whitespace-pre-line text-[var(--text-primary)] leading-relaxed"
+                            style={{ fontSize: `${Math.max(14, settings.thaiFontSize - 1)}px` }}
+                          >
+                            {note.content}
+                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                            <span>
+                              อัปเดต{' '}
+                              {new Date(note.updatedAt || note.createdAt).toLocaleString('th-TH', {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                              })}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingNoteId(note.id);
+                                  setNoteDraft(note.content);
+                                  setNoteComposerOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                แก้ไข
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteHadithNote(note.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)]/50 px-2 py-0.5 text-[11px] font-semibold text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-colors"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                ลบ
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    !noteComposerOpen &&
+                    !(currentItem.appNotes && currentItem.appNotes.length > 0) && (
+                      <p className="m-0 text-xs text-[var(--text-muted)]">
+                        ยังไม่มีบันทึกเพิ่มเติมสำหรับฮะดีษนี้ — กด &ldquo;+ เพิ่มบันทึก&rdquo; เพื่อจดข้อคิดหรือสรุปบทเรียน
+                      </p>
+                    )
+                  )}
+                </div>
 
                 {(currentItem.takhrijTh || currentItem.referenceTh || currentItem.collection === 'hadeethenc') && (
                   <div className="space-y-1 border-t border-[var(--border-color)]/70 pt-3 text-xs text-[var(--text-muted)]">
@@ -1999,8 +2172,9 @@ export function HadithView() {
         onDeleteEntry={handleDeleteErrataEntry}
         onUpdateStatus={handleUpdateErrataStatus}
         onImportEntries={handleImportErrataEntries}
-        onJumpToHadith={(col, id) => {
-          setCollection(col);
+        onJumpToHadith={(_col, id) => {
+          setSelectedCategoryId(null);
+          setGradeFilter('all');
           setSelectedId(id);
           setSearchQuery('');
         }}

@@ -69,8 +69,53 @@ test('athkar.json includes all_day category, multi-category shared groups, and s
   assert.ok(qulsGroup && qulsGroup.categoryCount === 4, '3 Quls should span 4 categories');
 
   assert.ok(analysis.similarPairs.length >= 3, 'Should detect at least 3 sabah <-> masaa pairs');
+  const pair3 = analysis.similarPairs.find((p) => p.id === 'sabah:3-masaa:3');
   const pair4 = analysis.similarPairs.find((p) => p.id === 'sabah:4-masaa:4');
-  assert.ok(pair4 && pair4.diffPairs.length >= 2, 'sabah:4 <-> masaa:4 must surface Arabic word diffs');
+  const pair13 = analysis.similarPairs.find((p) => p.id === 'sabah:13-masaa:12');
+  assert.ok(pair3 && pair4 && pair13, 'All 3 sabah <-> masaa pairs must exist');
+  assert.ok(pair4.diffPairs.length >= 2, 'sabah:4 <-> masaa:4 must surface Arabic word diffs');
+
+  // Verify word-level Arabic, transliteration, and Thai translation diff indices/segments
+  assert.deepEqual(Array.from(pair13.morningArabicDiffIndices), [0]);
+  assert.deepEqual(Array.from(pair13.eveningArabicDiffIndices), [0]);
+  assert.equal(pair4.morningArabicDiffIndices.size, 3);
+  assert.equal(pair4.eveningArabicDiffIndices.size, 3);
+  assert.equal(pair3.morningArabicDiffIndices.size, 8);
+  assert.equal(pair3.eveningArabicDiffIndices.size, 8);
+
+  const pair13MTrDiffs = pair13.morningTranslitSegments.filter((s) => s.isDiff);
+  const pair13ETrDiffs = pair13.eveningTranslitSegments.filter((s) => s.isDiff);
+  assert.equal(pair13MTrDiffs.length, 1);
+  assert.equal(pair13MTrDiffs[0].text, 'อัศบะห์นา');
+  assert.equal(pair13ETrDiffs[0].text, 'อัมซัยนา');
+
+  const pair13MThDiffText = pair13.morningThaiSegments
+    .filter((s) => s.isDiff)
+    .map((s) => s.text)
+    .join('');
+  const pair13EThDiffText = pair13.eveningThaiSegments
+    .filter((s) => s.isDiff)
+    .map((s) => s.text)
+    .join('');
+  assert.ok(pair13MThDiffText.includes('เช้า') && pair13EThDiffText.includes('เย็น'));
+  assert.ok(
+    pair13.morningThaiSegments.some((s) => !s.isDiff && s.text.includes('ฟิฏเราะฮ์')),
+    'Shared Thai text should stay unhighlighted'
+  );
+
+  // Verify green/red diff variables are wired in CSS, WordMasker, AthkarView, and AthkarHifzPanel
+  const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/index.css'), 'utf8');
+  const athkarViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/athkar/AthkarView.tsx'),
+    'utf8'
+  );
+  const hifzPanelSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/hifz/AthkarHifzPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(cssSrc.includes('--diff-morning') && cssSrc.includes('--diff-evening'));
+  assert.ok(athkarViewSrc.includes('--diff-morning') && athkarViewSrc.includes('--diff-evening'));
+  assert.ok(hifzPanelSrc.includes('--diff-morning') && hifzPanelSrc.includes('--diff-evening'));
 });
 
 test('Hadith and Athkar datasets eliminate non-final ห/ส Arabic transliteration typos while keeping Thai & finals', () => {

@@ -631,6 +631,34 @@ export function AthkarView() {
 
           const sharedGroup = groupAnalysis.sharedByKey.get(k);
           const similarPair = groupAnalysis.pairByKey.get(k);
+          const isMorningSide = activeCategory.id === 'sabah';
+          const diffIndices = similarPair
+            ? isMorningSide
+              ? similarPair.morningArabicDiffIndices
+              : similarPair.eveningArabicDiffIndices
+            : undefined;
+          const maskerOffset = arabicWords.length - maskerPlainWords.length;
+          const maskerDiffIndices =
+            diffIndices && maskerOffset > 0
+              ? new Set(
+                  Array.from(diffIndices)
+                    .map((idxDiff) => idxDiff - maskerOffset)
+                    .filter((idxDiff) => idxDiff >= 0)
+                )
+              : diffIndices;
+          const translitSegs = similarPair
+            ? isMorningSide
+              ? similarPair.morningTranslitSegments
+              : similarPair.eveningTranslitSegments
+            : null;
+          const thaiSegs = similarPair
+            ? isMorningSide
+              ? similarPair.morningThaiSegments
+              : similarPair.eveningThaiSegments
+            : null;
+          const diffTextClass = isMorningSide
+            ? 'rounded px-0.5 font-bold text-[var(--diff-morning)] bg-[var(--diff-morning-bg)]'
+            : 'rounded px-0.5 font-bold text-[var(--diff-evening)] bg-[var(--diff-evening-bg)]';
           const otherSharedLabels = sharedGroup
             ? Array.from(
                 new Set(
@@ -779,8 +807,15 @@ export function AthkarView() {
               {/* Similar Morning/Evening Diff Box */}
               {similarPair && pairExpanded && (
                 <div className="mt-2.5 rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/35 p-3 text-xs space-y-2">
-                  <div className="font-bold text-[var(--text-primary)]">
-                    จุดที่เปลี่ยนระหว่างยามเช้า ↔ ยามเย็น
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--text-primary)]">
+                      จุดที่เปลี่ยนระหว่างยามเช้า ↔ ยามเย็น
+                    </span>
+                    <span className="text-[11px] font-semibold">
+                      <span className="text-[var(--diff-morning)]">เช้า = เขียว</span>
+                      <span className="mx-1.5 text-[var(--text-muted)]">·</span>
+                      <span className="text-[var(--diff-evening)]">เย็น = แดง</span>
+                    </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {similarPair.diffPairs.map((dp, dpIdx) => (
@@ -788,16 +823,24 @@ export function AthkarView() {
                         key={dpIdx}
                         className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1"
                       >
-                        <span className="font-hadith text-sm text-[var(--accent-text)]">
+                        <span className="font-hadith text-sm font-bold text-[var(--diff-morning)]">
                           {dp.morningAr}
                         </span>
                         <span className="text-[var(--text-muted)]">↔</span>
-                        <span className="font-hadith text-sm text-[var(--gold)]">
+                        <span className="font-hadith text-sm font-bold text-[var(--diff-evening)]">
                           {dp.eveningAr}
                         </span>
                         {dp.morningTh && dp.eveningTh && (
-                          <span className="text-[11px] text-[var(--text-secondary)]">
-                            ({dp.morningTh} / {dp.eveningTh})
+                          <span className="text-[11px]">
+                            (
+                            <span className="font-semibold text-[var(--diff-morning)]">
+                              {dp.morningTh}
+                            </span>{' '}
+                            <span className="text-[var(--text-muted)]">/</span>{' '}
+                            <span className="font-semibold text-[var(--diff-evening)]">
+                              {dp.eveningTh}
+                            </span>
+                            )
                           </span>
                         )}
                       </div>
@@ -848,6 +891,8 @@ export function AthkarView() {
                     resetKey={`${k}-${memStatus}`}
                     arabicFontSize={settings.arabicFontSize}
                     fontClassName={item.is_quran ? 'font-arabic' : 'font-hadith'}
+                    highlightWordIndices={maskerDiffIndices}
+                    highlightTone={similarPair ? (isMorningSide ? 'green' : 'red') : undefined}
                     qcfWords={maskerQcfWords}
                     qcfTrailingGlyph={maskerQcfWords ? resolvedQcf.trailingEndGlyph : null}
                   />
@@ -927,6 +972,26 @@ export function AthkarView() {
                         );
                       })}
                     </div>
+                  ) : diffIndices && diffIndices.size > 0 ? (
+                    <p
+                      dir="rtl"
+                      lang="ar"
+                      className={`${
+                        item.is_quran ? 'font-arabic' : 'font-hadith'
+                      } text-right leading-[2.05] text-[var(--text-primary)]`}
+                      style={{ fontSize: `${settings.arabicFontSize}px` }}
+                    >
+                      {arabicWords.map((word, wIdx) => (
+                        <Fragment key={wIdx}>
+                          {wIdx > 0 ? ' ' : ''}
+                          {diffIndices.has(wIdx) ? (
+                            <span className={diffTextClass}>{word}</span>
+                          ) : (
+                            word
+                          )}
+                        </Fragment>
+                      ))}
+                    </p>
                   ) : (
                     <p
                       dir="rtl"
@@ -951,7 +1016,17 @@ export function AthkarView() {
                       คำอ่าน
                     </div>
                     <p className="whitespace-pre-line text-sm sm:text-[15px] leading-relaxed text-[var(--text-secondary)]">
-                      {item.transliteration}
+                      {translitSegs
+                        ? translitSegs.map((seg, segIdx) =>
+                            seg.isDiff ? (
+                              <span key={segIdx} className={diffTextClass}>
+                                {seg.text}
+                              </span>
+                            ) : (
+                              <Fragment key={segIdx}>{seg.text}</Fragment>
+                            )
+                          )
+                        : item.transliteration}
                     </p>
                   </div>
                 )}
@@ -963,7 +1038,17 @@ export function AthkarView() {
                     ความหมาย
                   </div>
                   <p className="whitespace-pre-line text-sm sm:text-[15px] leading-relaxed text-[var(--text-primary)]">
-                    {item.translation_th}
+                    {thaiSegs
+                      ? thaiSegs.map((seg, segIdx) =>
+                          seg.isDiff ? (
+                            <span key={segIdx} className={diffTextClass}>
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <Fragment key={segIdx}>{seg.text}</Fragment>
+                          )
+                        )
+                      : item.translation_th}
                   </p>
                 </div>
               )}

@@ -2,6 +2,15 @@ import type { HadeethCategory, HadithItem } from '../types/models.ts';
 
 export type HadithGradeFilter = 'all' | 'sahih' | 'hasan' | 'daif';
 
+export const NAWAWI_CATEGORY_ID = 'nawawi40';
+
+export const NAWAWI_ROOT_CATEGORY: HadeethCategory = {
+  id: NAWAWI_CATEGORY_ID,
+  title: '40 ฮะดีษ อิมาม นะวาวีย์',
+  hadeethsCount: 42,
+  parentId: null,
+};
+
 export interface CategoryIndex {
   byId: Map<string, HadeethCategory>;
   roots: HadeethCategory[];
@@ -15,7 +24,7 @@ export function matchesHadithGrade(
 ): boolean {
   if (filter === 'all') return true;
   const g = gradeTh || '';
-  if (filter === 'sahih') return /เศาะฮี[หฮ]|ศอเฮี๊ยะฮ์/.test(g);
+  if (filter === 'sahih') return /เศาะฮี[หฮ]|ศอฮี[หฮ]|ศอเฮี๊ยะฮ์/.test(g);
   if (filter === 'hasan') return /[หฮ]ะ[ซส]ัน/.test(g);
   if (filter === 'daif') return /เฎาะอีฟ/.test(g);
   return true;
@@ -43,6 +52,7 @@ export function buildCategoryIndex(
     byId.set(cat.id, cat);
   }
 
+  let nawawiCount = 0;
   for (const item of items) {
     const seen = new Set<string>();
     for (const cid of item.categoryIds ?? []) {
@@ -50,9 +60,25 @@ export function buildCategoryIndex(
       seen.add(cid);
       itemCountById.set(cid, (itemCountById.get(cid) ?? 0) + 1);
     }
+    if (item.collection === 'nawawi40') {
+      nawawiCount += 1;
+      if (!seen.has(NAWAWI_CATEGORY_ID)) {
+        itemCountById.set(NAWAWI_CATEGORY_ID, (itemCountById.get(NAWAWI_CATEGORY_ID) ?? 0) + 1);
+      }
+    }
+  }
+
+  const includeNawawi = nawawiCount > 0 || byId.has(NAWAWI_CATEGORY_ID);
+  const nawawiCategory: HadeethCategory = {
+    ...(byId.get(NAWAWI_CATEGORY_ID) ?? NAWAWI_ROOT_CATEGORY),
+    hadeethsCount: nawawiCount || (byId.get(NAWAWI_CATEGORY_ID)?.hadeethsCount ?? NAWAWI_ROOT_CATEGORY.hadeethsCount),
+  };
+  if (includeNawawi) {
+    byId.set(NAWAWI_CATEGORY_ID, nawawiCategory);
   }
 
   for (const cat of categories) {
+    if (cat.id === NAWAWI_CATEGORY_ID) continue;
     if (!cat.parentId || !byId.has(cat.parentId)) {
       roots.push(cat);
     } else {
@@ -63,6 +89,10 @@ export function buildCategoryIndex(
   }
 
   roots.sort(compareCategoryIds);
+  // Keep 40 Nawawi as the very first root category when unified items include Nawawi
+  if (includeNawawi) {
+    roots.unshift(nawawiCategory);
+  }
   for (const list of childrenByParent.values()) {
     list.sort(compareCategoryIds);
   }
@@ -91,11 +121,16 @@ export function getCategoryPath(
 }
 
 export function getHadithCategoryPaths(
-  item: Pick<HadithItem, 'categoryIds'>,
+  item: Pick<HadithItem, 'categoryIds'> & { collection?: HadithItem['collection'] },
   byId: Map<string, HadeethCategory>
 ): HadeethCategory[][] {
   const ids = (item.categoryIds ?? []).filter((id) => byId.has(id));
-  if (ids.length === 0) return [];
+  if (ids.length === 0) {
+    if (item.collection === 'nawawi40') {
+      return [[byId.get(NAWAWI_CATEGORY_ID) ?? NAWAWI_ROOT_CATEGORY]];
+    }
+    return [];
+  }
 
   const idSet = new Set(ids);
   const parentIdsUsed = new Set<string>();
