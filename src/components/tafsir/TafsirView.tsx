@@ -48,7 +48,11 @@ function matchesQuery(text: string, query: string): boolean {
   return matchesThaiQuery(text, q);
 }
 
+<<<<<<< HEAD
 export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
+=======
+export function TafsirView() {
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   const {
     settings,
     updateSettings,
@@ -303,7 +307,11 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
   }, [dataset]);
 
   const tabsList: Array<{ id: TafsirViewTab; label: string; count: number }> = [
+<<<<<<< HEAD
     { id: 'intro', label: 'บทนำ', count: tabCounts.intro },
+=======
+    { id: 'intro', label: 'บทความ', count: tabCounts.intro },
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
     { id: 'fatihah', label: 'ซูเราะฮ์อัล-ฟาติฮะฮ์', count: tabCounts.fatihah },
     { id: 'surahs', label: 'ตัฟซีรรายซูเราะฮ์', count: tabCounts.surahs },
   ];
@@ -342,6 +350,7 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-3 sm:px-6 py-4 sm:py-6">
+<<<<<<< HEAD
       {onBack && (
         <div>
           <button
@@ -355,6 +364,8 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
         </div>
       )}
 
+=======
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
       {/* Hero Header Card */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -412,7 +423,11 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
             onClick={() => handleSwitchTab('intro')}
             className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
           >
+<<<<<<< HEAD
             {tabCounts.intro} บทนำ
+=======
+            {tabCounts.intro} บทความ
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
           </button>
           <button
             type="button"
@@ -423,6 +438,7 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
           </button>
           <button
             type="button"
+<<<<<<< HEAD
             onClick={() => handleSwitchTab('surahs')}
             className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)]/70 px-2.5 py-1 font-semibold text-[var(--accent-text)] hover:opacity-90"
           >
@@ -458,6 +474,30 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
               </button>
             );
           })}
+=======
+            onClick={() => {
+              setActiveTab('surahs');
+              setSelectedSurah(12);
+              setSelectedAyahFilter(null);
+              setMobileDetailOpen(false);
+            }}
+            className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)]/70 px-2.5 py-1 font-semibold text-[var(--accent-text)] hover:opacity-90"
+          >
+            ซูเราะฮ์ยูซุฟ (ครบ 111/111 อายะฮ์)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('surahs');
+              setSelectedSurah(67);
+              setSelectedAyahFilter(null);
+              setMobileDetailOpen(false);
+            }}
+            className="rounded-lg border border-[var(--gold)]/45 bg-[var(--gold-soft)]/75 px-2.5 py-1 font-semibold text-[var(--text-primary)] hover:opacity-90"
+          >
+            ซูเราะฮ์อัล-มุลก์ (บทนำ + 19/30 อายะฮ์)
+          </button>
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
         </div>
 
         {/* Search Input */}
@@ -522,11 +562,19 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
       {!isSearching && activeTab === 'surahs' && (
         <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
+<<<<<<< HEAD
             <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
               <span className="text-xs font-semibold text-[var(--text-muted)] mr-1">
                 ซูเราะฮ์ที่มีเนื้อหา ({dataset.coverage.coveredSurahs.length}/114):
               </span>
               {dataset.coverage.coveredSurahs.map((sNum) => {
+=======
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-[var(--text-muted)] mr-1">
+                ซูเราะฮ์ที่มีเนื้อหา:
+              </span>
+              {[12, 67].map((sNum) => {
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
                 const meta = surahMetaMap.get(sNum);
                 const active = selectedSurah === sNum;
                 return (
@@ -544,7 +592,11 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                         : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
                     }`}
                   >
+<<<<<<< HEAD
                     {sNum}. {meta?.nameTh ?? `ซูเราะฮ์ที่ ${sNum}`}
+=======
+                    {sNum}. {meta?.nameTh ?? (sNum === 12 ? 'ยูซุฟ' : 'อัล-มุลก์')}
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
                   </button>
                 );
               })}
@@ -772,9 +824,15 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     {TAFSIR_NOT_AVAILABLE_TH}
                   </p>
                   <p className="font-thai m-0 text-xs sm:text-sm text-[var(--text-secondary)]">
+<<<<<<< HEAD
                     ปัจจุบันมีข้อมูลตัฟซีร อิบนุกะษีร {dataset.coverage.coveredSurahs.length}/114 ซูเราะฮ์ (
                     {dataset.coverage.totalCoveredAyahs.toLocaleString()} อายะฮ์) และกำลังทยอยเพิ่มซูเราะฮ์อื่นให้ครบ
                     114 ซูเราะฮ์ สามารถอ่านตัฟซีร อัล-มุคตะศ็อร ภาษาไทยครบทุกอายะฮ์ได้ในหน้าอัลกุรอาน
+=======
+                    จากแหล่งข้อมูล almustofasite มีตัฟซีรรายอายะฮ์สำหรับซูเราะฮ์ยูซุฟ (อายะฮ์ 1–111)
+                    และซูเราะฮ์อัล-มุลก์ (อายะฮ์ 1–19) เท่านั้น สามารถอ่านตัฟซีร อัล-มุคตะศ็อร
+                    ภาษาไทยครบทุกอายะฮ์ได้ในหน้าอัลกุรอาน
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
                   </p>
                 </div>
               </div>

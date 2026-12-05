@@ -1462,7 +1462,13 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
 
   const jumpToTafsir = useCallback(
     (target?: Omit<TafsirTarget, 'nonce'>) => {
+<<<<<<< HEAD
       setTafsirTarget({ ...(target ?? {}), nonce: Date.now() });
+=======
+      if (target) {
+        setTafsirTarget({ ...target, nonce: Date.now() });
+      }
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
       setActiveTab('tafsir');
     },
     [setActiveTab]

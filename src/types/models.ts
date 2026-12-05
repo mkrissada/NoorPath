@@ -583,6 +583,7 @@ export interface UserBackupPayload {
   savingsGoals?: SavingsGoal[];
   customSurahNamesTh?: Record<string, string>;
 }
+<<<<<<< HEAD
 
 export interface CustomArticle {
   id: string;
@@ -601,3 +602,5 @@ export interface CustomArticlesDataset {
   updatedAt: string;
   articles: CustomArticle[];
 }
+=======
+>>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
