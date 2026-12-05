@@ -5,11 +5,8 @@ import {
 } from './customHadiths.ts';
 import type {
   AthkarDataset,
-<<<<<<< HEAD
   CustomArticle,
   CustomArticlesDataset,
-=======
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   EnglishTranslationKey,
   EnglishTranslationPayload,
   HadeethCategory,
@@ -45,10 +42,7 @@ let hadeethEncErrataCache: HadithErrataEntry[] | null = null;
 let customHadithsCache: HadithItem[] | null = null;
 let athkarCache: AthkarDataset | null = null;
 let tafsirIbnKathirThCache: TafsirIbnKathirDataset | null = null;
-<<<<<<< HEAD
 let publishedArticlesCache: CustomArticle[] | null = null;
-=======
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
 const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
 function dataUrl(relativePath: string): string {
@@ -261,7 +255,6 @@ export async function getTafsirIbnKathirTh(): Promise<TafsirIbnKathirDataset> {
   return tafsirIbnKathirThCache;
 }
 
-<<<<<<< HEAD
 export async function getPublishedArticles(forceReload = false): Promise<CustomArticle[]> {
   if (!forceReload && publishedArticlesCache) return publishedArticlesCache;
   try {
@@ -277,8 +270,6 @@ export async function getPublishedArticles(forceReload = false): Promise<CustomA
   return publishedArticlesCache;
 }
 
-=======
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
 export async function getEnglishTranslation(
   key: EnglishTranslationKey
 ): Promise<EnglishTranslationPayload> {

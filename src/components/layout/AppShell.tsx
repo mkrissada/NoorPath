@@ -1,17 +1,10 @@
 import {
   BookOpen,
-<<<<<<< HEAD
-=======
-  BookOpenText,
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   Brain,
   LayoutDashboard,
   Menu,
   Moon,
-<<<<<<< HEAD
   Newspaper,
-=======
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   NotebookPen,
   ScrollText,
   Settings,
@@ -38,18 +31,11 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
   { id: 'reader', label: 'อัลกุรอาน', shortLabel: 'อัลกุรอาน', icon: BookOpen, mobilePrimary: true },
-<<<<<<< HEAD
-=======
-  { id: 'tafsir', label: 'ตัฟซีร อิบนุกะษีร', shortLabel: 'ตัฟซีร', icon: BookOpenText },
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   { id: 'hifz', label: 'โหมดท่องจำ', shortLabel: 'ท่องจำ', icon: Brain, mobilePrimary: true },
   { id: 'hadith', label: 'ฮะดีษ', shortLabel: 'ฮะดีษ', icon: ScrollText, mobilePrimary: true },
   { id: 'athkar', label: 'อัซการ (Azkar)', shortLabel: 'อัซการ', icon: Sparkles, mobilePrimary: true },
   { id: 'awamm', label: 'Awamm+', shortLabel: 'Awamm+', icon: NotebookPen },
-<<<<<<< HEAD
   { id: 'tafsir', label: 'บทความ', shortLabel: 'บทความ', icon: Newspaper },
-=======
->>>>>>> f2072b9acdf672eef8a4bc208aab178c48430b61
   { id: 'settings', label: 'ตั้งค่า', shortLabel: 'ตั้งค่า', icon: Settings },
 ];
 
