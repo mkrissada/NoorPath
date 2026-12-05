@@ -1,0 +1,300 @@
+@import "tailwindcss";
+
+:root,
+html[data-theme="parchment"] {
+  --bg-app: #f7f1e3;
+  --bg-surface: #fbf7ee;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #efe6d2;
+  --bg-chip: #e7dcc4;
+  --text-primary: #201c16;
+  --text-secondary: #5c5346;
+  --text-muted: #847968;
+  --border-color: #dfd4bd;
+  --accent: #0f6b53;
+  --accent-hover: #0b5340;
+  --accent-soft: #dff1ea;
+  --accent-text: #0b5340;
+  --gold: #b48428;
+  --gold-soft: #f6ebd2;
+  --ayah-marker: #111111;
+  --danger: #b53d3d;
+  --danger-soft: #fae5e5;
+  --diff-morning: #0f7a3c;
+  --diff-morning-bg: rgba(15, 122, 60, 0.12);
+  --diff-evening: #c62828;
+  --diff-evening-bg: rgba(198, 40, 40, 0.11);
+  --shadow-card: 0 2px 10px rgba(48, 36, 18, 0.06);
+  color-scheme: light;
+}
+
+html[data-theme="light"] {
+  --bg-app: #f4f6f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #eef2f5;
+  --bg-chip: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --border-color: #dbe3ec;
+  --accent: #0d7057;
+  --accent-hover: #095844;
+  --accent-soft: #e0f4ee;
+  --accent-text: #095844;
+  --gold: #a37416;
+  --gold-soft: #fef3c7;
+  --ayah-marker: #0f172a;
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
+  --diff-morning: #15803d;
+  --diff-morning-bg: #dcfce7;
+  --diff-evening: #dc2626;
+  --diff-evening-bg: #fee2e2;
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
+  color-scheme: light;
+}
+
+html[data-theme="night"] {
+  --bg-app: #0d131a;
+  --bg-surface: #141d26;
+  --bg-elevated: #192430;
+  --bg-subtle: #1d2a38;
+  --bg-chip: #253546;
+  --text-primary: #edf2f7;
+  --text-secondary: #b8c4d2;
+  --text-muted: #8395a8;
+  --border-color: #273748;
+  --accent: #27b38a;
+  --accent-hover: #35c79c;
+  --accent-soft: rgba(39, 179, 138, 0.16);
+  --accent-text: #6de2bf;
+  --gold: #e0b254;
+  --gold-soft: rgba(224, 178, 84, 0.16);
+  --ayah-marker: #ffffff;
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --diff-morning: #4ade80;
+  --diff-morning-bg: rgba(74, 222, 128, 0.16);
+  --diff-evening: #f87171;
+  --diff-evening-bg: rgba(248, 113, 113, 0.16);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "Sarabun", "Kitab", "Amiri", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow-x: clip;
+}
+
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.font-arabic {
+  font-family: "UthmanicHafs", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  line-height: 2.05;
+  letter-spacing: 0;
+}
+
+/* Arabic blocks in Tafsir Ibn Kathir pages (theme-aware via CSS variables) */
+.tafsir-arabic {
+  font-family: "Amiri", "Noto Naskh Arabic", "UthmanicHafs", serif;
+  direction: rtl;
+  line-height: 2.1;
+  letter-spacing: 0;
+  word-spacing: 0.05em;
+  text-rendering: optimizeLegibility;
+  color: var(--text-primary);
+}
+
+.font-hadith {
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  line-height: 2.05;
+  letter-spacing: 0;
+}
+
+.quran-quote-inline {
+  font-family: "UthmanicHafs", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  font-size: 1.12em;
+  line-height: 2.15;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.font-thai {
+  font-family: "Sarabun", "Kitab", "Amiri", -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.75;
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-bottom-dock {
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+}
+
+.safe-top {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+/* Auto-hiding top header and bottom bar */
+.chrome-header {
+  transform: translateY(0);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.chrome-header.is-hidden {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+.chrome-bottom {
+  transform: translateY(0);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.chrome-bottom.is-hidden {
+  transform: translateY(100%);
+  pointer-events: none;
+}
+
+/* Distraction-free reading layout */
+.reading-container {
+  width: 100%;
+  max-width: 820px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: clamp(16px, 3vw, 24px);
+  padding-right: clamp(16px, 3vw, 24px);
+}
+
+.reading-container.is-full-width {
+  max-width: 100%;
+  padding-left: clamp(16px, 2.5vw, 32px);
+  padding-right: clamp(16px, 2.5vw, 32px);
+}
+
+@media (max-width: 1024px) {
+  .reading-list {
+    gap: 0;
+  }
+
+  .reading-hero {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background-color: transparent;
+    border-bottom: 1px solid var(--border-color);
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .reading-item {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background-color: transparent;
+    border-bottom: 1px solid var(--border-color);
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .reading-item[data-state="active"] {
+    background-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
+    margin-left: -12px;
+    margin-right: -12px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 12px;
+  }
+
+  .reading-item[data-state="selected"],
+  .reading-item[data-state="highlighted"] {
+    background-color: color-mix(in srgb, var(--gold-soft) 35%, transparent);
+    margin-left: -12px;
+    margin-right: -12px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 12px;
+  }
+
+  .reading-item[data-state="done"] {
+    background-color: color-mix(in srgb, var(--accent-soft) 28%, transparent);
+    margin-left: -12px;
+    margin-right: -12px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 12px;
+  }
+
+  .mushaf-sheet {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background-color: transparent;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+/* Smooth scrolling optimization for long verse/athkar lists */
+.ayah-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 260px;
+  contain-intrinsic-size: auto 260px;
+}
+
+.athkar-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 320px;
+  contain-intrinsic-size: auto 320px;
+}
+
+/* Custom subtle scrollbars for iPad / desktop */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 9999px;
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 1.6s ease-in-out infinite;
+}

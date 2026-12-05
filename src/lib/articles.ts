@@ -1,0 +1,200 @@
+import type { CustomArticle, CustomArticlesDataset } from '../types/models.ts';
+
+export const DRAFT_ARTICLES_STORAGE_KEY = 'noorpath_draft_articles';
+
+export type MergedArticleItem = CustomArticle & {
+  source: 'published' | 'draft' | 'edited-draft';
+};
+
+function getStorage(): Storage | null {
+  try {
+    return typeof globalThis !== 'undefined' &&
+      'localStorage' in globalThis &&
+      globalThis.localStorage
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const content = typeof obj.content === 'string' ? obj.content : '';
+  if (!id || (!title && !content.trim())) return null;
+
+  const now = Date.now();
+  const createdAt =
+    typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt)
+      ? obj.createdAt
+      : now;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+      ? obj.updatedAt
+      : createdAt;
+
+  const article: CustomArticle = {
+    id,
+    title: title || 'บทความไม่มีชื่อ',
+    content,
+    createdAt,
+    updatedAt,
+  };
+
+  if (typeof obj.subtitle === 'string' && obj.subtitle.trim()) {
+    article.subtitle = obj.subtitle.trim();
+  }
+  if (typeof obj.category === 'string' && obj.category.trim()) {
+    article.category = obj.category.trim();
+  }
+  if (typeof obj.author === 'string' && obj.author.trim()) {
+    article.author = obj.author.trim();
+  }
+  if (typeof obj.coverImage === 'string' && obj.coverImage.trim()) {
+    article.coverImage = obj.coverImage.trim();
+  }
+
+  return article;
+}
+
+export function loadDraftArticles(): CustomArticle[] {
+  const ls = getStorage();
+  if (!ls) return [];
+  try {
+    const raw = ls.getItem(DRAFT_ARTICLES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).articles)
+        ? ((parsed as Record<string, unknown>).articles as unknown[])
+        : [];
+    return arr
+      .map(normalizeCustomArticle)
+      .filter((a): a is CustomArticle => a !== null)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDraftArticles(articles: CustomArticle[]): void {
+  const ls = getStorage();
+  if (!ls) return;
+  try {
+    const clean = articles
+      .map(normalizeCustomArticle)
+      .filter((a): a is CustomArticle => a !== null);
+    ls.setItem(DRAFT_ARTICLES_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
+  const existing = loadDraftArticles();
+  const now = Date.now();
+  const normalized: CustomArticle = {
+    ...article,
+    title: article.title.trim() || 'บทความไม่มีชื่อ',
+    subtitle: article.subtitle?.trim() || undefined,
+    category: article.category?.trim() || undefined,
+    author: article.author?.trim() || undefined,
+    coverImage: article.coverImage?.trim() || undefined,
+    createdAt: article.createdAt || now,
+    updatedAt: now,
+  };
+  const filtered = existing.filter((a) => a.id !== normalized.id);
+  const next = [normalized, ...filtered];
+  saveDraftArticles(next);
+  return next;
+}
+
+export function deleteDraftArticle(id: string): CustomArticle[] {
+  const next = loadDraftArticles().filter((a) => a.id !== id);
+  saveDraftArticles(next);
+  return next;
+}
+
+export function createNewDraftArticle(): CustomArticle {
+  const now = Date.now();
+  const rand = Math.random().toString(36).slice(2, 6);
+  return {
+    id: `article-${now}-${rand}`,
+    title: '',
+    subtitle: '',
+    category: 'ทั่วไป',
+    author: '',
+    coverImage: '',
+    content: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function mergePublishedAndDraftArticles(
+  published: CustomArticle[],
+  drafts: CustomArticle[]
+): MergedArticleItem[] {
+  const publishedMap = new Map<string, CustomArticle>();
+  for (const p of published) {
+    const norm = normalizeCustomArticle(p);
+    if (norm) publishedMap.set(norm.id, norm);
+  }
+
+  const draftMap = new Map<string, CustomArticle>();
+  for (const d of drafts) {
+    const norm = normalizeCustomArticle(d);
+    if (norm) draftMap.set(norm.id, norm);
+  }
+
+  const merged: MergedArticleItem[] = [];
+
+  for (const [id, d] of draftMap) {
+    const isOverride = publishedMap.has(id);
+    merged.push({
+      ...d,
+      source: isOverride ? 'edited-draft' : 'draft',
+    });
+  }
+
+  for (const [id, p] of publishedMap) {
+    if (!draftMap.has(id)) {
+      merged.push({
+        ...p,
+        source: 'published',
+      });
+    }
+  }
+
+  return merged.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function buildArticlesExportPayload(
+  published: CustomArticle[],
+  drafts: CustomArticle[]
+): CustomArticlesDataset {
+  const merged = mergePublishedAndDraftArticles(published, drafts).map(
+    ({ source: _source, ...rest }) => rest
+  );
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    articles: merged,
+  };
+}
+
+export function parseImportedArticlesJson(rawJson: string): CustomArticle[] {
+  const parsed = JSON.parse(rawJson) as unknown;
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).articles)
+      ? ((parsed as Record<string, unknown>).articles as unknown[])
+      : [];
+  return arr
+    .map(normalizeCustomArticle)
+    .filter((a): a is CustomArticle => a !== null);
+}

@@ -1,0 +1,475 @@
+import { AlertTriangle, BookOpen, ScrollText } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useApp } from '../../context/AppContext';
+import {
+  extractQuranSurahsFromBlocks,
+  hasHadithRefs,
+  parseArticleContent,
+} from '../../lib/articleShortcodes';
+import { getHadeethEncFull, getNawawi40, getSurah } from '../../lib/dataLoader';
+import type { HadithItem, SurahPayload } from '../../types/models';
+
+interface ArticleContentRendererProps {
+  content: string;
+  thaiFontSize: number;
+  arabicFontSize: number;
+  interactive?: boolean;
+}
+
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-[var(--text-primary)]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+export function ArticleContentRenderer({
+  content,
+  thaiFontSize,
+  arabicFontSize,
+  interactive = true,
+}: ArticleContentRendererProps) {
+  const { surahsIndex, jumpToReader, jumpToHadith } = useApp();
+
+  const blocks = useMemo(() => parseArticleContent(content), [content]);
+  const referencedSurahs = useMemo(() => extractQuranSurahsFromBlocks(blocks), [blocks]);
+  const hadithNeed = useMemo(() => hasHadithRefs(blocks), [blocks]);
+
+  const [surahMap, setSurahMap] = useState<Map<number, SurahPayload>>(() => new Map());
+  const [loadingSurahs, setLoadingSurahs] = useState<Set<number>>(() => new Set());
+
+  const [nawawiItems, setNawawiItems] = useState<HadithItem[] | null>(null);
+  const [hadeethEncItems, setHadeethEncItems] = useState<HadithItem[] | null>(null);
+  const [loadingNawawi, setLoadingNawawi] = useState(false);
+  const [loadingHadeethEnc, setLoadingHadeethEnc] = useState(false);
+
+  const surahMetaMap = useMemo(() => {
+    const map = new Map<number, (typeof surahsIndex)[number]>();
+    for (const s of surahsIndex) map.set(s.number, s);
+    return map;
+  }, [surahsIndex]);
+
+  useEffect(() => {
+    const missing = referencedSurahs.filter((s) => !surahMap.has(s));
+    if (missing.length === 0) return;
+
+    let active = true;
+    setLoadingSurahs((prev) => {
+      const next = new Set(prev);
+      for (const s of missing) next.add(s);
+      return next;
+    });
+
+    Promise.all(
+      missing.map(async (s) => {
+        try {
+          const payload = await getSurah(s);
+          return { s, payload };
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (!active) return;
+      setSurahMap((prev) => {
+        const next = new Map(prev);
+        for (const r of results) {
+          if (r) next.set(r.s, r.payload);
+        }
+        return next;
+      });
+      setLoadingSurahs((prev) => {
+        const next = new Set(prev);
+        for (const s of missing) next.delete(s);
+        return next;
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [referencedSurahs, surahMap]);
+
+  useEffect(() => {
+    if (!hadithNeed.nawawi40 || nawawiItems !== null) return;
+    let active = true;
+    setLoadingNawawi(true);
+    getNawawi40()
+      .then((items) => {
+        if (!active) return;
+        setNawawiItems(items);
+        setLoadingNawawi(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setNawawiItems([]);
+        setLoadingNawawi(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [hadithNeed.nawawi40, nawawiItems]);
+
+  useEffect(() => {
+    if (!hadithNeed.hadeethenc || hadeethEncItems !== null) return;
+    let active = true;
+    setLoadingHadeethEnc(true);
+    getHadeethEncFull()
+      .then((items) => {
+        if (!active) return;
+        setHadeethEncItems(items);
+        setLoadingHadeethEnc(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setHadeethEncItems([]);
+        setLoadingHadeethEnc(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [hadithNeed.hadeethenc, hadeethEncItems]);
+
+  const nawawiMap = useMemo(() => {
+    const map = new Map<string, HadithItem>();
+    for (const item of nawawiItems ?? []) {
+      map.set(item.id, item);
+      map.set(String(item.number), item);
+    }
+    return map;
+  }, [nawawiItems]);
+
+  const hadeethEncMap = useMemo(() => {
+    const map = new Map<string, HadithItem>();
+    for (const item of hadeethEncItems ?? []) {
+      map.set(item.id, item);
+      map.set(String(item.number), item);
+    }
+    return map;
+  }, [hadeethEncItems]);
+
+  const effectiveThaiSize = Math.max(15, thaiFontSize);
+  const effectiveArabicSize = Math.max(22, Math.min(40, arabicFontSize));
+
+  if (blocks.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-6 text-center text-xs sm:text-sm text-[var(--text-muted)]">
+        ยังไม่มีเนื้อหาบทความ — พิมพ์เนื้อหาหรือกดปุ่ม “แทรกอายะฮ์ / ฮะดีษ” เพื่อเริ่มต้น
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {blocks.map((block, idx) => {
+        if (block.type === 'heading') {
+          if (block.level === 2) {
+            return (
+              <h3
+                key={idx}
+                className="font-thai m-0 pt-2 text-lg sm:text-xl font-bold leading-snug text-[var(--accent-text)]"
+              >
+                {block.text}
+              </h3>
+            );
+          }
+          return (
+            <h4
+              key={idx}
+              className="font-thai m-0 pt-1 font-bold leading-snug text-[var(--text-primary)]"
+              style={{ fontSize: `${effectiveThaiSize + 2}px` }}
+            >
+              {block.text}
+            </h4>
+          );
+        }
+
+        if (block.type === 'list-item') {
+          return (
+            <div
+              key={idx}
+              className="font-thai flex items-start gap-2.5 pl-2 leading-relaxed text-[var(--text-primary)]"
+              style={{ fontSize: `${effectiveThaiSize}px` }}
+            >
+              <span className="mt-0.5 shrink-0 font-bold text-[var(--accent)]">•</span>
+              <span className="whitespace-pre-line">{renderInlineBold(block.text)}</span>
+            </div>
+          );
+        }
+
+        if (block.type === 'quote') {
+          return (
+            <blockquote
+              key={idx}
+              className="font-thai m-0 rounded-r-xl border-l-4 border-[var(--gold)] bg-[var(--gold-soft)]/35 px-4 py-2.5 leading-relaxed text-[var(--text-primary)] whitespace-pre-line"
+              style={{ fontSize: `${effectiveThaiSize}px` }}
+            >
+              {renderInlineBold(block.text)}
+            </blockquote>
+          );
+        }
+
+        if (block.type === 'image') {
+          return (
+            <figure
+              key={idx}
+              className="m-0 overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2 sm:p-3 text-center"
+            >
+              <img
+                src={block.src}
+                alt={block.alt ?? 'ภาพประกอบบทความ'}
+                className="mx-auto max-h-[480px] w-auto max-w-full rounded-xl object-contain"
+                loading="lazy"
+              />
+              {block.alt && (
+                <figcaption className="font-thai mt-2 text-xs text-[var(--text-muted)]">
+                  {block.alt}
+                </figcaption>
+              )}
+            </figure>
+          );
+        }
+
+        if (block.type === 'quran-ref') {
+          const payload = surahMap.get(block.surah);
+          const meta = surahMetaMap.get(block.surah) ?? payload?.metadata;
+          const isLoading = loadingSurahs.has(block.surah) && !payload;
+          const refLabel =
+            block.fromAyah === block.toAyah
+              ? `${block.surah}:${block.fromAyah}`
+              : `${block.surah}:${block.fromAyah}–${block.toAyah}`;
+
+          if (isLoading) {
+            return (
+              <div
+                key={idx}
+                className="rounded-2xl border border-[var(--gold)]/40 bg-[var(--bg-elevated)] p-4 text-xs text-[var(--text-muted)]"
+              >
+                กำลังโหลดอายะฮ์อัลกุรอาน ({refLabel})...
+              </div>
+            );
+          }
+
+          const ayahs =
+            payload?.ayahs.filter(
+              (a) => a.number >= block.fromAyah && a.number <= block.toAyah
+            ) ?? [];
+          const expectedCount = block.toAyah - block.fromAyah + 1;
+          const hasMissing =
+            !payload || ayahs.length === 0 || ayahs.length < expectedCount;
+
+          if (ayahs.length === 0) {
+            return (
+              <div
+                key={idx}
+                className="flex items-start gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/10 p-4 text-xs sm:text-sm text-[var(--text-primary)]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <div>
+                  <div className="font-bold">
+                    ไม่พบอายะฮ์ที่ {block.fromAyah}
+                    {block.toAyah > block.fromAyah ? `–${block.toAyah}` : ''} ในซูเราะฮ์ที่{' '}
+                    {block.surah}
+                    {meta ? ` (${meta.nameTh})` : ''}
+                  </div>
+                  <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    แท็กอ้างอิง: <code>{block.raw}</code>
+                    {meta ? ` — ซูเราะฮ์นี้มีทั้งหมด ${meta.ayahCount} อายะฮ์` : ''}
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={idx}
+              className="rounded-2xl border border-[var(--gold)]/45 bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--text-primary)]">
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--gold)]" />
+                    ซูเราะฮ์{meta?.nameTh ?? `ที่ ${block.surah}`} ({refLabel})
+                  </span>
+                  {meta?.nameAr && (
+                    <span className="font-arabic text-base text-[var(--text-secondary)]">
+                      {meta.nameAr}
+                    </span>
+                  )}
+                </div>
+
+                {interactive && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToReader(block.surah, block.fromAyah)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+                  >
+                    เปิดในอัลกุรอาน →
+                  </button>
+                )}
+              </div>
+
+              {hasMissing && (
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    ช่วง {refLabel} เกินจำนวนอายะฮ์ทั้งหมดของซูเราะฮ์ ({meta?.ayahCount ?? '?'} อายะฮ์)
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-4">
+                {ayahs.map((ayah) => (
+                  <div key={ayah.number} className="space-y-2">
+                    <div
+                      dir="rtl"
+                      className="font-arabic text-right text-[var(--text-primary)] leading-[2.15]"
+                      style={{ fontSize: `${effectiveArabicSize}px` }}
+                    >
+                      {ayah.arabic}{' '}
+                      <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-full border border-[var(--gold)]/60 bg-[var(--gold-soft)]/60 px-1.5 text-xs font-bold tabular-nums text-[var(--text-primary)] align-middle">
+                        {ayah.number}
+                      </span>
+                    </div>
+                    <p
+                      className="font-thai m-0 leading-relaxed text-[var(--text-secondary)]"
+                      style={{ fontSize: `${effectiveThaiSize}px` }}
+                    >
+                      <span className="mr-1.5 font-bold tabular-nums text-[var(--accent-text)]">
+                        [{block.surah}:{ayah.number}]
+                      </span>
+                      {ayah.translations.th_kfgqpc || ayah.translations.th_rowwad}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        }
+
+        if (block.type === 'hadith-ref') {
+          const isLoading =
+            block.collection === 'nawawi40' ? loadingNawawi && !nawawiItems : loadingHadeethEnc && !hadeethEncItems;
+          const item =
+            block.collection === 'nawawi40'
+              ? nawawiMap.get(block.id)
+              : hadeethEncMap.get(block.id);
+
+          if (isLoading) {
+            return (
+              <div
+                key={idx}
+                className="rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-elevated)] p-4 text-xs text-[var(--text-muted)]"
+              >
+                กำลังโหลดข้อมูลฮะดีษ ({block.raw})...
+              </div>
+            );
+          }
+
+          if (!item) {
+            return (
+              <div
+                key={idx}
+                className="flex items-start gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/10 p-4 text-xs sm:text-sm text-[var(--text-primary)]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <div>
+                  <div className="font-bold">ไม่พบข้อมูลฮะดีษที่อ้างอิง</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    แท็กอ้างอิง: <code>{block.raw}</code>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          const colLabel =
+            item.collection === 'nawawi40'
+              ? `อัล-อัรบะอูน อัน-นะวะวีย์ • ข้อที่ ${item.number}`
+              : `สารานุกรมฮะดีษ • #${item.id}`;
+
+          return (
+            <div
+              key={idx}
+              className="rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--accent-text)]">
+                    <ScrollText className="h-3.5 w-3.5" />
+                    {colLabel}
+                  </span>
+                  {item.gradeTh && (
+                    <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                      {item.gradeTh}
+                    </span>
+                  )}
+                </div>
+
+                {interactive && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToHadith(item.collection, item.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+                  >
+                    เปิดในหมวดฮะดีษ →
+                  </button>
+                )}
+              </div>
+
+              {item.titleTh && (
+                <div className="font-thai text-sm sm:text-base font-bold text-[var(--text-primary)]">
+                  {item.titleTh}
+                </div>
+              )}
+
+              {item.arabic && (
+                <div
+                  dir="rtl"
+                  className="font-hadith rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)]/80 px-4 py-3 text-right text-[var(--text-primary)]"
+                  style={{ fontSize: `${Math.max(20, effectiveArabicSize - 2)}px` }}
+                >
+                  {item.arabic}
+                </div>
+              )}
+
+              {item.thaiText && (
+                <p
+                  className="font-thai m-0 leading-relaxed whitespace-pre-line text-[var(--text-secondary)]"
+                  style={{ fontSize: `${effectiveThaiSize}px` }}
+                >
+                  {item.thaiText}
+                </p>
+              )}
+
+              {item.takhrijTh && (
+                <div className="font-thai text-xs text-[var(--text-muted)]">
+                  อ้างอิง: {item.takhrijTh}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <p
+            key={idx}
+            className="font-thai m-0 leading-relaxed whitespace-pre-line text-[var(--text-primary)]"
+            style={{ fontSize: `${effectiveThaiSize}px` }}
+          >
+            {renderInlineBold(block.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
