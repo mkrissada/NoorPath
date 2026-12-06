@@ -1,14 +1,21 @@
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   BookOpen,
   Check,
   Download,
+  ExternalLink,
   Eye,
   FilePlus2,
+  History,
   ImagePlus,
   Info,
   PenLine,
+  Replace,
   Save,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -25,9 +32,12 @@ import {
   upsertDraftArticle,
   type MergedArticleItem,
 } from '../../lib/articles';
+import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import type { CustomArticle } from '../../types/models';
 import { ArticleContentRenderer } from './ArticleContentRenderer';
+import { FindReplaceBar } from './FindReplaceBar';
 import { InsertReferenceModal } from './InsertReferenceModal';
+import { SpecialSymbolsBar } from './SpecialSymbolsBar';
 
 interface ArticleStudioViewProps {
   publishedArticles: CustomArticle[];
@@ -46,48 +56,6 @@ const CATEGORY_PRESETS = [
   'มารยาทอิสลาม',
 ];
 
-async function compressImageFileToDataUrl(
-  file: File,
-  maxWidth = 1200,
-  quality = 0.82
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
-    reader.onload = () => {
-      const dataUrl = String(reader.result ?? '');
-      if (typeof Image === 'undefined' || typeof document === 'undefined') {
-        resolve(dataUrl);
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => resolve(dataUrl);
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        try {
-          resolve(canvas.toDataURL(mime, quality));
-        } catch {
-          resolve(dataUrl);
-        }
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 export function ArticleStudioView({
   publishedArticles,
   drafts,
@@ -97,17 +65,24 @@ export function ArticleStudioView({
 }: ArticleStudioViewProps) {
   const { settings } = useApp();
 
-  const [formArticle, setFormArticle] = useState<CustomArticle>(() =>
-    initialEditArticle
-      ? { ...initialEditArticle }
-      : drafts[0]
-        ? { ...drafts[0] }
-        : createNewDraftArticle()
-  );
+  const [formArticle, setFormArticle] = useState<CustomArticle>(() => {
+    if (initialEditArticle) {
+      const isPublished = publishedArticles.some((p) => p.id === initialEditArticle.id);
+      return {
+        ...initialEditArticle,
+        originalContent:
+          initialEditArticle.originalContent ??
+          (isPublished ? initialEditArticle.content : undefined),
+      };
+    }
+    return drafts[0] ? { ...drafts[0] } : createNewDraftArticle();
+  });
 
   const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [refModalOpen, setRefModalOpen] = useState(false);
   const [imagePanelOpen, setImagePanelOpen] = useState(false);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [symbolsPanelOpen, setSymbolsPanelOpen] = useState(false);
   const [inlineImgSrc, setInlineImgSrc] = useState('');
   const [inlineImgCaption, setInlineImgCaption] = useState('');
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
@@ -148,6 +123,30 @@ export function ArticleStudioView({
     });
   };
 
+  const wrapSelectionWithAlign = (align: 'left' | 'center' | 'right') => {
+    const ta = textareaRef.current;
+    const openTag = `\n[[align:${align}]]\n`;
+    const closeTag = `\n[[/align]]\n`;
+    if (!ta) {
+      insertAtCursor(`${openTag}ข้อความ${closeTag}`);
+      return;
+    }
+    const start = ta.selectionStart ?? formArticle.content.length;
+    const end = ta.selectionEnd ?? formArticle.content.length;
+    const selected = formArticle.content.slice(start, end);
+    const body = selected || 'ข้อความ';
+    const snippet = `${openTag}${body}${closeTag}`;
+    const nextContent =
+      formArticle.content.slice(0, start) + snippet + formArticle.content.slice(end);
+    setFormArticle((prev) => ({ ...prev, content: nextContent }));
+    const cursorStart = start + openTag.length;
+    const cursorEnd = cursorStart + body.length;
+    window.requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(cursorStart, cursorEnd);
+    });
+  };
+
   const handleSaveDraft = () => {
     setStatusError(null);
     if (!formArticle.title.trim() && !formArticle.content.trim()) {
@@ -171,8 +170,12 @@ export function ArticleStudioView({
   const handleSelectArticle = (item: MergedArticleItem) => {
     setStatusError(null);
     setSaveFeedback(null);
-    const { source: _source, ...rest } = item;
-    setFormArticle({ ...rest });
+    const { source, ...rest } = item;
+    setFormArticle({
+      ...rest,
+      originalContent:
+        rest.originalContent ?? (source === 'published' ? rest.content : undefined),
+    });
   };
 
   const handleDeleteDraft = (id: string, e: React.MouseEvent) => {
@@ -609,6 +612,76 @@ export function ArticleStudioView({
                 />
               )}
             </div>
+            {/* Original Source Attribution & Revision Note */}
+            <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/75 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--text-primary)]">
+                  แหล่งที่มาต้นฉบับ &amp; หมายเหตุการแก้ไข (ถ้ามีหลายแหล่ง)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!formArticle.content.trim()) return;
+                    setFormArticle((prev) => ({
+                      ...prev,
+                      originalContent: prev.content,
+                    }));
+                    setSaveFeedback('บันทึกเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิงแล้ว');
+                    window.setTimeout(() => setSaveFeedback(null), 2500);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                >
+                  <History className="h-3 w-3" />
+                  <span>เก็บเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิง</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={formArticle.sourceName ?? ''}
+                  onChange={(e) =>
+                    setFormArticle((prev) => ({ ...prev, sourceName: e.target.value }))
+                  }
+                  placeholder="ชื่อแหล่งที่มาต้นฉบับ (เช่น เว็บไซต์/หนังสือ)..."
+                  className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <input
+                  type="url"
+                  value={formArticle.sourceUrl ?? ''}
+                  onChange={(e) =>
+                    setFormArticle((prev) => ({ ...prev, sourceUrl: e.target.value }))
+                  }
+                  placeholder="ลิงก์ต้นฉบับ (https://...)"
+                  className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <input
+                type="text"
+                value={formArticle.editedNote ?? ''}
+                onChange={(e) =>
+                  setFormArticle((prev) => ({ ...prev, editedNote: e.target.value }))
+                }
+                placeholder="หมายเหตุการแก้ไขคำผิด / ปรับคำสะกด / แทรกอายะฮ์เพิ่มเติม..."
+                className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              />
+
+              {formArticle.originalContent && (
+                <div className="flex items-center justify-between text-[11px] text-[var(--accent-text)]">
+                  <span>✓ เก็บต้นฉบับเดิมไว้เปรียบเทียบในหน้าอ่านแล้ว</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormArticle((prev) => ({ ...prev, originalContent: undefined }))
+                    }
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)] hover:underline"
+                  >
+                    ล้างต้นฉบับอ้างอิง
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Editor Toolbar */}
@@ -634,6 +707,32 @@ export function ArticleStudioView({
               >
                 <ImagePlus className="h-3.5 w-3.5" />
                 <span>แทรกรูปภาพ</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFindReplaceOpen((v) => !v)}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  findReplaceOpen
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <Replace className="h-3.5 w-3.5" />
+                <span>ค้นหาและแทนที่</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSymbolsPanelOpen((v) => !v)}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  symbolsPanelOpen
+                    ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--gold)]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--gold)]" />
+                <span>อักขระพิเศษ ﷺ</span>
               </button>
 
               <button
@@ -664,6 +763,47 @@ export function ArticleStudioView({
               >
                 &gt; อ้างอิง
               </button>
+              <button
+                type="button"
+                onClick={() => insertAtCursor('\n[[ar]]\nالنص العربي\n[[/ar]]\n')}
+                className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
+              >
+                [[ar]] อาหรับ
+              </button>
+
+              <div
+                className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5"
+                role="group"
+                aria-label="จัดตำแหน่งข้อความ"
+              >
+                <button
+                  type="button"
+                  onClick={() => wrapSelectionWithAlign('left')}
+                  title="จัดชิดซ้าย"
+                  aria-label="จัดชิดซ้าย"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <AlignLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => wrapSelectionWithAlign('center')}
+                  title="จัดกึ่งกลาง"
+                  aria-label="จัดกึ่งกลาง"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <AlignCenter className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => wrapSelectionWithAlign('right')}
+                  title="จัดชิดขวา"
+                  aria-label="จัดชิดขวา"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <AlignRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Inline Image Insert Panel */}
@@ -723,6 +863,27 @@ export function ArticleStudioView({
               </div>
             )}
 
+            {findReplaceOpen && (
+              <FindReplaceBar
+                text={formArticle.content}
+                onChangeText={(next) =>
+                  setFormArticle((prev) => ({ ...prev, content: next }))
+                }
+                onClose={() => setFindReplaceOpen(false)}
+                onReplaced={(summary) => {
+                  setSaveFeedback(summary);
+                  window.setTimeout(() => setSaveFeedback(null), 3500);
+                }}
+              />
+            )}
+
+            {symbolsPanelOpen && (
+              <SpecialSymbolsBar
+                onInsert={(snippet) => insertAtCursor(snippet)}
+                onClose={() => setSymbolsPanelOpen(false)}
+              />
+            )}
+
             <textarea
               ref={textareaRef}
               value={formArticle.content}
@@ -738,6 +899,7 @@ export function ArticleStudioView({
               <strong className="text-[var(--text-secondary)]">รูปแบบแท็กที่รองรับ:</strong>{' '}
               <code>[[q:12:1]]</code> (อายะฮ์เดียว), <code>[[q:12:1-5]]</code> (ช่วงอายะฮ์),{' '}
               <code>[[h:nawawi40:1]]</code> (นะวะวีย์), <code>[[h:hadeethenc:66304]]</code> (HadeethEnc),{' '}
+              <code>[[ar]]...[[/ar]]</code> (ข้อความอาหรับ),{' '}
               <code>![คำอธิบาย](ลิงก์รูป)</code>, <code>## หัวข้อ</code>, <code>**ตัวหนา**</code>
             </div>
           </div>
@@ -788,6 +950,34 @@ export function ArticleStudioView({
                 <p className="font-thai m-0 text-sm text-[var(--text-secondary)]">
                   {formArticle.subtitle}
                 </p>
+              )}
+
+              {(formArticle.sourceName?.trim() ||
+                formArticle.sourceUrl?.trim() ||
+                formArticle.editedNote?.trim()) && (
+                <div className="mt-2 rounded-xl border border-[var(--gold)]/40 bg-[var(--gold-soft)]/35 px-3 py-2 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      แหล่งที่มาต้นฉบับ: {formArticle.sourceName?.trim() || 'ระบุไว้ในลิงก์'}
+                    </span>
+                    {formArticle.sourceUrl?.trim() && (
+                      <a
+                        href={formArticle.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>เปิดต้นฉบับ</span>
+                      </a>
+                    )}
+                  </div>
+                  {formArticle.editedNote?.trim() && (
+                    <div className="text-[var(--text-secondary)]">
+                      หมายเหตุการแก้ไข: {formArticle.editedNote}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 

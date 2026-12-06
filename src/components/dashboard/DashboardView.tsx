@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   Award,
   BookCheck,
   BookOpen,
@@ -11,6 +12,7 @@ import {
   Flame,
   HandHeart,
   Moon,
+  Newspaper,
   NotebookPen,
   RefreshCw,
   RotateCcw,
@@ -23,10 +25,19 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
+  loadDraftArticles,
+  mergePublishedAndDraftArticles,
+} from '../../lib/articles';
+import {
   computeAthkarDashboardStats,
   loadAthkarStats,
 } from '../../lib/athkarStats';
-import { computeAwammStats, formatDurationTh } from '../../lib/awammStats';
+import {
+  AWAMM_CATEGORY_META,
+  computeAwammStats,
+  formatDurationTh,
+  getEffectiveAwammMinutes,
+} from '../../lib/awammStats';
 import { getBookmarkAyahs } from '../../lib/bookmarks';
 import { buildUnified14DaySeries } from '../../lib/dashboardCalendar';
 import {
@@ -35,6 +46,8 @@ import {
   getCustomHadiths,
   getHadeethEncIndex,
   getNawawi40,
+  getPublishedArticles,
+  getTafsirIbnKathirTh,
 } from '../../lib/dataLoader';
 import { computeDonationSummary, formatBaht } from '../../lib/donationStats';
 import { loadHadithReadCounts } from '../../lib/hadithOrdering';
@@ -42,8 +55,10 @@ import { getHadithPartStatuses } from '../../lib/hadithParts';
 import { computeContentStats, computePersonalStats } from '../../lib/stats';
 import type {
   AthkarDataset,
+  CustomArticle,
   HadeethEncIndexItem,
   HadithItem,
+  TafsirIbnKathirDataset,
 } from '../../types/models';
 import {
   ActivityCalendarCard,
@@ -55,7 +70,7 @@ import {
 } from './DashboardCharts';
 import { DashboardGlobalSearch } from './DashboardGlobalSearch';
 
-type DashboardSegment = 'overview' | 'quran' | 'hadith' | 'athkar';
+type DashboardSegment = 'overview' | 'quran' | 'hadith' | 'athkar' | 'awamm' | 'articles';
 
 type SurahGridFilter =
   | 'all'
@@ -118,6 +133,42 @@ export function DashboardView() {
   const [surahFilter, setSurahFilter] = useState<SurahGridFilter>('all');
   const [nawawiFilter, setNawawiFilter] = useState<NawawiGridFilter>('all');
   const [confirmKhatm, setConfirmKhatm] = useState(false);
+  const [tafsirDataset, setTafsirDataset] = useState<TafsirIbnKathirDataset | null>(null);
+  const [publishedArticles, setPublishedArticles] = useState<CustomArticle[]>([]);
+  const [draftArticles, setDraftArticles] = useState<CustomArticle[]>(() => loadDraftArticles());
+  const [articlesLoaded, setArticlesLoaded] = useState(false);
+
+  useEffect(() => {
+    if (segment !== 'articles') return;
+    setDraftArticles(loadDraftArticles());
+    if (articlesLoaded) return;
+    let active = true;
+    Promise.all([
+      getTafsirIbnKathirTh().catch(() => null),
+      getPublishedArticles().catch(() => []),
+    ]).then(([tafsir, published]) => {
+      if (!active) return;
+      setTafsirDataset(tafsir);
+      setPublishedArticles(published);
+      setArticlesLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [segment, articlesLoaded]);
+
+  const mergedArticles = useMemo(
+    () => mergePublishedAndDraftArticles(publishedArticles, draftArticles),
+    [publishedArticles, draftArticles]
+  );
+
+  const recentAwammEntries = useMemo(
+    () =>
+      [...awammEntries]
+        .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt - a.updatedAt)
+        .slice(0, 6),
+    [awammEntries]
+  );
 
   useEffect(() => {
     let active = true;
@@ -408,16 +459,18 @@ export function DashboardView() {
       {/* Top Segmented Control + Compact Sync Pill */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
-          className="inline-flex w-full sm:w-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-card)]"
+          className="inline-flex w-full sm:w-auto max-w-full overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-card)]"
           role="tablist"
-          aria-label="มุมมองสถิติ"
+          aria-label="Dashboard sections"
         >
           {(
             [
-              { id: 'overview', label: 'ภาพรวม' },
-              { id: 'quran', label: 'อัลกุรอาน' },
-              { id: 'hadith', label: 'ฮะดีษ' },
-              { id: 'athkar', label: 'อัซการ' },
+              { id: 'overview', label: 'Overview' },
+              { id: 'quran', label: 'Quran' },
+              { id: 'hadith', label: 'Hadith' },
+              { id: 'athkar', label: 'Azkar' },
+              { id: 'awamm', label: 'Awamm+' },
+              { id: 'articles', label: 'Articles' },
             ] as const
           ).map((tab) => {
             const active = segment === tab.id;
@@ -428,7 +481,7 @@ export function DashboardView() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSegment(tab.id)}
-                className={`flex-1 sm:flex-initial min-h-[40px] rounded-xl px-4 py-1.5 text-xs sm:text-sm font-semibold transition-colors ${
+                className={`shrink-0 whitespace-nowrap min-h-[40px] rounded-xl px-3 sm:px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors ${
                   active
                     ? 'bg-[var(--accent)] text-white shadow-sm'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -2104,6 +2157,291 @@ export function DashboardView() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== AWAMM+ SEGMENT ==================== */}
+      {segment === 'awamm' && (
+        <section className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">บันทึกการเรียนรู้สะสม</div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--text-primary)]">
+                {awammStats.totalEntries} ครั้ง
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                เวลารวม {formatDurationTh(awammStats.totalMinutes)}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">กิจกรรมเดือนนี้</div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--accent-text)]">
+                {awammStats.thisMonthCount} ครั้ง
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                {awammStats.monthDelta >= 0
+                  ? `+${awammStats.monthDelta} เทียบเดือนก่อน`
+                  : `${awammStats.monthDelta} เทียบเดือนก่อน`}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">การบริจาค &amp; ออมเป้าหมาย</div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--text-primary)]">
+                {formatBaht(donationSummary.grandTotalCombined)}
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                เดือนนี้ {formatBaht(thisMonthDonationTotal)}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] flex flex-col justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">ทางลัด Awamm+</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => jumpToAwamm()}
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                >
+                  เปิดหน้า Awamm+
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpToAwamm('donations')}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                >
+                  การบริจาค
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <AwammVisualCard
+              awammStats={awammStats}
+              onOpenAwamm={() => setActiveTab('awamm')}
+            />
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <NotebookPen className="h-4 w-4 text-sky-500" />
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    บันทึกล่าสุดใน Awamm+
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => jumpToAwamm()}
+                  className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                >
+                  ดูทั้งหมด →
+                </button>
+              </div>
+
+              {recentAwammEntries.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-color)] p-6 text-center text-xs text-[var(--text-muted)]">
+                  ยังไม่มีบันทึกใน Awamm+
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {recentAwammEntries.map((entry) => {
+                    const catMeta = AWAMM_CATEGORY_META.find((c) => c.id === entry.category);
+                    const mins = getEffectiveAwammMinutes(entry);
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => jumpToAwamm()}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left transition-colors hover:border-[var(--accent)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-[var(--text-primary)]">
+                            {entry.title}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                            <span>{catMeta?.shortLabel ?? entry.category}</span>
+                            <span>•</span>
+                            <span className="tabular-nums">{entry.date}</span>
+                          </div>
+                        </div>
+                        {mins > 0 && (
+                          <span className="shrink-0 rounded-lg bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-600 dark:text-sky-300 tabular-nums">
+                            {formatDurationTh(mins)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== ARTICLES SEGMENT ==================== */}
+      {segment === 'articles' && (
+        <section className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">บทความทั้งหมด</div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--text-primary)]">
+                {1 + mergedArticles.length} หมวดบทความ
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                ตัฟซีร อิบนุกะษีร + บทความเพิ่มเติม
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">
+                ความคืบหน้าตัฟซีร อิบนุกะษีร
+              </div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--accent-text)]">
+                {tafsirDataset?.coverage.coveredSurahs.length ?? 2}/114 ซูเราะฮ์
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                ครอบคลุม {(tafsirDataset?.coverage.totalCoveredAyahs ?? 130).toLocaleString()} อายะฮ์
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-1">
+              <div className="text-xs font-semibold text-[var(--text-muted)]">
+                บทความที่เขียนเอง &amp; ฉบับร่าง
+              </div>
+              <div className="text-2xl font-bold tabular-nums text-[var(--text-primary)]">
+                {mergedArticles.length} บทความ
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                เผยแพร่ {publishedArticles.length} • ฉบับร่าง {draftArticles.length}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            {/* Featured Article 1: Tafsir Ibn Kathir */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--text-primary)]">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--gold)]" />
+                    บทความที่ 1
+                  </span>
+                  <span className="text-xs font-semibold tabular-nums text-[var(--accent-text)]">
+                    {tafsirDataset?.coverage.coveredSurahs.length ?? 2}/114 ซูเราะฮ์
+                  </span>
+                </div>
+
+                <div>
+                  <h3 className="m-0 text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                    ตัฟซีร อิบนุกะษีร (تفسير القرآن العظيم)
+                  </h3>
+                  <p className="font-thai mt-1 mb-0 text-xs sm:text-sm text-[var(--text-secondary)]">
+                    รวมบทนำ ซูเราะฮ์อัล-ฟาติฮะฮ์ และตัฟซีรรายซูเราะฮ์พร้อมแหล่งอ้างอิงและเครื่องมือแก้ไข
+                  </p>
+                </div>
+
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)]"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        ((tafsirDataset?.coverage.coveredSurahs.length ?? 2) / 114) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end border-t border-[var(--border-color)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => jumpToTafsir()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+                >
+                  เปิดอ่านตัฟซีร อิบนุกะษีร
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Custom & Draft Articles List */}
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Newspaper className="h-4 w-4 text-[var(--accent)]" />
+                    <h3 className="m-0 text-sm font-bold text-[var(--text-primary)]">
+                      บทความเพิ่มเติม &amp; ฉบับร่าง
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tafsir')}
+                    className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    ไปหน้าบทความ →
+                  </button>
+                </div>
+
+                {mergedArticles.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--border-color)] p-6 text-center text-xs text-[var(--text-muted)]">
+                    ยังไม่มีบทความเพิ่มเติม — กดเข้า Studio เพื่อสร้างบทความใหม่ได้เลย
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {mergedArticles.slice(0, 5).map((art) => {
+                      const isDraft = art.source === 'draft' || art.source === 'edited-draft';
+                      return (
+                        <button
+                          key={art.id}
+                          type="button"
+                          onClick={() => setActiveTab('tafsir')}
+                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left transition-colors hover:border-[var(--accent)]"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-bold text-[var(--text-primary)]">
+                              {art.title}
+                            </div>
+                            {art.category && (
+                              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                {art.category}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              isDraft
+                                ? 'bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                                : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            }`}
+                          >
+                            {isDraft ? 'ฉบับร่าง' : 'เผยแพร่'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end border-t border-[var(--border-color)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('tafsir')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-4 py-2 text-xs font-bold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                >
+                  เปิดหมวดบทความ / Studio
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </section>

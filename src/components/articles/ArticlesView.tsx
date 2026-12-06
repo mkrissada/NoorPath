@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpenText,
+  ExternalLink,
   Newspaper,
   PenLine,
   Sparkles,
@@ -38,6 +39,11 @@ export function ArticlesView() {
   const [tafsirDataset, setTafsirDataset] = useState<TafsirIbnKathirDataset | null>(null);
   const [publishedArticles, setPublishedArticles] = useState<CustomArticle[]>([]);
   const [drafts, setDrafts] = useState<CustomArticle[]>(() => loadDraftArticles());
+  const [showOriginal, setShowOriginal] = useState(false);
+
+  useEffect(() => {
+    setShowOriginal(false);
+  }, [viewMode]);
 
   useEffect(() => {
     if (tafsirTarget && Date.now() - tafsirTarget.nonce < 3000) {
@@ -194,10 +200,74 @@ export function ArticlesView() {
                 {activeArticle.subtitle}
               </p>
             )}
+
+            {(activeArticle.sourceName ||
+              activeArticle.sourceUrl ||
+              activeArticle.editedNote ||
+              activeArticle.originalContent) && (
+              <div className="mt-2 rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/35 px-3.5 py-2.5 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-[var(--text-primary)]">
+                      แหล่งที่มาต้นฉบับ: {activeArticle.sourceName || 'ต้นฉบับอ้างอิง'}
+                    </span>
+                    {activeArticle.sourceUrl && (
+                      <a
+                        href={activeArticle.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>เปิดต้นฉบับ</span>
+                      </a>
+                    )}
+                  </div>
+
+                  {activeArticle.originalContent &&
+                    activeArticle.originalContent !== activeArticle.content && (
+                      <div className="inline-flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setShowOriginal(false)}
+                          className={`rounded-md px-2 py-0.5 transition-colors ${
+                            !showOriginal
+                              ? 'bg-[var(--accent)] text-white'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          ฉบับที่ปรับปรุง
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowOriginal(true)}
+                          className={`rounded-md px-2 py-0.5 transition-colors ${
+                            showOriginal
+                              ? 'bg-[var(--gold)] text-white'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          ดูต้นฉบับเดิม
+                        </button>
+                      </div>
+                    )}
+                </div>
+
+                {activeArticle.editedNote && (
+                  <div className="text-[var(--text-secondary)]">
+                    หมายเหตุการแก้ไข: {activeArticle.editedNote}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <ArticleContentRenderer
-            content={activeArticle.content}
+            content={
+              showOriginal && activeArticle.originalContent
+                ? activeArticle.originalContent
+                : activeArticle.content
+            }
             thaiFontSize={settings.thaiFontSize}
             arabicFontSize={settings.arabicFontSize}
             interactive

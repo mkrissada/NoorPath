@@ -24,6 +24,8 @@ import type {
   SurahMeta,
   SurahPayload,
   TafsirIbnKathirDataset,
+  TafsirItemOverride,
+  TafsirOverridesFile,
 } from '../types/models.ts';
 
 const BASE = import.meta.env.BASE_URL || './';
@@ -42,6 +44,7 @@ let hadeethEncErrataCache: HadithErrataEntry[] | null = null;
 let customHadithsCache: HadithItem[] | null = null;
 let athkarCache: AthkarDataset | null = null;
 let tafsirIbnKathirThCache: TafsirIbnKathirDataset | null = null;
+let tafsirOverridesCache: Record<string, TafsirItemOverride> | null = null;
 let publishedArticlesCache: CustomArticle[] | null = null;
 const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
@@ -253,6 +256,20 @@ export async function getTafsirIbnKathirTh(): Promise<TafsirIbnKathirDataset> {
   if (tafsirIbnKathirThCache) return tafsirIbnKathirThCache;
   tafsirIbnKathirThCache = await fetchJson<TafsirIbnKathirDataset>('data/tafsir/ibn-kathir-th.json');
   return tafsirIbnKathirThCache;
+}
+
+export async function getTafsirOverrides(
+  forceReload = false
+): Promise<Record<string, TafsirItemOverride>> {
+  if (!forceReload && tafsirOverridesCache) return tafsirOverridesCache;
+  try {
+    const raw = await fetchJson<TafsirOverridesFile>('data/tafsir/ibn-kathir-overrides.json');
+    tafsirOverridesCache =
+      raw && raw.overrides && typeof raw.overrides === 'object' ? raw.overrides : {};
+  } catch {
+    tafsirOverridesCache = {};
+  }
+  return tafsirOverridesCache;
 }
 
 export async function getPublishedArticles(forceReload = false): Promise<CustomArticle[]> {

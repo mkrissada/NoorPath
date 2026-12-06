@@ -56,6 +56,18 @@ export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
   if (typeof obj.coverImage === 'string' && obj.coverImage.trim()) {
     article.coverImage = obj.coverImage.trim();
   }
+  if (typeof obj.sourceName === 'string' && obj.sourceName.trim()) {
+    article.sourceName = obj.sourceName.trim();
+  }
+  if (typeof obj.sourceUrl === 'string' && obj.sourceUrl.trim()) {
+    article.sourceUrl = obj.sourceUrl.trim();
+  }
+  if (typeof obj.editedNote === 'string' && obj.editedNote.trim()) {
+    article.editedNote = obj.editedNote.trim();
+  }
+  if (typeof obj.originalContent === 'string' && obj.originalContent.trim()) {
+    article.originalContent = obj.originalContent;
+  }
 
   return article;
 }
@@ -104,6 +116,10 @@ export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
     category: article.category?.trim() || undefined,
     author: article.author?.trim() || undefined,
     coverImage: article.coverImage?.trim() || undefined,
+    sourceName: article.sourceName?.trim() || undefined,
+    sourceUrl: article.sourceUrl?.trim() || undefined,
+    editedNote: article.editedNote?.trim() || undefined,
+    originalContent: article.originalContent?.trim() ? article.originalContent : undefined,
     createdAt: article.createdAt || now,
     updatedAt: now,
   };

@@ -1,19 +1,33 @@
+export type TextAlign = 'left' | 'center' | 'right';
+
 export type ArticleBlock =
   | { type: 'heading'; level: 2 | 3; text: string }
+  | { type: 'arabic'; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'list-item'; text: string }
   | { type: 'quote'; text: string }
   | { type: 'image'; src: string; alt?: string }
-  | { type: 'quran-ref'; raw: string; surah: number; fromAyah: number; toAyah: number }
+  | { type: 'aligned'; align: TextAlign; blocks: ArticleBlock[] }
+  | {
+      type: 'quran-ref';
+      raw: string;
+      surah: number;
+      fromAyah: number;
+      toAyah: number;
+      startWord?: number;
+      endWord?: number;
+      customThai?: string;
+    }
   | { type: 'hadith-ref'; raw: string; collection: 'nawawi40' | 'hadeethenc'; id: string };
 
-const QURAN_TAG_RE = /\[\[q:(\d{1,3}):(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?\]\]/gi;
+const QURAN_TAG_RE =
+  /\[\[q:(\d{1,3}):(\d{1,3})(?::(\d{1,3}):(\d{1,3})|\s*[-–]\s*(\d{1,3}))?(?:\|((?:(?!\]\]).)+))?\]\]/gi;
 const HADITH_TAG_RE = /\[\[h:(nawawi40|n|hadeethenc|he):([a-zA-Z0-9_-]+)\]\]/gi;
 const IMAGE_MD_RE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
 const IMAGE_TAG_RE = /\[\[img:([^\]|]+?)(?:\|([^\]]*))?\]\]/gi;
 
 const COMBINED_INLINE_TOKEN_RE =
-  /(\[\[q:\d{1,3}:\d{1,3}(?:\s*[-–]\s*\d{1,3})?\]\]|\[\[h:(?:nawawi40|n|hadeethenc|he):[a-zA-Z0-9_-]+\]\]|\[\[img:[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+\))/gi;
+  /(\[\[q:\d{1,3}:\d{1,3}(?::\d{1,3}:\d{1,3}|\s*[-–]\s*\d{1,3})?(?:\|(?:(?!\]\]).)+)?\]\]|\[\[h:(?:nawawi40|n|hadeethenc|he):[a-zA-Z0-9_-]+\]\]|\[\[img:[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+\))/gi;
 
 function parseQuranShortcode(raw: string): ArticleBlock | null {
   QURAN_TAG_RE.lastIndex = 0;
@@ -21,9 +35,31 @@ function parseQuranShortcode(raw: string): ArticleBlock | null {
   if (!match) return null;
   const surah = Number(match[1]);
   const a1 = Number(match[2]);
-  const a2 = match[3] ? Number(match[3]) : a1;
   if (!Number.isFinite(surah) || surah < 1 || surah > 114) return null;
-  if (!Number.isFinite(a1) || a1 < 1 || !Number.isFinite(a2) || a2 < 1) return null;
+  if (!Number.isFinite(a1) || a1 < 1) return null;
+
+  const customThai = match[6]?.trim() || undefined;
+
+  if (match[3] !== undefined && match[4] !== undefined) {
+    const startWord = Number(match[3]);
+    const endWord = Number(match[4]);
+    if (!Number.isFinite(startWord) || !Number.isFinite(endWord) || startWord < 0 || endWord <= startWord) {
+      return null;
+    }
+    return {
+      type: 'quran-ref',
+      raw: match[0],
+      surah,
+      fromAyah: a1,
+      toAyah: a1,
+      startWord,
+      endWord,
+      ...(customThai ? { customThai } : {}),
+    };
+  }
+
+  const a2 = match[5] ? Number(match[5]) : a1;
+  if (!Number.isFinite(a2) || a2 < 1) return null;
   const fromAyah = Math.min(a1, a2);
   const toAyah = Math.max(a1, a2);
   return {
@@ -32,6 +68,7 @@ function parseQuranShortcode(raw: string): ArticleBlock | null {
     surah,
     fromAyah,
     toAyah,
+    ...(customThai ? { customThai } : {}),
   };
 }
 
@@ -112,6 +149,10 @@ export function parseArticleContent(content: string): ArticleBlock[] {
   const lines = normalized.split('\n');
   const blocks: ArticleBlock[] = [];
   let paragraphLines: string[] = [];
+  let inArabicBlock = false;
+  let arabicLines: string[] = [];
+  let inAlignBlock: TextAlign | null = null;
+  let alignLines: string[] = [];
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
@@ -122,8 +163,94 @@ export function parseArticleContent(content: string): ArticleBlock[] {
     }
   };
 
+  const flushArabic = () => {
+    const joined = arabicLines.join('\n').trim();
+    arabicLines = [];
+    inArabicBlock = false;
+    if (joined) {
+      blocks.push({ type: 'arabic', text: joined });
+    }
+  };
+
+  const flushAlign = () => {
+    const align = inAlignBlock;
+    const innerRaw = alignLines.join('\n').trim();
+    alignLines = [];
+    inAlignBlock = null;
+    if (align && innerRaw) {
+      const innerBlocks = parseArticleContent(innerRaw);
+      if (innerBlocks.length > 0) {
+        blocks.push({ type: 'aligned', align, blocks: innerBlocks });
+      }
+    }
+  };
+
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
+
+    if (inAlignBlock) {
+      const endIdx = rawLine.search(/\[\[\/align\]\]/i);
+      if (endIdx !== -1) {
+        const beforeEnd = rawLine.slice(0, endIdx).trim();
+        if (beforeEnd) alignLines.push(beforeEnd);
+        flushAlign();
+        const afterEnd = rawLine.slice(endIdx + '[[/align]]'.length).trim();
+        if (afterEnd) paragraphLines.push(afterEnd);
+      } else {
+        alignLines.push(rawLine);
+      }
+      continue;
+    }
+
+    if (inArabicBlock) {
+      const endIdx = rawLine.search(/\[\[\/ar\]\]/i);
+      if (endIdx !== -1) {
+        const beforeEnd = rawLine.slice(0, endIdx).trim();
+        if (beforeEnd) arabicLines.push(beforeEnd);
+        flushArabic();
+        const afterEnd = rawLine.slice(endIdx + '[[/ar]]'.length).trim();
+        if (afterEnd) paragraphLines.push(afterEnd);
+      } else {
+        arabicLines.push(rawLine);
+      }
+      continue;
+    }
+
+    const singleLineAlign = /^\[\[align:(left|center|right)\]\]([\s\S]*?)\[\[\/align\]\]$/i.exec(trimmed);
+    if (singleLineAlign) {
+      flushParagraph();
+      const align = singleLineAlign[1].toLowerCase() as TextAlign;
+      const inner = parseArticleContent(singleLineAlign[2].trim());
+      if (inner.length > 0) {
+        blocks.push({ type: 'aligned', align, blocks: inner });
+      }
+      continue;
+    }
+
+    const startAlignMatch = /^\[\[align:(left|center|right)\]\]/i.exec(trimmed);
+    if (startAlignMatch) {
+      flushParagraph();
+      inAlignBlock = startAlignMatch[1].toLowerCase() as TextAlign;
+      const rest = trimmed.slice(startAlignMatch[0].length).trim();
+      if (rest) alignLines.push(rest);
+      continue;
+    }
+
+    const singleLineAr = /^\[\[ar\]\]([\s\S]*?)\[\[\/ar\]\]$/i.exec(trimmed);
+    if (singleLineAr) {
+      flushParagraph();
+      const arText = singleLineAr[1].trim();
+      if (arText) blocks.push({ type: 'arabic', text: arText });
+      continue;
+    }
+
+    if (/^\[\[ar\]\]/i.test(trimmed)) {
+      flushParagraph();
+      inArabicBlock = true;
+      const rest = trimmed.replace(/^\[\[ar\]\]/i, '').trim();
+      if (rest) arabicLines.push(rest);
+      continue;
+    }
 
     if (!trimmed) {
       flushParagraph();
@@ -134,7 +261,7 @@ export function parseArticleContent(content: string): ArticleBlock[] {
     if (
       IMAGE_MD_RE.test(trimmed) ||
       /^\[\[img:[^\]]+\]\]$/i.test(trimmed) ||
-      /^\[\[q:\d{1,3}:\d{1,3}(?:\s*[-–]\s*\d{1,3})?\]\]$/i.test(trimmed) ||
+      /^\[\[q:\d{1,3}:\d{1,3}(?::\d{1,3}:\d{1,3}|\s*[-–]\s*\d{1,3})?(?:\|(?:(?!\]\]).)+)?\]\]$/i.test(trimmed) ||
       /^\[\[h:(?:nawawi40|n|hadeethenc|he):[a-zA-Z0-9_-]+\]\]$/i.test(trimmed)
     ) {
       flushParagraph();
@@ -179,37 +306,127 @@ export function parseArticleContent(content: string): ArticleBlock[] {
     paragraphLines.push(rawLine);
   }
 
+  if (inAlignBlock) {
+    flushAlign();
+  }
+  if (inArabicBlock) {
+    flushArabic();
+  }
   flushParagraph();
   return blocks;
 }
 
 export function extractQuranSurahsFromBlocks(blocks: ArticleBlock[]): number[] {
   const set = new Set<number>();
-  for (const b of blocks) {
-    if (b.type === 'quran-ref') set.add(b.surah);
-  }
+  const walk = (list: ArticleBlock[]) => {
+    for (const b of list) {
+      if (b.type === 'quran-ref') set.add(b.surah);
+      else if (b.type === 'aligned') walk(b.blocks);
+    }
+  };
+  walk(blocks);
   return Array.from(set).sort((a, b) => a - b);
 }
 
 export function hasHadithRefs(blocks: ArticleBlock[]): { nawawi40: boolean; hadeethenc: boolean } {
   let nawawi40 = false;
   let hadeethenc = false;
-  for (const b of blocks) {
-    if (b.type === 'hadith-ref') {
-      if (b.collection === 'nawawi40') nawawi40 = true;
-      else hadeethenc = true;
+  const walk = (list: ArticleBlock[]) => {
+    for (const b of list) {
+      if (b.type === 'hadith-ref') {
+        if (b.collection === 'nawawi40') nawawi40 = true;
+        else hadeethenc = true;
+      } else if (b.type === 'aligned') {
+        walk(b.blocks);
+      }
     }
-  }
+  };
+  walk(blocks);
   return { nawawi40, hadeethenc };
 }
 
-export function formatQuranShortcode(surah: number, fromAyah: number, toAyah?: number): string {
+export interface ThaiWordSegment {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export function segmentThaiWords(text: string): ThaiWordSegment[] {
+  if (!text) return [];
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
+    const result: ThaiWordSegment[] = [];
+    for (const seg of segmenter.segment(text)) {
+      if (seg.isWordLike !== false && seg.segment.trim().length > 0) {
+        result.push({
+          text: seg.segment,
+          start: seg.index,
+          end: seg.index + seg.segment.length,
+        });
+      }
+    }
+    return result;
+  }
+
+  const fallback: ThaiWordSegment[] = [];
+  for (const m of text.matchAll(/\S+/g)) {
+    if (m.index !== undefined) {
+      fallback.push({
+        text: m[0],
+        start: m.index,
+        end: m.index + m[0].length,
+      });
+    }
+  }
+  return fallback;
+}
+
+export function sliceThaiTranslation(
+  fullText: string,
+  startWord: number,
+  endWord: number,
+  segments?: ThaiWordSegment[]
+): string {
+  const segs = segments ?? segmentThaiWords(fullText);
+  if (segs.length === 0) return '';
+
+  const sW = Math.max(0, Math.min(segs.length - 1, Math.floor(startWord)));
+  const eW = Math.max(sW + 1, Math.min(segs.length, Math.floor(endWord)));
+  const core = fullText.slice(segs[sW].start, segs[eW - 1].end).trim();
+  if (!core) return '';
+
+  const prefix = sW > 0 ? '... ' : '';
+  const suffix = eW < segs.length ? ' ...' : '';
+  return `${prefix}${core}${suffix}`;
+}
+
+export function formatQuranShortcode(
+  surah: number,
+  fromAyah: number,
+  toAyah?: number,
+  startWord?: number,
+  endWord?: number,
+  customThai?: string
+): string {
   const s = Math.max(1, Math.min(114, Math.floor(surah)));
   const a1 = Math.max(1, Math.floor(fromAyah));
   const a2 = toAyah !== undefined ? Math.max(1, Math.floor(toAyah)) : a1;
   const from = Math.min(a1, a2);
   const to = Math.max(a1, a2);
-  return from === to ? `[[q:${s}:${from}]]` : `[[q:${s}:${from}-${to}]]`;
+  const cleanThai = customThai ? customThai.replace(/\]\]/g, ']').trim() : '';
+  const thaiSuffix = cleanThai ? `|${cleanThai}` : '';
+  if (
+    from === to &&
+    startWord !== undefined &&
+    endWord !== undefined &&
+    startWord >= 0 &&
+    endWord > startWord
+  ) {
+    return `[[q:${s}:${from}:${Math.floor(startWord)}:${Math.floor(endWord)}${thaiSuffix}]]`;
+  }
+  return from === to
+    ? `[[q:${s}:${from}${thaiSuffix}]]`
+    : `[[q:${s}:${from}-${to}${thaiSuffix}]]`;
 }
 
 export function formatHadithShortcode(

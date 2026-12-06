@@ -106,7 +106,7 @@ body,
 }
 
 .font-arabic {
-  font-family: "UthmanicHafs", "Amiri", "Traditional Arabic", serif;
+  font-family: "UthmanicHafs", "Kitab", "Amiri", "Traditional Arabic", serif;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   line-height: 2.05;
   letter-spacing: 0;
@@ -114,7 +114,8 @@ body,
 
 /* Arabic blocks in Tafsir Ibn Kathir pages (theme-aware via CSS variables) */
 .tafsir-arabic {
-  font-family: "Amiri", "Noto Naskh Arabic", "UthmanicHafs", serif;
+  font-family: "Kitab", "Amiri", "Noto Naskh Arabic", "UthmanicHafs", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   direction: rtl;
   line-height: 2.1;
   letter-spacing: 0;
@@ -141,7 +142,28 @@ body,
 
 .font-thai {
   font-family: "Sarabun", "Kitab", "Amiri", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   line-height: 1.75;
+}
+
+/* Cross-platform Islamic honorific symbols (iPad Safari & Android Chrome via bundled Kitab) */
+.islamic-symbol {
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  font-size: 1.35em;
+  line-height: 1;
+  vertical-align: -0.05em;
+  unicode-bidi: isolate;
+  display: inline-block;
+  margin-inline: 0.1em;
+}
+
+.islamic-inline-ar {
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  font-size: 1.18em;
+  line-height: 1.5;
+  unicode-bidi: isolate;
 }
 
 .safe-bottom {

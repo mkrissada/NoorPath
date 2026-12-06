@@ -592,6 +592,10 @@ export interface CustomArticle {
   author?: string;
   coverImage?: string;
   content: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  editedNote?: string;
+  originalContent?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -600,4 +604,19 @@ export interface CustomArticlesDataset {
   version: number;
   updatedAt: string;
   articles: CustomArticle[];
+}
+
+export interface TafsirItemOverride {
+  itemKey: string;
+  content: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  editedNote?: string;
+  updatedAt: number;
+}
+
+export interface TafsirOverridesFile {
+  version: number;
+  updatedAt: string;
+  overrides: Record<string, TafsirItemOverride>;
 }

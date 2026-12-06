@@ -162,3 +162,81 @@ export function resolveAthkarItemQcf(
 
   return { segments, neededPages: [], maskWords, trailingEndGlyph };
 }
+
+export interface QuranRefQcfItem {
+  ayahNumber: number;
+  words: QcfGlyphWord[];
+  showLeadingEllipsis: boolean;
+  showTrailingEllipsis: boolean;
+}
+
+export function resolveQuranRefQcfItems(
+  surah: number,
+  ayahs: ReadonlyArray<{ number: number }>,
+  ayahIndex: Map<string, QcfGlyphWord[]>,
+  startWord?: number,
+  endWord?: number
+): { items: QuranRefQcfItem[]; neededPages: number[] } {
+  const items: QuranRefQcfItem[] = [];
+  const pagesSet = new Set<number>();
+
+  if (ayahIndex.size === 0 || ayahs.length === 0) {
+    return { items, neededPages: [] };
+  }
+
+  const isPartial =
+    ayahs.length === 1 && startWord !== undefined && endWord !== undefined;
+
+  if (isPartial) {
+    const ayahNumber = ayahs[0].number;
+    const { nonEndWords, trailingEndGlyph } = resolveSurahAyahQcfWords(
+      surah,
+      ayahNumber,
+      ayahIndex
+    );
+    if (nonEndWords.length === 0) {
+      return { items: [], neededPages: [] };
+    }
+    const sW = Math.max(0, Math.min(nonEndWords.length, startWord));
+    const eW = Math.max(sW, Math.min(nonEndWords.length, endWord));
+    const sliced = nonEndWords.slice(sW, eW);
+    const words =
+      eW >= nonEndWords.length && trailingEndGlyph
+        ? [...sliced, trailingEndGlyph]
+        : [...sliced];
+
+    for (const w of words) {
+      pagesSet.add(w.page);
+    }
+
+    items.push({
+      ayahNumber,
+      words,
+      showLeadingEllipsis: sW > 0,
+      showTrailingEllipsis: eW < nonEndWords.length,
+    });
+    return { items, neededPages: Array.from(pagesSet) };
+  }
+
+  for (const ayah of ayahs) {
+    const { nonEndWords, trailingEndGlyph } = resolveSurahAyahQcfWords(
+      surah,
+      ayah.number,
+      ayahIndex
+    );
+    const words = trailingEndGlyph
+      ? [...nonEndWords, trailingEndGlyph]
+      : [...nonEndWords];
+    for (const w of words) {
+      pagesSet.add(w.page);
+    }
+    items.push({
+      ayahNumber: ayah.number,
+      words,
+      showLeadingEllipsis: false,
+      showTrailingEllipsis: false,
+    });
+  }
+
+  return { items, neededPages: Array.from(pagesSet) };
+}

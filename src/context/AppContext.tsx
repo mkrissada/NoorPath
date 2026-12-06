@@ -145,6 +145,9 @@ export interface TafsirTarget {
 interface AppContextValue {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
+  canGoBack: boolean;
+  previousTab: AppTab | null;
+  goBack: () => void;
   awammSubTab: AwammSubTab;
   setAwammSubTab: (tab: AwammSubTab) => void;
   jumpToAwamm: (subTab?: AwammSubTab) => void;
@@ -245,6 +248,11 @@ const THEME_META_COLOR: Record<AppSettings['theme'], string> = {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeTab, setActiveTabState] = useState<AppTab>('dashboard');
+  const [tabHistory, setTabHistory] = useState<AppTab[]>([]);
+  const activeTabRef = useRef<AppTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const tabHistoryRef = useRef<AppTab[]>(tabHistory);
+  tabHistoryRef.current = tabHistory;
   const [awammSubTab, setAwammSubTab] = useState<AwammSubTab>('learning');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
   const [quranViewMode, setQuranViewMode] = useState<QuranViewMode>('reader');
@@ -357,6 +365,11 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
 
   const setActiveTab = useCallback(
     (tab: AppTab) => {
+      const normalizedNext: AppTab = tab === 'mushaf' ? 'reader' : tab;
+      const currentTab = activeTabRef.current;
+      if (normalizedNext !== currentTab) {
+        setTabHistory((prev) => [...prev.slice(-29), currentTab]);
+      }
       if (tab === 'mushaf') {
         setQuranViewMode('mushaf');
         setActiveTabState('reader');
@@ -369,6 +382,17 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     },
     [exitFullscreen]
   );
+
+  const goBack = useCallback(() => {
+    const history = tabHistoryRef.current;
+    if (history.length === 0) return;
+    const prevTab = history[history.length - 1];
+    setTabHistory(history.slice(0, -1));
+    setActiveTabState(prevTab);
+    if (prevTab !== 'reader' && prevTab !== 'mushaf') {
+      exitFullscreen();
+    }
+  }, [exitFullscreen]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -1535,6 +1559,9 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       value={{
         activeTab,
         setActiveTab,
+        canGoBack: tabHistory.length > 0,
+        previousTab: tabHistory[tabHistory.length - 1] ?? null,
+        goBack,
         awammSubTab,
         setAwammSubTab,
         jumpToAwamm,

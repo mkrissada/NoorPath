@@ -2,11 +2,18 @@ import { BookOpen, Check, Loader2, ScrollText, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { hasArabicChars, matchesArabicQuery } from '../../lib/arabicSearch';
-import { formatHadithShortcode, formatQuranShortcode } from '../../lib/articleShortcodes';
+import {
+  formatHadithShortcode,
+  formatQuranShortcode,
+  segmentThaiWords,
+  sliceThaiTranslation,
+} from '../../lib/articleShortcodes';
 import { getHadeethEncFull, getNawawi40, getSurah } from '../../lib/dataLoader';
 import { matchesThaiQuery } from '../../lib/hadithSearchSuggest';
+import { cleanPlainArabicForSelect } from '../../lib/islamicSymbols';
 import type { HadithItem, SurahPayload } from '../../types/models';
 import { ModalDialog } from '../shared/ModalDialog';
+import { QuranQcfText } from './QuranQcfText';
 
 interface InsertReferenceModalProps {
   open: boolean;
@@ -31,6 +38,13 @@ export function InsertReferenceModal({
   const [selectedSurah, setSelectedSurah] = useState<number>(1);
   const [fromAyah, setFromAyah] = useState<number>(1);
   const [toAyah, setToAyah] = useState<number>(1);
+  const [partialMode, setPartialMode] = useState<boolean>(false);
+  const [startWord, setStartWord] = useState<number>(0);
+  const [endWord, setEndWord] = useState<number>(5);
+  const [thaiPartialMode, setThaiPartialMode] = useState<boolean>(false);
+  const [thaiStartWord, setThaiStartWord] = useState<number>(0);
+  const [thaiEndWord, setThaiEndWord] = useState<number>(8);
+  const [customThaiOverride, setCustomThaiOverride] = useState<string | null>(null);
   const [surahPayload, setSurahPayload] = useState<SurahPayload | null>(null);
   const [loadingSurah, setLoadingSurah] = useState(false);
 
@@ -98,6 +112,26 @@ export function InsertReferenceModal({
     const trimmed = val.trim();
     if (!trimmed) return;
 
+    const sliceMatch = trimmed.match(/^(\d{1,3})\s*[:：]\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*[:：]\s*(\d{1,3})$/);
+    if (sliceMatch) {
+      const s = Number(sliceMatch[1]);
+      const a = Number(sliceMatch[2]);
+      const sw = Number(sliceMatch[3]);
+      const ew = Number(sliceMatch[4]);
+      if (s >= 1 && s <= 114 && ew > sw) {
+        const meta = surahsIndex.find((m) => m.number === s);
+        const max = meta?.ayahCount ?? 286;
+        const clampedA = Math.max(1, Math.min(max, a));
+        setSelectedSurah(s);
+        setFromAyah(clampedA);
+        setToAyah(clampedA);
+        setPartialMode(true);
+        setStartWord(Math.max(0, sw));
+        setEndWord(Math.max(1, ew));
+      }
+      return;
+    }
+
     const rangeMatch = trimmed.match(/^(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?$/);
     if (rangeMatch) {
       const s = Number(rangeMatch[1]);
@@ -111,6 +145,7 @@ export function InsertReferenceModal({
         setSelectedSurah(s);
         setFromAyah(Math.min(clamped1, clamped2));
         setToAyah(Math.max(clamped1, clamped2));
+        setPartialMode(false);
       }
       return;
     }
@@ -144,10 +179,93 @@ export function InsertReferenceModal({
     return surahPayload.ayahs.filter((a) => a.number >= low && a.number <= high);
   }, [surahPayload, fromAyah, toAyah]);
 
+  const singleAyahWords = useMemo(() => {
+    if (previewAyahs.length !== 1) return [];
+    const a = previewAyahs[0];
+    return a.words && a.words.length > 0
+      ? a.words
+      : a.arabic.trim().split(/\s+/).filter(Boolean);
+  }, [previewAyahs]);
+
+  const singleAyahThaiText = useMemo(() => {
+    if (previewAyahs.length !== 1) return '';
+    const a = previewAyahs[0];
+    return a.translations.th_kfgqpc || a.translations.th_rowwad || '';
+  }, [previewAyahs]);
+
+  const singleAyahThaiWords = useMemo(
+    () => segmentThaiWords(singleAyahThaiText),
+    [singleAyahThaiText]
+  );
+
+  useEffect(() => {
+    if (fromAyah !== toAyah) {
+      setPartialMode(false);
+      setThaiPartialMode(false);
+      setCustomThaiOverride(null);
+      return;
+    }
+    if (singleAyahWords.length > 0) {
+      const clampedStart = Math.max(0, Math.min(singleAyahWords.length - 1, startWord));
+      const clampedEnd = Math.max(clampedStart + 1, Math.min(singleAyahWords.length, endWord));
+      if (clampedStart !== startWord) setStartWord(clampedStart);
+      if (clampedEnd !== endWord) setEndWord(clampedEnd);
+    }
+    if (singleAyahThaiWords.length > 0) {
+      const clampedTStart = Math.max(0, Math.min(singleAyahThaiWords.length - 1, thaiStartWord));
+      const clampedTEnd = Math.max(
+        clampedTStart + 1,
+        Math.min(singleAyahThaiWords.length, thaiEndWord)
+      );
+      if (clampedTStart !== thaiStartWord) setThaiStartWord(clampedTStart);
+      if (clampedTEnd !== thaiEndWord) setThaiEndWord(clampedTEnd);
+    }
+  }, [
+    fromAyah,
+    toAyah,
+    singleAyahWords.length,
+    startWord,
+    endWord,
+    singleAyahThaiWords.length,
+    thaiStartWord,
+    thaiEndWord,
+  ]);
+
+  useEffect(() => {
+    setCustomThaiOverride(null);
+  }, [selectedSurah, fromAyah, toAyah]);
+
+  const effectiveCustomThai = useMemo(() => {
+    if (!thaiPartialMode || fromAyah !== toAyah || singleAyahThaiWords.length === 0) {
+      return undefined;
+    }
+    const raw =
+      customThaiOverride ??
+      sliceThaiTranslation(
+        singleAyahThaiText,
+        thaiStartWord,
+        thaiEndWord,
+        singleAyahThaiWords
+      );
+    const trimmed = raw.trim();
+    return trimmed || undefined;
+  }, [
+    thaiPartialMode,
+    fromAyah,
+    toAyah,
+    singleAyahThaiWords,
+    singleAyahThaiText,
+    customThaiOverride,
+    thaiStartWord,
+    thaiEndWord,
+  ]);
+
   const ayahTextHits = useMemo(() => {
     const q = quranQuery.trim();
     if (!q || !surahPayload) return [];
-    if (/^\d{1,3}(\s*[:：]\s*\d{1,3}(\s*[-–]\s*\d{1,3})?)?$/.test(q)) return [];
+    if (/^\d{1,3}(\s*[:：]\s*\d{1,3}(\s*[:：]\s*\d{1,3}\s*[:：]\s*\d{1,3}|\s*[-–]\s*\d{1,3})?)?$/.test(q)) {
+      return [];
+    }
     const isAr = hasArabicChars(q);
     return surahPayload.ayahs
       .filter((a) => {
@@ -185,7 +303,14 @@ export function InsertReferenceModal({
       .slice(0, 30);
   }, [hadithFilter, hadithQuery, nawawiList, hadeethEncList]);
 
-  const generatedQuranShortcode = formatQuranShortcode(selectedSurah, fromAyah, toAyah);
+  const generatedQuranShortcode = formatQuranShortcode(
+    selectedSurah,
+    fromAyah,
+    toAyah,
+    partialMode && fromAyah === toAyah ? startWord : undefined,
+    partialMode && fromAyah === toAyah ? endWord : undefined,
+    effectiveCustomThai
+  );
 
   const handleInsertShortcode = (code: string) => {
     onInsert(code);
@@ -362,26 +487,212 @@ export function InsertReferenceModal({
                 </code>
               </div>
 
+              {fromAyah === toAyah && (singleAyahWords.length > 1 || singleAyahThaiWords.length > 1) && (
+                <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-2.5 space-y-2.5">
+                  {singleAyahWords.length > 1 && (
+                    <div className="space-y-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                        <input
+                          type="checkbox"
+                          checked={partialMode}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setPartialMode(checked);
+                            if (checked) {
+                              setStartWord(0);
+                              setEndWord(Math.min(5, singleAyahWords.length));
+                            }
+                          }}
+                          className="h-4 w-4 accent-[var(--accent)]"
+                        />
+                        <span>ตัดเฉพาะบางคำภาษาอาหรับ (บางส่วนของอายะฮ์)</span>
+                      </label>
+
+                      {partialMode && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              เริ่มจากคำที่ (อาหรับ)
+                            </label>
+                            <select
+                              value={startWord}
+                              onChange={(e) => {
+                                const nextStart = Number(e.target.value);
+                                setStartWord(nextStart);
+                                if (endWord <= nextStart) {
+                                  setEndWord(Math.min(singleAyahWords.length, nextStart + 1));
+                                }
+                              }}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {singleAyahWords.slice(0, -1).map((w, idx) => (
+                                <option key={idx} value={idx}>
+                                  {idx}: {cleanPlainArabicForSelect(w)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              ถึงคำที่ (อาหรับ)
+                            </label>
+                            <select
+                              value={endWord}
+                              onChange={(e) => setEndWord(Number(e.target.value))}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {Array.from(
+                                { length: singleAyahWords.length - startWord },
+                                (_, i) => startWord + i + 1
+                              ).map((ew) => (
+                                <option key={ew} value={ew}>
+                                  {ew}: ถึง “{cleanPlainArabicForSelect(singleAyahWords[ew - 1])}”
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {singleAyahThaiWords.length > 1 && (
+                    <div className="space-y-2 border-t border-[var(--border-color)]/60 pt-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                        <input
+                          type="checkbox"
+                          checked={thaiPartialMode}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setThaiPartialMode(checked);
+                            setCustomThaiOverride(null);
+                            if (checked) {
+                              setThaiStartWord(0);
+                              setThaiEndWord(Math.min(8, singleAyahThaiWords.length));
+                            }
+                          }}
+                          className="h-4 w-4 accent-[var(--accent)]"
+                        />
+                        <span>ตัดคำแปลภาษาไทย (บางส่วนของคำแปล)</span>
+                      </label>
+
+                      {thaiPartialMode && (
+                        <div className="space-y-2 pt-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                เริ่มจากคำที่ (คำแปลไทย)
+                              </label>
+                              <select
+                                value={thaiStartWord}
+                                onChange={(e) => {
+                                  const nextStart = Number(e.target.value);
+                                  setThaiStartWord(nextStart);
+                                  setCustomThaiOverride(null);
+                                  if (thaiEndWord <= nextStart) {
+                                    setThaiEndWord(
+                                      Math.min(singleAyahThaiWords.length, nextStart + 1)
+                                    );
+                                  }
+                                }}
+                                className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                              >
+                                {singleAyahThaiWords.slice(0, -1).map((seg, idx) => (
+                                  <option key={idx} value={idx}>
+                                    {idx}: {seg.text}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                ถึงคำที่ (คำแปลไทย)
+                              </label>
+                              <select
+                                value={thaiEndWord}
+                                onChange={(e) => {
+                                  setThaiEndWord(Number(e.target.value));
+                                  setCustomThaiOverride(null);
+                                }}
+                                className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                              >
+                                {Array.from(
+                                  { length: singleAyahThaiWords.length - thaiStartWord },
+                                  (_, i) => thaiStartWord + i + 1
+                                ).map((ew) => (
+                                  <option key={ew} value={ew}>
+                                    {ew}: ถึง “{singleAyahThaiWords[ew - 1].text}”
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              ปรับแต่งข้อความคำแปล (ถ้าต้องการ)
+                            </label>
+                            <input
+                              type="text"
+                              value={effectiveCustomThai ?? ''}
+                              onChange={(e) => setCustomThaiOverride(e.target.value)}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {loadingSurah ? (
                 <div className="flex items-center py-4 text-xs text-[var(--text-muted)]">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   กำลังโหลดข้อความอายะฮ์...
                 </div>
               ) : (
-                <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
-                  {previewAyahs.slice(0, 10).map((a) => (
-                    <div key={a.number} className="space-y-1 border-b border-[var(--border-color)] pb-2 last:border-0">
-                      <div
-                        dir="rtl"
-                        className="font-arabic text-right text-xl text-[var(--text-primary)]"
-                      >
-                        {a.arabic} ({a.number})
+                <div className="max-h-56 space-y-2.5 overflow-y-auto pr-1">
+                  {previewAyahs.length > 0 && (
+                    <>
+                      <QuranQcfText
+                        surah={selectedSurah}
+                        ayahs={previewAyahs.slice(0, 10)}
+                        startWord={partialMode && fromAyah === toAyah ? startWord : undefined}
+                        endWord={partialMode && fromAyah === toAyah ? endWord : undefined}
+                        className="text-right text-xl leading-[2.2] text-[var(--text-primary)] select-text"
+                      />
+                      <p className="font-thai m-0 border-t border-[var(--border-color)]/70 pt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                        {effectiveCustomThai ? (
+                          <span>
+                            <strong className="text-[var(--accent-text)]">
+                              ({previewAyahs[0].number})
+                            </strong>{' '}
+                            {effectiveCustomThai}
+                          </span>
+                        ) : (
+                          previewAyahs.slice(0, 10).map((a, idx) => (
+                            <span key={a.number}>
+                              {idx > 0 ? ' ' : ''}
+                              <strong className="text-[var(--accent-text)]">
+                                ({a.number})
+                              </strong>{' '}
+                              {a.translations.th_kfgqpc || a.translations.th_rowwad}
+                            </span>
+                          ))
+                        )}
+                      </p>
+                      <div className="font-thai text-right text-[11px] font-semibold text-[var(--text-muted)]">
+                        {selectedSurahMeta?.nameTh ?? `ซูเราะฮ์ที่ ${selectedSurah}`} (
+                        {fromAyah === toAyah
+                          ? partialMode || thaiPartialMode
+                            ? `${selectedSurah}:${fromAyah} • บางส่วน`
+                            : `${selectedSurah}:${fromAyah}`
+                          : `${selectedSurah}:${Math.min(fromAyah, toAyah)}–${Math.max(fromAyah, toAyah)}`}
+                        )
                       </div>
-                      <div className="font-thai text-xs text-[var(--text-secondary)]">
-                        [{selectedSurah}:{a.number}] {a.translations.th_kfgqpc || a.translations.th_rowwad}
-                      </div>
-                    </div>
-                  ))}
+                    </>
+                  )}
                   {previewAyahs.length > 10 && (
                     <div className="text-center text-xs text-[var(--text-muted)]">
                       ... และอีก {previewAyahs.length - 10} อายะฮ์

@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   BookOpen,
   Brain,
   LayoutDashboard,
@@ -30,13 +31,13 @@ const NAV_ITEMS: Array<{
   mobilePrimary?: boolean;
 }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
-  { id: 'reader', label: 'อัลกุรอาน', shortLabel: 'อัลกุรอาน', icon: BookOpen, mobilePrimary: true },
-  { id: 'hifz', label: 'โหมดท่องจำ', shortLabel: 'ท่องจำ', icon: Brain, mobilePrimary: true },
-  { id: 'hadith', label: 'ฮะดีษ', shortLabel: 'ฮะดีษ', icon: ScrollText, mobilePrimary: true },
-  { id: 'athkar', label: 'อัซการ (Azkar)', shortLabel: 'อัซการ', icon: Sparkles, mobilePrimary: true },
+  { id: 'reader', label: 'Quran', shortLabel: 'Quran', icon: BookOpen, mobilePrimary: true },
+  { id: 'hifz', label: 'Hifz', shortLabel: 'Hifz', icon: Brain, mobilePrimary: true },
+  { id: 'hadith', label: 'Hadith', shortLabel: 'Hadith', icon: ScrollText, mobilePrimary: true },
+  { id: 'athkar', label: 'Azkar', shortLabel: 'Azkar', icon: Sparkles, mobilePrimary: true },
   { id: 'awamm', label: 'Awamm+', shortLabel: 'Awamm+', icon: NotebookPen },
-  { id: 'tafsir', label: 'บทความ', shortLabel: 'บทความ', icon: Newspaper },
-  { id: 'settings', label: 'ตั้งค่า', shortLabel: 'ตั้งค่า', icon: Settings },
+  { id: 'tafsir', label: 'Articles', shortLabel: 'Articles', icon: Newspaper },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
 const MOBILE_PRIMARY_ITEMS = NAV_ITEMS.filter((item) => item.mobilePrimary);
@@ -56,6 +57,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const {
     activeTab,
     setActiveTab,
+    canGoBack,
+    previousTab,
+    goBack,
     quranViewMode,
     readerTarget,
     isFullscreen,
@@ -72,6 +76,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   readerTargetRef.current = readerTarget;
 
   const isQuranScreen = activeTab === 'reader' || activeTab === 'mushaf';
+  const isMushafOpen = isQuranScreen && quranViewMode === 'mushaf';
+  const showBackButton = !isMushafOpen && (canGoBack || activeTab !== 'dashboard');
+  const previousTabLabel = previousTab
+    ? NAV_ITEMS.find((item) => item.id === previousTab)?.label
+    : undefined;
   const isMoreTabActive = MOBILE_MORE_ITEMS.some((item) => item.id === activeTab);
   const hasAudioDock = currentSurah !== null || isLoadingAudio;
 
@@ -131,6 +140,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setNavDrawerOpen(false);
   };
 
+  const handleGoBack = () => {
+    setMoreMenuOpen(false);
+    setNavDrawerOpen(false);
+    if (canGoBack) {
+      goBack();
+    } else {
+      setActiveTab('dashboard');
+    }
+  };
+
   const adjustArabicSize = (delta: number) => {
     const next = Math.max(20, Math.min(48, settings.arabicFontSize + delta));
     updateSettings({ arabicFontSize: next });
@@ -186,7 +205,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       NoorPath
                     </div>
                     <div className="truncate text-xs text-[var(--text-muted)]">
-                      อัลกุรอาน • ท่องจำ • ฮะดีษ
+                      Quran • Hifz • Hadith
                     </div>
                   </div>
                 </button>
@@ -243,7 +262,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               chromeHidden ? 'is-hidden' : ''
             }`}
           >
-            <div className="flex shrink-0 items-center">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setNavDrawerOpen(true)}
@@ -262,6 +281,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   className="h-8 w-8 rounded-lg shadow-xs"
                 />
               </button>
+
+              {showBackButton && (
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  aria-label={previousTabLabel ? `กลับไป ${previousTabLabel}` : 'กลับไปหน้าก่อน'}
+                  title={previousTabLabel ? `กลับไป ${previousTabLabel}` : 'กลับไปหน้าก่อน'}
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 sm:px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span className="hidden sm:inline">Back</span>
+                </button>
+              )}
             </div>
 
             {isQuranScreen ? (
@@ -459,7 +491,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             />
             <div className="relative z-10 rounded-t-2xl border-t border-[var(--border-color)] bg-[var(--bg-surface)] px-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] pt-3 shadow-2xl">
               <div className="mb-3 flex items-center justify-between">
-                <span className="text-sm font-bold text-[var(--text-primary)]">เมนูเพิ่มเติม</span>
+                <span className="text-sm font-bold text-[var(--text-primary)]">More</span>
                 <button
                   type="button"
                   onClick={() => setMoreMenuOpen(false)}
@@ -545,7 +577,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   }`}
                 >
                   <Menu className="h-5 w-5" />
-                  <span className="max-w-full truncate">เพิ่มเติม</span>
+                  <span className="max-w-full truncate">More</span>
                 </button>
               </nav>
             )}

@@ -180,21 +180,26 @@ test('DashboardView uses renamed tabs and isolates Juz/Surah details to Quran se
   const viewPath = path.join(ROOT_DIR, 'src/components/dashboard/DashboardView.tsx');
   const src = fs.readFileSync(viewPath, 'utf-8');
 
-  assert.match(src, /id:\s*'overview',\s*label:\s*'ภาพรวม'/);
-  assert.match(src, /id:\s*'quran',\s*label:\s*'อัลกุรอาน'/);
-  assert.match(src, /id:\s*'hadith',\s*label:\s*'ฮะดีษ'/);
-  assert.match(src, /id:\s*'athkar',\s*label:\s*'อัซการ'/);
+  assert.match(src, /id:\s*'overview',\s*label:\s*'Overview'/);
+  assert.match(src, /id:\s*'quran',\s*label:\s*'Quran'/);
+  assert.match(src, /id:\s*'hadith',\s*label:\s*'Hadith'/);
+  assert.match(src, /id:\s*'athkar',\s*label:\s*'Azkar'/);
+  assert.match(src, /id:\s*'awamm',\s*label:\s*'Awamm\+'/);
+  assert.match(src, /id:\s*'articles',\s*label:\s*'Articles'/);
   assert.doesNotMatch(src, /ภาพรวมทั้งหมด/);
   assert.doesNotMatch(src, /อัซการ & การท่องจำ/);
 
   const overviewIdx = src.indexOf("{segment === 'overview' && (");
   const hadithIdx = src.indexOf("{segment === 'hadith' && (");
   const quranIdx = src.indexOf("{segment === 'quran' && (");
+  const awammIdx = src.indexOf("{segment === 'awamm' && (");
+  const articlesIdx = src.indexOf("{segment === 'articles' && (");
   const juzIdx = src.indexOf('<JuzVisualChart');
   const surahIdx = src.indexOf('แผนภาพ 114 ซูเราะฮ์');
   const calIdx = src.indexOf('<ActivityCalendarCard');
 
   assert.ok(overviewIdx >= 0 && hadithIdx > overviewIdx && quranIdx > hadithIdx);
+  assert.ok(awammIdx > quranIdx && articlesIdx > awammIdx);
   assert.ok(calIdx > overviewIdx && calIdx < quranIdx);
   assert.ok(juzIdx > quranIdx);
   assert.ok(surahIdx > quranIdx);

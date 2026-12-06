@@ -1,4 +1,5 @@
 import type { TafsirContentBlock } from '../../types/models';
+import { renderRichInlineText } from '../articles/ArticleContentRenderer';
 
 interface TafsirBlocksViewProps {
   blocks: TafsirContentBlock[];
@@ -28,7 +29,7 @@ export function TafsirBlocksView({
               className="font-thai m-0 pt-1 font-bold leading-snug text-[var(--accent-text)]"
               style={{ fontSize: `${effectiveThaiSize + 1}px` }}
             >
-              {block.text}
+              {renderRichInlineText(block.text)}
             </h4>
           );
         }
@@ -56,7 +57,7 @@ export function TafsirBlocksView({
               style={{ fontSize: `${effectiveThaiSize}px` }}
             >
               <span className="mt-0.5 shrink-0 font-bold text-[var(--accent)]">•</span>
-              <span className="whitespace-pre-line">{block.text}</span>
+              <span className="whitespace-pre-line">{renderRichInlineText(block.text)}</span>
             </div>
           );
         }
@@ -67,7 +68,7 @@ export function TafsirBlocksView({
               key={idx}
               className="font-thai rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)]/75 px-3 py-2 text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)] whitespace-pre-line"
             >
-              {block.text}
+              {renderRichInlineText(block.text)}
             </div>
           );
         }
@@ -78,7 +79,7 @@ export function TafsirBlocksView({
             className="font-thai m-0 leading-relaxed whitespace-pre-line text-[var(--text-primary)]"
             style={{ fontSize: `${effectiveThaiSize}px` }}
           >
-            {block.text}
+            {renderRichInlineText(block.text)}
           </p>
         );
       })}
