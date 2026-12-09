@@ -461,6 +461,15 @@ export type AwammCategory =
 export interface AwammEpisodeSession {
   date: string; // YYYY-MM-DD
   durationMinutes: number;
+  durationHms?: string;
+}
+
+export interface AwammReviewLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  durationMinutes: number;
+  durationHms?: string;
+  note?: string;
 }
 
 export interface AwammEpisodeItem {
@@ -469,8 +478,10 @@ export interface AwammEpisodeItem {
   clipDurationHms?: string;
   clipDurationMinutes?: number;
   durationMinutes?: number;
+  durationHms?: string;
   studiedDate?: string; // YYYY-MM-DD
   sessions?: AwammEpisodeSession[];
+  reviews?: AwammReviewLog[];
   note?: string;
 }
 
@@ -483,10 +494,12 @@ export interface AwammEntry {
   clipDurationHms?: string;
   clipDurationMinutes?: number;
   durationMinutes?: number;
+  durationHms?: string;
   pagesRead?: number;
   totalPages?: number;
   totalEpisodes?: number;
   studiedEpisodes?: AwammEpisodeItem[];
+  reviews?: AwammReviewLog[];
   keyTakeaways: string;
   tags?: string[];
   linkedDonationId?: string;
@@ -584,6 +597,13 @@ export interface UserBackupPayload {
   customSurahNamesTh?: Record<string, string>;
 }
 
+export interface ArticleSection {
+  id: string;
+  title: string;
+  subtitle?: string;
+  content: string;
+}
+
 export interface CustomArticle {
   id: string;
   title: string;
@@ -592,6 +612,7 @@ export interface CustomArticle {
   author?: string;
   coverImage?: string;
   content: string;
+  sections?: ArticleSection[];
   sourceName?: string;
   sourceUrl?: string;
   editedNote?: string;

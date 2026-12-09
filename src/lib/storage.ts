@@ -4,6 +4,7 @@ import type {
   AwammEntry,
   AwammEpisodeItem,
   AwammEpisodeSession,
+  AwammReviewLog,
   BookmarkItem,
   DonationEntry,
   DonationFrequency,
@@ -384,7 +385,7 @@ const VALID_AWAMM_CATEGORIES: AwammCategory[] = [
   'other',
 ];
 
-function formatSecondsToHms(totalSeconds: number): string {
+export function formatSecondsToHms(totalSeconds: number): string {
   const safe = Math.max(0, Math.round(totalSeconds));
   const h = Math.floor(safe / 3600);
   const m = Math.floor((safe % 3600) / 60);
@@ -432,6 +433,22 @@ export function normalizeDurationHms(input?: string | number | null): string | u
   return undefined;
 }
 
+export function parseDurationToSeconds(input?: string | number | null): number | undefined {
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return undefined;
+    const totalSeconds = Math.round(input * 60);
+    return totalSeconds > 0 ? totalSeconds : undefined;
+  }
+  const normalized = normalizeDurationHms(input);
+  if (!normalized) return undefined;
+  const [hStr, mStr, sStr] = normalized.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  const s = Number(sStr);
+  const total = h * 3600 + m * 60 + s;
+  return total > 0 ? total : undefined;
+}
+
 export function parseDurationToMinutes(input?: string | number | null): number | undefined {
   if (typeof input === 'number') {
     if (!Number.isFinite(input) || input <= 0) return undefined;
@@ -458,6 +475,39 @@ export function sortAwammEntries(entries: AwammEntry[]): AwammEntry[] {
   return [...entries].sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
     return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+  });
+}
+
+export function normalizeAwammReviews(raw: unknown): AwammReviewLog[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, AwammReviewLog>();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Partial<AwammReviewLog>;
+    if (typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+    const cleanHms = normalizeDurationHms(r.durationHms);
+    const mins =
+      typeof r.durationMinutes === 'number' &&
+      Number.isFinite(r.durationMinutes) &&
+      r.durationMinutes > 0
+        ? Math.round(r.durationMinutes)
+        : parseDurationToMinutes(cleanHms) ?? 0;
+    const note = typeof r.note === 'string' && r.note.trim() ? r.note.trim() : undefined;
+    if (mins <= 0 && !note) continue;
+    const id =
+      typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `rev-${r.date}-${i}`;
+    byId.set(id, {
+      id,
+      date: r.date,
+      durationMinutes: mins,
+      ...(cleanHms && mins > 0 ? { durationHms: cleanHms } : {}),
+      ...(note ? { note } : {}),
+    });
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    return a.id.localeCompare(b.id);
   });
 }
 
@@ -507,16 +557,18 @@ export function normalizeAwammEpisodes(raw: unknown): AwammEpisodeItem[] {
         if (!s || typeof s !== 'object') continue;
         const sess = s as Partial<AwammEpisodeSession>;
         if (typeof sess.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(sess.date)) continue;
-        if (
-          typeof sess.durationMinutes !== 'number' ||
-          !Number.isFinite(sess.durationMinutes) ||
-          sess.durationMinutes <= 0
-        ) {
-          continue;
-        }
+        const cleanHms = normalizeDurationHms(sess.durationHms);
+        const mins =
+          typeof sess.durationMinutes === 'number' &&
+          Number.isFinite(sess.durationMinutes) &&
+          sess.durationMinutes > 0
+            ? Math.round(sess.durationMinutes)
+            : parseDurationToMinutes(cleanHms) ?? 0;
+        if (mins <= 0) continue;
         sessByDate.set(sess.date, {
           date: sess.date,
-          durationMinutes: Math.round(sess.durationMinutes),
+          durationMinutes: mins,
+          ...(cleanHms ? { durationHms: cleanHms } : {}),
         });
       }
       const sessions = Array.from(sessByDate.values()).sort((a, b) =>
@@ -534,6 +586,14 @@ export function normalizeAwammEpisodes(raw: unknown): AwammEpisodeItem[] {
 
     if (typeof ep.note === 'string' && ep.note.trim()) {
       clean.note = ep.note.trim();
+    }
+    const reviews = normalizeAwammReviews(ep.reviews);
+    if (reviews.length > 0) {
+      clean.reviews = reviews;
+      const latestReviewDate = reviews[reviews.length - 1].date;
+      if (!clean.studiedDate || latestReviewDate > clean.studiedDate) {
+        clean.studiedDate = latestReviewDate;
+      }
     }
     byNum.set(num, clean);
   }
@@ -587,12 +647,19 @@ export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
     } else if (cleanEntryClipHms) {
       clean.clipDurationMinutes = parseDurationToMinutes(cleanEntryClipHms);
     }
+    const cleanEntryDurHms =
+      category !== 'book_reading' ? normalizeDurationHms(e.durationHms) : undefined;
+    if (cleanEntryDurHms) {
+      clean.durationHms = cleanEntryDurHms;
+    }
     if (
       typeof e.durationMinutes === 'number' &&
       Number.isFinite(e.durationMinutes) &&
       e.durationMinutes > 0
     ) {
       clean.durationMinutes = Math.round(e.durationMinutes);
+    } else if (cleanEntryDurHms) {
+      clean.durationMinutes = parseDurationToMinutes(cleanEntryDurHms);
     }
     if (
       typeof e.pagesRead === 'number' &&
@@ -618,6 +685,10 @@ export function normalizeAwammEntries(raw: unknown): AwammEntry[] {
     }
     if (studiedEpisodes.length > 0) {
       clean.studiedEpisodes = studiedEpisodes;
+    }
+    const entryReviews = normalizeAwammReviews(e.reviews);
+    if (entryReviews.length > 0) {
+      clean.reviews = entryReviews;
     }
     if (Array.isArray(e.tags)) {
       const tags = Array.from(

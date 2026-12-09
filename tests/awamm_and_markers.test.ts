@@ -24,17 +24,31 @@ import {
   splitMinutesAcrossDates,
 } from '../src/lib/awammSeed.ts';
 import {
+  applyCompleteToSessionDrafts,
+  buildArticleDraftFromAwamm,
+  completeEpisodeWithRemaining,
   computeAwammStats,
   computeBookProgressPercent,
   computeCourseProgressPercent,
   formatDurationTh,
   formatEpisodeRanges,
   formatMinutesToHms,
+  formatSecondsToHms,
   getEffectiveAwammMinutes,
+  getEffectiveEntryReviewMinutes,
+  getEffectiveEpisodeMinutes,
+  getEffectiveEpisodeReviewMinutes,
+  getEffectiveEpisodeSeconds,
+  getEffectiveEpisodeStudyMinutes,
   getNextUnstudiedEpisode,
+  hasAwammNotesForArticle,
+  isEpisodeEligibleForReview,
+  isStandaloneEntryEligibleForReview,
   normalizeDurationHms,
   parseDurationToMinutes,
+  parseDurationToSeconds,
   parseEpisodeSelection,
+  resolveSessionDraftDurations,
 } from '../src/lib/awammStats.ts';
 import {
   createEmptyReadingLog,
@@ -42,6 +56,7 @@ import {
   importUserData,
   normalizeAwammEntries,
   normalizeAwammEpisodes,
+  normalizeAwammReviews,
 } from '../src/lib/storage.ts';
 import {
   buildInitialOutboxFromLocalState,
@@ -961,4 +976,304 @@ test('AwammView and AwammDonationsSection use hh:mm:ss duration inputs and Modal
   assert.ok(donationsSrc.includes("import { ModalDialog } from '../shared/ModalDialog'"));
   assert.ok(donationsSrc.includes('open={donationFormOpen}'));
   assert.ok(donationsSrc.includes('open={goalFormOpen}'));
+});
+
+test('AwammView notes support inserting Quran ayahs, hadiths, and special Islamic symbols', () => {
+  const awammViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/awamm/AwammView.tsx'),
+    'utf8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/shared/ModalDialog.tsx'),
+    'utf8'
+  );
+  const insertRefSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/articles/InsertReferenceModal.tsx'),
+    'utf8'
+  );
+
+  assert.ok(modalSrc.includes('zIndexClass'));
+  assert.ok(insertRefSrc.includes('zIndexClass="z-[60]"'));
+
+  assert.ok(awammViewSrc.includes("import { ArticleContentRenderer } from '../articles/ArticleContentRenderer'"));
+  assert.ok(awammViewSrc.includes("import { InsertReferenceModal } from '../articles/InsertReferenceModal'"));
+  assert.ok(awammViewSrc.includes("import { SpecialSymbolsBar } from '../articles/SpecialSymbolsBar'"));
+  assert.ok(awammViewSrc.includes("setRefInsertTarget('keyTakeaways')"));
+  assert.ok(awammViewSrc.includes("setRefInsertTarget('epNote')"));
+  assert.ok(awammViewSrc.includes("setRefInsertTarget('quickEpNote')"));
+  assert.ok(awammViewSrc.includes('insertSnippetIntoTarget'));
+  assert.ok(awammViewSrc.includes('content={entry.keyTakeaways}'));
+  assert.ok(awammViewSrc.includes('content={ep.note}'));
+});
+
+test('online study supports exact seconds, reached-time delta calculation, and completed-clip fill', () => {
+  // 1. Exact seconds round-trip
+  assert.equal(parseDurationToSeconds('2:23:45'), 8625);
+  assert.equal(parseDurationToSeconds('0:23:45'), 1425);
+  assert.equal(parseDurationToSeconds('1:23:45'), 5025);
+  assert.equal(formatSecondsToHms(8625), '02:23:45');
+  assert.equal(formatSecondsToHms(3600), '01:00:00');
+  assert.equal(parseDurationToSeconds('00:00:00'), undefined);
+  assert.equal(parseDurationToSeconds('invalid'), undefined);
+
+  // 2. normalizeAwammEpisodes preserves exact session durationHms and backward compat
+  const eps = normalizeAwammEpisodes([
+    {
+      episodeNumber: 1,
+      clipDurationHms: '02:23:45',
+      clipDurationMinutes: 144,
+      sessions: [
+        { date: '2026-12-07', durationMinutes: 24, durationHms: '00:23:45' },
+        { date: '2026-12-08', durationMinutes: 60 },
+      ],
+    },
+  ]);
+  assert.equal(eps.length, 1);
+  assert.equal(eps[0].sessions?.[0]?.durationHms, '00:23:45');
+  assert.equal(eps[0].sessions?.[1]?.durationHms, undefined);
+  assert.equal(getEffectiveEpisodeSeconds(eps[0]), 1425 + 3600);
+
+  // 3. Exact user scenario: clip 02:23:45, Day 1 = 00:23:45, Day 2 reached = 01:23:45 -> 60m, then complete -> +60m
+  const resolved = resolveSessionDraftDurations([
+    { date: '2026-12-07', minutes: '0:23:45', mode: 'duration' },
+    { date: '2026-12-08', minutes: '1:23:45', mode: 'reached' },
+  ]);
+  assert.equal(resolved.rows[0].deltaSecs, 1425);
+  assert.equal(resolved.rows[0].deltaMinutes, 24);
+  assert.equal(resolved.rows[1].priorSecs, 1425);
+  assert.equal(resolved.rows[1].deltaSecs, 3600);
+  assert.equal(resolved.rows[1].deltaMinutes, 60);
+  assert.equal(resolved.rows[1].deltaHms, '01:00:00');
+  assert.equal(resolved.rows[1].error, undefined);
+  assert.equal(resolved.totalSecs, 5025);
+
+  const completedDrafts = applyCompleteToSessionDrafts(
+    [
+      { date: '2026-12-07', minutes: '0:23:45', mode: 'duration' },
+      { date: '2026-12-08', minutes: '1:23:45', mode: 'reached' },
+    ],
+    8625,
+    '2026-12-09'
+  );
+  assert.equal(completedDrafts.length, 3);
+  assert.deepEqual(completedDrafts[2], {
+    date: '2026-12-09',
+    minutes: '01:00:00',
+    mode: 'duration',
+  });
+  const afterCompleteResolved = resolveSessionDraftDurations(completedDrafts);
+  assert.equal(afterCompleteResolved.totalSecs, 8625);
+  assert.equal(afterCompleteResolved.totalMinutes, 144);
+
+  // 4. applyCompleteToSessionDrafts on empty row and same-day partial row
+  const emptyCompleted = applyCompleteToSessionDrafts(
+    [{ date: '2026-12-08', minutes: '', mode: 'duration' }],
+    8625,
+    '2026-12-08'
+  );
+  assert.deepEqual(emptyCompleted, [
+    { date: '2026-12-08', minutes: '02:23:45', mode: 'duration' },
+  ]);
+
+  const sameDayCompleted = applyCompleteToSessionDrafts(
+    [{ date: '2026-12-08', minutes: '00:23:45', mode: 'duration' }],
+    8625,
+    '2026-12-08'
+  );
+  assert.deepEqual(sameDayCompleted, [
+    { date: '2026-12-08', minutes: '02:23:45', mode: 'duration' },
+  ]);
+
+  // 5. Invalid reached timestamp <= prior cumulative produces warning and 0 delta
+  const invalidResolved = resolveSessionDraftDurations([
+    { date: '2026-12-07', minutes: '00:23:45', mode: 'duration' },
+    { date: '2026-12-08', minutes: '00:20:00', mode: 'reached' },
+  ]);
+  assert.equal(invalidResolved.rows[1].deltaSecs, 0);
+  assert.ok(invalidResolved.rows[1].error?.includes('00:23:45'));
+
+  // 6. completeEpisodeWithRemaining preserves earlier session and logs remainder on today (or merges into today)
+  const partialEp = eps[0]; // clip 02:23:45 (8625s), studied 00:23:45 + 01:00:00 = 5025s
+  const completedEpNewDay = completeEpisodeWithRemaining(partialEp, '2026-12-09');
+  assert.equal(completedEpNewDay.sessions?.length, 3);
+  assert.equal(completedEpNewDay.sessions?.[2]?.date, '2026-12-09');
+  assert.equal(completedEpNewDay.sessions?.[2]?.durationHms, '01:00:00');
+  assert.equal(completedEpNewDay.sessions?.[2]?.durationMinutes, 60);
+  assert.equal(getEffectiveEpisodeSeconds(completedEpNewDay), 8625);
+
+  const completedEpSameDay = completeEpisodeWithRemaining(partialEp, '2026-12-08');
+  assert.equal(completedEpSameDay.sessions?.length, 2);
+  assert.equal(completedEpSameDay.sessions?.[1]?.date, '2026-12-08');
+  assert.equal(completedEpSameDay.sessions?.[1]?.durationHms, '02:00:00');
+  assert.equal(completedEpSameDay.sessions?.[1]?.durationMinutes, 120);
+
+  // 7. AwammView includes both controls and helper wiring
+  const awammViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/awamm/AwammView.tsx'),
+    'utf8'
+  );
+  assert.ok(awammViewSrc.includes('เรียนจบแล้ว'));
+  assert.ok(awammViewSrc.includes('เรียนถึงเวลา'));
+  assert.ok(awammViewSrc.includes('resolveSessionDraftDurations'));
+  assert.ok(awammViewSrc.includes('applyCompleteToSessionDrafts'));
+  assert.ok(awammViewSrc.includes('completeEpisodeWithRemaining'));
+});
+
+test('online study post-completion reviews, stats crediting, and promote-to-article draft generation work cleanly', () => {
+  // 1. normalizeAwammReviews preserves note-only, duration-only, and full reviews sorted chronologically
+  const rawReviews = normalizeAwammReviews([
+    {
+      id: 'rev-2',
+      date: '2026-12-09',
+      durationMinutes: 45,
+      durationHms: '0:45:00',
+      note: 'เข้าใจเรื่องตักดีรมากขึ้น [[q:57:22]]',
+    },
+    {
+      id: 'rev-1',
+      date: '2026-12-05',
+      durationMinutes: 0,
+      note: 'ทบทวนสรุปประเด็นหลักรอบแรก',
+    },
+    {
+      id: 'rev-bad',
+      date: 'invalid-date',
+      durationMinutes: 30,
+    },
+  ]);
+  assert.equal(rawReviews.length, 2);
+  assert.equal(rawReviews[0].id, 'rev-1');
+  assert.equal(rawReviews[0].durationMinutes, 0);
+  assert.equal(rawReviews[1].id, 'rev-2');
+  assert.equal(rawReviews[1].durationHms, '00:45:00');
+  assert.equal(rawReviews[1].durationMinutes, 45);
+
+  // 2. normalizeAwammEntries & normalizeAwammEpisodes preserve reviews and compute effective minutes without double-counting
+  const entries = normalizeAwammEntries([
+    {
+      id: 'course-review-1',
+      date: '2026-12-09',
+      category: 'online_study',
+      title: 'ซีรีส์ หะดีษนบีว่าด้วยหลักศรัทธา',
+      source: 'อ.อามีน ลอนา',
+      tags: ['อะกีดะฮ์', 'ศรัทธา'],
+      keyTakeaways: 'ภาพรวมหลักศรัทธาทั้ง 6 ประการ',
+      studiedEpisodes: [
+        {
+          episodeNumber: 1,
+          title: 'ความหมายของอีมาน',
+          clipDurationHms: '01:00:00',
+          clipDurationMinutes: 60,
+          sessions: [{ date: '2026-11-28', durationMinutes: 60, durationHms: '01:00:00' }],
+          note: 'คำนิยามของอีมานทั้งด้วยใจ วาจา และการกระทำ [[q:2:285]]',
+          reviews: rawReviews,
+        },
+        {
+          episodeNumber: 2,
+          title: 'มลาอิกะฮ์',
+          clipDurationHms: '01:20:00',
+          clipDurationMinutes: 80,
+          sessions: [{ date: '2026-12-01', durationMinutes: 30, durationHms: '00:30:00' }],
+        },
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    },
+    {
+      id: 'standalone-review-1',
+      date: '2026-12-09',
+      category: 'online_study',
+      title: 'บรรยายพิเศษ: ความบริสุทธิ์ใจ',
+      clipDurationHms: '00:50:00',
+      clipDurationMinutes: 50,
+      durationMinutes: 50,
+      durationHms: '00:50:00',
+      keyTakeaways: 'อิคลาสเป็นเงื่อนไขการตอบรับอิบาดะฮ์',
+      reviews: [
+        {
+          id: 'srev-1',
+          date: '2026-12-08',
+          durationMinutes: 25,
+          durationHms: '00:25:00',
+          note: 'เข้าใจระดับของริยาอ์ชัดเจนขึ้น',
+        },
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    },
+  ]);
+
+  const course = entries[0];
+  const standalone = entries[1];
+  const ep1 = course.studiedEpisodes![0];
+  const ep2 = course.studiedEpisodes![1];
+
+  // Study vs Review durations
+  assert.equal(getEffectiveEpisodeStudyMinutes(ep1), 60);
+  assert.equal(getEffectiveEpisodeReviewMinutes(ep1), 45);
+  assert.equal(getEffectiveEpisodeMinutes(ep1), 105);
+  assert.equal(getEffectiveAwammMinutes(course), 135); // ep1 (60+45) + ep2 (30)
+  assert.equal(getEffectiveEntryReviewMinutes(standalone), 25);
+  assert.equal(getEffectiveAwammMinutes(standalone), 75); // 50 + 25
+
+  // Review eligibility checks
+  assert.equal(isEpisodeEligibleForReview(ep1), true);
+  assert.equal(isEpisodeEligibleForReview(ep2), false); // only 30/80 studied
+  assert.equal(isStandaloneEntryEligibleForReview(standalone), true);
+  assert.equal(
+    isStandaloneEntryEligibleForReview({
+      ...standalone,
+      reviews: undefined,
+      durationMinutes: 20,
+      durationHms: '00:20:00',
+    }),
+    false
+  );
+
+  // Monthly stats credit November study (60m) vs December study+reviews correctly without double counting
+  const stats = computeAwammStats(entries, '2026-12-09');
+  assert.equal(stats.totalMinutes, 210); // 135 + 75
+  const novBucket = stats.monthlySeries.find((m) => m.monthKey === '2026-11');
+  const decBucket = stats.monthlySeries.find((m) => m.monthKey === '2026-12');
+  assert.equal(novBucket?.minutes, 60);
+  assert.equal(decBucket?.minutes, 150); // ep2 (30) + ep1 review (45) + standalone (50 + 25)
+
+  // Promote to article draft checks (single episode & full course)
+  assert.equal(hasAwammNotesForArticle(course, ep1), true);
+  assert.equal(hasAwammNotesForArticle(course, ep2), false);
+  assert.equal(hasAwammNotesForArticle(course), true);
+
+  const epDraft = buildArticleDraftFromAwamm(course, ep1);
+  assert.equal(epDraft.category, 'อะกีดะฮ์');
+  assert.ok(epDraft.title.includes('ตอนที่ 1: ความหมายของอีมาน'));
+  assert.equal(epDraft.sourceName, 'อ.อามีน ลอนา');
+  assert.ok(epDraft.content.includes('## สรุปจากการเรียนครั้งแรก'));
+  assert.ok(epDraft.content.includes('[[q:2:285]]'));
+  assert.ok(epDraft.content.includes('## ความเข้าใจเพิ่มเติม (ทบทวนรอบที่ 1'));
+  assert.ok(epDraft.content.includes('## ความเข้าใจเพิ่มเติม (ทบทวนรอบที่ 2'));
+  assert.ok(epDraft.content.includes('[[q:57:22]]'));
+
+  const courseDraft = buildArticleDraftFromAwamm(course);
+  assert.ok(courseDraft.content.includes('## สรุปและข้อคิดจากการเรียน'));
+  assert.ok(courseDraft.content.includes('## ตอนที่ 1: ความหมายของอีมาน'));
+  assert.ok(!courseDraft.content.includes('ตอนที่ 2'));
+
+  // Source wiring verification across AwammView, AppContext, and ArticlesView
+  const awammViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/awamm/AwammView.tsx'),
+    'utf8'
+  );
+  const appCtxSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/context/AppContext.tsx'),
+    'utf8'
+  );
+  const articlesViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/articles/ArticlesView.tsx'),
+    'utf8'
+  );
+  assert.ok(awammViewSrc.includes('openEpisodeReviewModal'));
+  assert.ok(awammViewSrc.includes('ต่อยอดเป็นบทความ'));
+  assert.ok(awammViewSrc.includes('buildArticleDraftFromAwamm'));
+  assert.ok(appCtxSrc.includes('jumpToArticleStudio'));
+  assert.ok(articlesViewSrc.includes('studioArticleId'));
 });

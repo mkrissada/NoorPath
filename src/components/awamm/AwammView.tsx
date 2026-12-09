@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Eye,
   Flame,
   HandHeart,
   Landmark,
@@ -13,7 +14,9 @@ import {
   MonitorPlay,
   NotebookPen,
   Pencil,
+  PenLine,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Tag,
@@ -22,34 +25,59 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { upsertDraftArticle } from '../../lib/articles';
 import { splitMinutesAcrossDates } from '../../lib/awammSeed';
 import {
   AWAMM_CATEGORY_META,
+  applyCompleteToSessionDrafts,
+  buildArticleDraftFromAwamm,
+  completeEpisodeWithRemaining,
   computeAwammStats,
   computeBookProgressPercent,
   computeCourseProgressPercent,
   formatDurationTh,
   formatEpisodeRanges,
   formatMinutesToHms,
+  formatSecondsToHms,
   getEffectiveAwammMinutes,
+  getEffectiveEntryReviewMinutes,
   getEffectiveEpisodeMinutes,
+  getEffectiveEpisodeReviewMinutes,
+  getEffectiveEpisodeSeconds,
+  getEffectiveEpisodeStudyMinutes,
   getNextUnstudiedEpisode,
+  hasAwammNotesForArticle,
+  isEpisodeEligibleForReview,
+  isStandaloneEntryEligibleForReview,
   normalizeDurationHms,
   parseDurationToMinutes,
+  parseDurationToSeconds,
   parseEpisodeSelection,
+  resolveSessionDraftDurations,
+  type SessionDraftInput,
 } from '../../lib/awammStats';
 import { computeDonationSummary, formatBaht } from '../../lib/donationStats';
-import { getLocalDateKey, normalizeAwammEpisodes } from '../../lib/storage';
+import { getLocalDateKey, normalizeAwammEpisodes, normalizeAwammReviews } from '../../lib/storage';
 import type {
   AwammCategory,
   AwammEntry,
   AwammEpisodeItem,
+  AwammReviewLog,
   DonationEntry,
 } from '../../types/models';
+import { ArticleContentRenderer } from '../articles/ArticleContentRenderer';
+import { InsertReferenceModal } from '../articles/InsertReferenceModal';
+import { SpecialSymbolsBar } from '../articles/SpecialSymbolsBar';
 import { ModalDialog } from '../shared/ModalDialog';
 import { AwammDonationsSection } from './AwammDonationsSection';
+
+type AwammNoteTarget = 'keyTakeaways' | 'epNote' | 'quickEpNote' | 'reviewNote';
+
+type ReviewModalTarget =
+  | { kind: 'episode'; entryId: string; episodeNumber: number; reviewId?: string }
+  | { kind: 'entry'; entryId: string; reviewId?: string };
 
 const CATEGORY_ICONS: Record<AwammCategory, React.ComponentType<{ className?: string }>> = {
   live_lecture: Mic,
@@ -76,27 +104,30 @@ function formatThaiDate(dateKey: string): string {
   });
 }
 
-interface SessionDraft {
-  date: string;
-  minutes: string;
-}
+type SessionDraft = SessionDraftInput;
 
 function rebalanceSessionDrafts(rows: SessionDraft[]): SessionDraft[] {
   const validDates = rows.map((r) => r.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
-  const total = rows.reduce((sum, r) => sum + (parseDurationToMinutes(r.minutes) ?? 0), 0);
+  const total = resolveSessionDraftDurations(rows).totalMinutes;
   if (validDates.length === 0 || total <= 0) return rows;
   const split = splitMinutesAcrossDates(total, validDates);
-  return split.map((s) => ({ date: s.date, minutes: formatMinutesToHms(s.durationMinutes) }));
+  return split.map((s) => ({
+    date: s.date,
+    minutes: formatMinutesToHms(s.durationMinutes),
+    mode: 'duration' as const,
+  }));
 }
 
 function EpisodeLengthBadges({
   clipDurationHms,
   clipDurationMinutes,
   studiedMinutes,
+  studiedSeconds,
 }: {
   clipDurationHms?: string;
   clipDurationMinutes?: number;
   studiedMinutes: number;
+  studiedSeconds?: number;
 }) {
   const clipMins =
     (typeof clipDurationMinutes === 'number' && clipDurationMinutes > 0
@@ -104,19 +135,29 @@ function EpisodeLengthBadges({
       : 0) || (parseDurationToMinutes(clipDurationHms) ?? 0);
   const clipHmsLabel =
     normalizeDurationHms(clipDurationHms) || (clipMins > 0 ? formatMinutesToHms(clipMins) : '');
+  const clipSecs = parseDurationToSeconds(clipDurationHms) ?? (clipMins > 0 ? clipMins * 60 : 0);
 
   if (!clipHmsLabel && studiedMinutes <= 0) return null;
 
   let studiedLabel = '';
   if (studiedMinutes > 0) {
-    if (clipMins > 0) {
+    if (clipSecs > 0 && typeof studiedSeconds === 'number' && studiedSeconds > 0) {
+      if (studiedSeconds > clipSecs + 59) {
+        studiedLabel = `ศึกษา/ทบทวน ${formatDurationTh(studiedMinutes)}`;
+      } else if (studiedSeconds < clipSecs) {
+        const pct = Math.min(99, Math.round((studiedSeconds / clipSecs) * 100));
+        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)} (${pct}%)`;
+      } else {
+        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)} (ครบแล้ว)`;
+      }
+    } else if (clipMins > 0) {
       if (studiedMinutes > clipMins) {
         studiedLabel = `ศึกษา/ทบทวน ${formatDurationTh(studiedMinutes)}`;
       } else if (studiedMinutes < clipMins) {
         const pct = Math.round((studiedMinutes / clipMins) * 100);
         studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)} (${pct}%)`;
       } else {
-        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)}`;
+        studiedLabel = `ศึกษาแล้ว ${formatDurationTh(studiedMinutes)} (ครบแล้ว)`;
       }
     } else {
       studiedLabel = formatDurationTh(studiedMinutes);
@@ -142,45 +183,102 @@ function EpisodeLengthBadges({
 function SessionDraftsEditor({
   drafts,
   onChange,
+  clipDurationHms,
   clipDurationMinutes,
   compact = false,
 }: {
   drafts: SessionDraft[];
   onChange: (next: SessionDraft[]) => void;
+  clipDurationHms?: string;
   clipDurationMinutes?: number;
   compact?: boolean;
 }) {
   const inputHeight = compact ? 'min-h-[32px]' : 'min-h-[36px]';
-  const totalDraftMinutes = drafts.reduce(
-    (sum, r) => sum + (parseDurationToMinutes(r.minutes) ?? 0),
-    0
-  );
   const validClipMins =
     typeof clipDurationMinutes === 'number' &&
     Number.isFinite(clipDurationMinutes) &&
     clipDurationMinutes > 0
       ? Math.round(clipDurationMinutes)
       : 0;
+  const clipSecs =
+    parseDurationToSeconds(clipDurationHms) ?? (validClipMins > 0 ? validClipMins * 60 : 0);
+  const resolved = resolveSessionDraftDurations(drafts);
+  const totalDraftMinutes = resolved.totalMinutes;
+  const remainingSecs = clipSecs > 0 ? Math.max(0, clipSecs - resolved.totalSecs) : 0;
+  const isClipComplete = clipSecs > 0 && remainingSecs === 0 && resolved.totalSecs > 0;
 
   return (
     <div className="space-y-1.5 rounded-lg border border-[var(--border-color)]/70 bg-[var(--bg-elevated)]/60 p-2">
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-        <span className="font-semibold text-[var(--text-secondary)]">
-          วันที่ศึกษา &amp; เวลา hh:mm:ss (แยกหลายวันได้
-          {totalDraftMinutes > 0 ? ` • รวม ${formatDurationTh(totalDraftMinutes)}` : ''})
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold text-[var(--text-secondary)]">
+            วันที่ศึกษา &amp; เวลา hh:mm:ss (แยกหลายวันได้
+            {totalDraftMinutes > 0 ? ` • รวม ${formatDurationTh(totalDraftMinutes)}` : ''})
+          </span>
+          {clipSecs > 0 &&
+            (isClipComplete ? (
+              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                <Check className="h-2.5 w-2.5" />
+                ครบตามเวลาเต็ม ({formatSecondsToHms(clipSecs)})
+              </span>
+            ) : (
+              <span className="text-[10px] font-medium tabular-nums text-[var(--text-muted)]">
+                เรียนไปแล้ว {formatSecondsToHms(resolved.totalSecs)} / {formatSecondsToHms(clipSecs)}{' '}
+                • เหลือ {formatSecondsToHms(remainingSecs)}
+              </span>
+            ))}
+        </div>
         <div className="flex flex-wrap items-center gap-1">
-          {validClipMins > 0 && drafts.length >= 1 && (
+          {clipSecs > 0 && remainingSecs > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange(applyCompleteToSessionDrafts(drafts, clipSecs, getLocalDateKey()))
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-600/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+            >
+              <Check className="h-2.5 w-2.5" />
+              เรียนจบแล้ว
+            </button>
+          )}
+          {resolved.totalSecs > 0 && (clipSecs === 0 || remainingSecs > 0) && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange([...drafts, { date: getLocalDateKey(), minutes: '', mode: 'reached' }])
+              }
+              className="inline-flex items-center gap-0.5 rounded-md border border-[var(--gold)]/60 bg-[var(--gold-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:opacity-90"
+            >
+              <Clock className="h-2.5 w-2.5" />+ เรียนถึงเวลา
+            </button>
+          )}
+          {clipSecs > 0 && drafts.length >= 1 && (
             <button
               type="button"
               onClick={() => {
+                if (drafts.length === 1) {
+                  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(drafts[0].date)
+                    ? drafts[0].date
+                    : getLocalDateKey();
+                  onChange([
+                    { date: targetDate, minutes: formatSecondsToHms(clipSecs), mode: 'duration' },
+                  ]);
+                  return;
+                }
                 const validDates = drafts
                   .map((d) => d.date)
                   .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
                 const targetDates = validDates.length > 0 ? validDates : [getLocalDateKey()];
-                const split = splitMinutesAcrossDates(validClipMins, targetDates);
+                const split = splitMinutesAcrossDates(
+                  validClipMins || Math.max(1, Math.round(clipSecs / 60)),
+                  targetDates
+                );
                 onChange(
-                  split.map((s) => ({ date: s.date, minutes: formatMinutesToHms(s.durationMinutes) }))
+                  split.map((s) => ({
+                    date: s.date,
+                    minutes: formatMinutesToHms(s.durationMinutes),
+                    mode: 'duration' as const,
+                  }))
                 );
               }}
               className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
@@ -200,7 +298,7 @@ function SessionDraftsEditor({
           <button
             type="button"
             onClick={() =>
-              onChange([...drafts, { date: getLocalDateKey(), minutes: '' }])
+              onChange([...drafts, { date: getLocalDateKey(), minutes: '', mode: 'duration' }])
             }
             className="inline-flex items-center gap-0.5 rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:opacity-90"
           >
@@ -212,7 +310,9 @@ function SessionDraftsEditor({
 
       <div className="space-y-1.5">
         {drafts.map((row, idx) => {
-          const parsedRowMins = parseDurationToMinutes(row.minutes);
+          const rowRes = resolved.rows[idx];
+          const isReached = row.mode === 'reached';
+          const canUseReached = rowRes.priorSecs > 0;
           return (
             <div key={idx} className="flex flex-wrap items-center gap-1.5">
               <input
@@ -226,23 +326,101 @@ function SessionDraftsEditor({
                 }}
                 className={`${inputHeight} flex-1 min-w-[120px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
               />
-              <input
-                type="text"
-                inputMode="numeric"
-                value={row.minutes}
-                onChange={(e) => {
-                  const next = drafts.map((d, i) =>
-                    i === idx ? { ...d, minutes: e.target.value } : d
-                  );
-                  onChange(next);
-                }}
-                placeholder="hh:mm:ss เช่น 01:10:00"
-                className={`${inputHeight} w-36 sm:w-40 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
-              />
-              {parsedRowMins !== undefined && (
-                <span className="text-[10px] font-semibold tabular-nums text-[var(--accent-text)]">
-                  = {parsedRowMins} นาที
-                </span>
+              {canUseReached && (
+                <div className="inline-flex overflow-hidden rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-[10px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isReached) return;
+                      const converted =
+                        rowRes.deltaSecs > 0 ? formatSecondsToHms(rowRes.deltaSecs) : '';
+                      onChange(
+                        drafts.map((d, i) =>
+                          i === idx ? { ...d, mode: 'duration', minutes: converted } : d
+                        )
+                      );
+                    }}
+                    className={`px-2 py-1 transition-colors ${
+                      !isReached
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    ระยะเวลา
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isReached) return;
+                      const converted =
+                        rowRes.deltaSecs > 0
+                          ? formatSecondsToHms(rowRes.priorSecs + rowRes.deltaSecs)
+                          : '';
+                      onChange(
+                        drafts.map((d, i) =>
+                          i === idx ? { ...d, mode: 'reached', minutes: converted } : d
+                        )
+                      );
+                    }}
+                    className={`px-2 py-1 transition-colors ${
+                      isReached
+                        ? 'bg-[var(--gold)] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    ถึงเวลา
+                  </button>
+                </div>
+              )}
+              {isReached ? (
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={row.minutes}
+                  onChange={(e) => {
+                    const next = drafts.map((d, i) =>
+                      i === idx ? { ...d, minutes: e.target.value } : d
+                    );
+                    onChange(next);
+                  }}
+                  placeholder="ถึงเวลา เช่น 01:23:45"
+                  className={`${inputHeight} w-36 sm:w-40 rounded-lg border border-[var(--gold)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
+                />
+              ) : (
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={row.minutes}
+                  onChange={(e) => {
+                    const next = drafts.map((d, i) =>
+                      i === idx ? { ...d, minutes: e.target.value } : d
+                    );
+                    onChange(next);
+                  }}
+                  placeholder="hh:mm:ss เช่น 01:10:00"
+                  className={`${inputHeight} w-36 sm:w-40 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
+                />
+              )}
+              {isReached ? (
+                rowRes.error ? (
+                  <span className="text-[10px] font-semibold tabular-nums text-[var(--danger)]">
+                    {rowRes.error}
+                  </span>
+                ) : rowRes.deltaSecs > 0 ? (
+                  <span className="text-[10px] font-semibold tabular-nums text-[var(--accent-text)]">
+                    เรียนเพิ่ม +{rowRes.deltaHms} (= {rowRes.deltaMinutes} นาที)
+                  </span>
+                ) : (
+                  <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                    เดิมสะสม {formatSecondsToHms(rowRes.priorSecs)}
+                  </span>
+                )
+              ) : (
+                rowRes.deltaMinutes > 0 && (
+                  <span className="text-[10px] font-semibold tabular-nums text-[var(--accent-text)]">
+                    = {rowRes.deltaMinutes} นาที
+                  </span>
+                )
               )}
               {drafts.length > 1 && (
                 <button
@@ -263,8 +441,83 @@ function SessionDraftsEditor({
   );
 }
 
+function ReviewLogList({
+  reviews,
+  thaiFontSize,
+  arabicFontSize,
+  compact = false,
+  onEdit,
+  onDelete,
+}: {
+  reviews: AwammReviewLog[];
+  thaiFontSize: number;
+  arabicFontSize: number;
+  compact?: boolean;
+  onEdit: (review: AwammReviewLog) => void;
+  onDelete: (reviewId: string) => void;
+}) {
+  if (reviews.length === 0) return null;
+  return (
+    <div className={compact ? 'mt-1.5 space-y-1.5' : 'space-y-2'}>
+      {reviews.map((rev, idx) => (
+        <div
+          key={rev.id}
+          className="rounded-lg border border-violet-500/25 bg-violet-500/5 p-2.5 text-xs space-y-1.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                <RotateCcw className="h-2.5 w-2.5" />
+                ทบทวนรอบที่ {idx + 1}
+              </span>
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {formatThaiDate(rev.date)}
+              </span>
+              {rev.durationMinutes > 0 && (
+                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--text-primary)] border border-[var(--border-color)]/70">
+                  {rev.durationHms
+                    ? `${formatDurationTh(rev.durationMinutes)} (${rev.durationHms})`
+                    : formatDurationTh(rev.durationMinutes)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onEdit(rev)}
+                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                title="แก้ไขบันทึกทบทวน"
+              >
+                แก้ไข
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(rev.id)}
+                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                title="ลบบันทึกทบทวน"
+                aria-label="ลบบันทึกทบทวน"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+          {rev.note && (
+            <ArticleContentRenderer
+              content={rev.note}
+              thaiFontSize={thaiFontSize}
+              arabicFontSize={arabicFontSize}
+              compact
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function AwammView() {
   const {
+    settings,
     awammEntries,
     awammSubTab: subTab,
     setAwammSubTab: setSubTab,
@@ -274,6 +527,7 @@ export function AwammView() {
     savingsGoals,
     saveDonationEntry,
     removeDonationEntry,
+    jumpToArticleStudio,
   } = useApp();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -285,6 +539,14 @@ export function AwammView() {
   const [durationInput, setDurationInput] = useState<string>('00:45:00');
   const [keyTakeaways, setKeyTakeaways] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+  const [refInsertTarget, setRefInsertTarget] = useState<AwammNoteTarget | null>(null);
+  const [symbolsTarget, setSymbolsTarget] = useState<AwammNoteTarget | null>(null);
+  const [previewTakeaways, setPreviewTakeaways] = useState(false);
+
+  const keyTakeawaysRef = useRef<HTMLTextAreaElement | null>(null);
+  const epNoteRef = useRef<HTMLTextAreaElement | null>(null);
+  const quickEpNoteRef = useRef<HTMLTextAreaElement | null>(null);
+  const reviewNoteRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Book reading page progress fields (for category === 'book_reading')
   const [pagesReadInput, setPagesReadInput] = useState<string>('');
@@ -292,6 +554,8 @@ export function AwammView() {
 
   // Online course / series episode tracking fields (for category === 'online_study')
   const [clipDurationInput, setClipDurationInput] = useState<string>('');
+  const [standaloneBaselineSecs, setStandaloneBaselineSecs] = useState<number>(0);
+  const [standaloneReachedInput, setStandaloneReachedInput] = useState<string>('');
   const [totalEpisodesInput, setTotalEpisodesInput] = useState<string>('');
   const [studiedEpisodes, setStudiedEpisodes] = useState<AwammEpisodeItem[]>([]);
   const [epNumberInput, setEpNumberInput] = useState<string>('1');
@@ -330,6 +594,14 @@ export function AwammView() {
   const [filterCategory, setFilterCategory] = useState<'all' | AwammCategory>('all');
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Review modal states (for post-completion review duration & incremental notes)
+  const [reviewTarget, setReviewTarget] = useState<ReviewModalTarget | null>(null);
+  const [reviewDate, setReviewDate] = useState<string>(() => getLocalDateKey());
+  const [reviewDurationInput, setReviewDurationInput] = useState<string>('');
+  const [reviewNoteInput, setReviewNoteInput] = useState<string>('');
+  const [previewReviewNote, setPreviewReviewNote] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const donationById = useMemo(() => {
     const map = new Map<string, DonationEntry>();
@@ -378,10 +650,12 @@ export function AwammView() {
         (e.source?.toLowerCase().includes(q) ?? false) ||
         e.keyTakeaways.toLowerCase().includes(q) ||
         (e.tags?.some((t) => t.toLowerCase().includes(q)) ?? false) ||
+        (e.reviews?.some((r) => r.note?.toLowerCase().includes(q)) ?? false) ||
         (e.studiedEpisodes?.some(
           (ep) =>
             (ep.title?.toLowerCase().includes(q) ?? false) ||
-            (ep.note?.toLowerCase().includes(q) ?? false)
+            (ep.note?.toLowerCase().includes(q)) ||
+            (ep.reviews?.some((r) => r.note?.toLowerCase().includes(q)) ?? false)
         ) ??
           false)
       );
@@ -398,6 +672,96 @@ export function AwammView() {
     [studiedEpisodes]
   );
 
+  const activeReviewContext = useMemo(() => {
+    if (!reviewTarget) return null;
+    const entry = awammEntries.find((e) => e.id === reviewTarget.entryId);
+    if (!entry) return null;
+    if (reviewTarget.kind === 'episode') {
+      const episode = (entry.studiedEpisodes ?? []).find(
+        (ep) => ep.episodeNumber === reviewTarget.episodeNumber
+      );
+      if (!episode) return null;
+      const existingReviews = episode.reviews ?? [];
+      const editingReview = reviewTarget.reviewId
+        ? existingReviews.find((r) => r.id === reviewTarget.reviewId)
+        : undefined;
+      const clipSecs =
+        parseDurationToSeconds(episode.clipDurationHms) ??
+        (typeof episode.clipDurationMinutes === 'number' && episode.clipDurationMinutes > 0
+          ? Math.round(episode.clipDurationMinutes * 60)
+          : 0);
+      const roundNumber = editingReview
+        ? existingReviews.findIndex((r) => r.id === editingReview.id) + 1
+        : existingReviews.length + 1;
+      return {
+        entry,
+        episode,
+        clipSecs,
+        roundNumber: Math.max(1, roundNumber),
+        isEditing: Boolean(editingReview),
+      };
+    }
+    const existingReviews = entry.reviews ?? [];
+    const editingReview = reviewTarget.reviewId
+      ? existingReviews.find((r) => r.id === reviewTarget.reviewId)
+      : undefined;
+    const clipSecs =
+      parseDurationToSeconds(entry.clipDurationHms) ??
+      (typeof entry.clipDurationMinutes === 'number' && entry.clipDurationMinutes > 0
+        ? Math.round(entry.clipDurationMinutes * 60)
+        : 0);
+    const roundNumber = editingReview
+      ? existingReviews.findIndex((r) => r.id === editingReview.id) + 1
+      : existingReviews.length + 1;
+    return {
+      entry,
+      episode: undefined,
+      clipSecs,
+      roundNumber: Math.max(1, roundNumber),
+      isEditing: Boolean(editingReview),
+    };
+  }, [reviewTarget, awammEntries]);
+
+  const insertSnippetIntoTarget = (target: AwammNoteTarget, snippet: string) => {
+    const refMap: Record<AwammNoteTarget, React.RefObject<HTMLTextAreaElement | null>> = {
+      keyTakeaways: keyTakeawaysRef,
+      epNote: epNoteRef,
+      quickEpNote: quickEpNoteRef,
+      reviewNote: reviewNoteRef,
+    };
+    const valueMap: Record<AwammNoteTarget, string> = {
+      keyTakeaways,
+      epNote: epNoteInput,
+      quickEpNote,
+      reviewNote: reviewNoteInput,
+    };
+    const setterMap: Record<AwammNoteTarget, (val: string) => void> = {
+      keyTakeaways: setKeyTakeaways,
+      epNote: setEpNoteInput,
+      quickEpNote: setQuickEpNote,
+      reviewNote: setReviewNoteInput,
+    };
+
+    const ta = refMap[target].current;
+    const current = valueMap[target];
+    const setValue = setterMap[target];
+
+    if (!ta) {
+      setValue(current ? `${current}\n${snippet}` : snippet);
+      return;
+    }
+
+    const start = ta.selectionStart ?? current.length;
+    const end = ta.selectionEnd ?? current.length;
+    const next = current.slice(0, start) + snippet + current.slice(end);
+    setValue(next);
+    requestAnimationFrame(() => {
+      ta.focus();
+      const pos = start + snippet.length;
+      ta.setSelectionRange(pos, pos);
+    });
+  };
+
   const openNewForm = () => {
     setEditingId(null);
     setCategory('live_lecture');
@@ -410,6 +774,8 @@ export function AwammView() {
     setPagesReadInput('');
     setTotalPagesInput('');
     setClipDurationInput('');
+    setStandaloneBaselineSecs(0);
+    setStandaloneReachedInput('');
     setTotalEpisodesInput('');
     setStudiedEpisodes([]);
     setEpNumberInput('1');
@@ -419,12 +785,18 @@ export function AwammView() {
     setEpNoteInput('');
     setEpBulkInput('');
     setShowFormEpisodeGrid(false);
+    setSymbolsTarget(null);
+    setRefInsertTarget(null);
+    setPreviewTakeaways(false);
     setIncludeMosqueDonation(false);
     setUseMosqueDirect(true);
     setMosqueDirectInput('200');
     setUseMosqueFood(false);
     setMosqueFoodInput('150');
     setEditingLinkedDonationId(null);
+    setSymbolsTarget(null);
+    setRefInsertTarget(null);
+    setPreviewTakeaways(false);
     setFormOpen(true);
   };
 
@@ -435,8 +807,8 @@ export function AwammView() {
     setTitle(entry.title);
     setSource(entry.source ?? '');
     setDurationInput(
-      entry.category !== 'book_reading' && entry.durationMinutes
-        ? formatMinutesToHms(entry.durationMinutes)
+      entry.category !== 'book_reading'
+        ? entry.durationHms || formatMinutesToHms(entry.durationMinutes)
         : ''
     );
     setKeyTakeaways(entry.keyTakeaways);
@@ -444,6 +816,13 @@ export function AwammView() {
     setPagesReadInput(entry.pagesRead ? String(entry.pagesRead) : '');
     setTotalPagesInput(entry.totalPages ? String(entry.totalPages) : '');
     setClipDurationInput(entry.clipDurationHms || formatMinutesToHms(entry.clipDurationMinutes));
+    setStandaloneBaselineSecs(
+      entry.category === 'online_study' && (!entry.studiedEpisodes || entry.studiedEpisodes.length === 0)
+        ? parseDurationToSeconds(entry.durationHms) ??
+            (entry.durationMinutes ? Math.round(entry.durationMinutes * 60) : 0)
+        : 0
+    );
+    setStandaloneReachedInput('');
     setTotalEpisodesInput(entry.totalEpisodes ? String(entry.totalEpisodes) : '');
     const eps = entry.studiedEpisodes ? [...entry.studiedEpisodes] : [];
     setStudiedEpisodes(eps);
@@ -454,6 +833,9 @@ export function AwammView() {
     setEpNoteInput('');
     setEpBulkInput('');
     setShowFormEpisodeGrid(false);
+    setSymbolsTarget(null);
+    setRefInsertTarget(null);
+    setPreviewTakeaways(false);
 
     const linked = entry.linkedDonationId ? donationById.get(entry.linkedDonationId) : undefined;
     if (linked) {
@@ -484,12 +866,19 @@ export function AwammView() {
     epNote: string,
     epClipInput?: string
   ): AwammEpisodeItem => {
-    const validSessions = drafts
-      .map((s) => ({
-        date: s.date,
-        durationMinutes: parseDurationToMinutes(s.minutes) ?? 0,
-      }))
-      .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date) && s.durationMinutes > 0);
+    const resolved = resolveSessionDraftDurations(drafts);
+    const secsByDate = new Map<string, number>();
+    for (const row of resolved.rows) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) || row.deltaSecs <= 0) continue;
+      secsByDate.set(row.date, (secsByDate.get(row.date) ?? 0) + row.deltaSecs);
+    }
+    const validSessions = Array.from(secsByDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([dateKey, secs]) => ({
+        date: dateKey,
+        durationMinutes: Math.max(1, Math.round(secs / 60)),
+        durationHms: formatSecondsToHms(secs),
+      }));
 
     const fallbackDate =
       drafts.find((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date))?.date ?? getLocalDateKey();
@@ -583,13 +972,18 @@ export function AwammView() {
     setEpClipDurationInput(ep.clipDurationHms || formatMinutesToHms(ep.clipDurationMinutes));
     if (ep.sessions && ep.sessions.length > 0) {
       setEpSessions(
-        ep.sessions.map((s) => ({ date: s.date, minutes: formatMinutesToHms(s.durationMinutes) }))
+        ep.sessions.map((s) => ({
+          date: s.date,
+          minutes: s.durationHms || formatMinutesToHms(s.durationMinutes),
+          mode: 'duration',
+        }))
       );
     } else {
       setEpSessions([
         {
           date: ep.studiedDate ?? getLocalDateKey(),
           minutes: formatMinutesToHms(ep.durationMinutes),
+          mode: 'duration',
         },
       ]);
     }
@@ -645,7 +1039,8 @@ export function AwammView() {
         setQuickEpSessions(
           ep.sessions.map((s) => ({
             date: s.date,
-            minutes: formatMinutesToHms(s.durationMinutes),
+            minutes: s.durationHms || formatMinutesToHms(s.durationMinutes),
+            mode: 'duration',
           }))
         );
       } else {
@@ -653,6 +1048,7 @@ export function AwammView() {
           {
             date: ep.studiedDate ?? getLocalDateKey(),
             minutes: formatMinutesToHms(ep.durationMinutes),
+            mode: 'duration',
           },
         ]);
       }
@@ -691,6 +1087,180 @@ export function AwammView() {
     });
     setQuickEpisodeEntryId(null);
     setExpandedEpisodeEntryIds((prev) => ({ ...prev, [entry.id]: true }));
+  };
+
+  const handleCompleteCardEpisode = (entry: AwammEntry, ep: AwammEpisodeItem) => {
+    const today = getLocalDateKey();
+    const updatedEp = completeEpisodeWithRemaining(ep, today);
+    const nextEpisodes = normalizeAwammEpisodes([
+      ...(entry.studiedEpisodes ?? []).filter((item) => item.episodeNumber !== ep.episodeNumber),
+      updatedEp,
+    ]);
+    const epMinsSum = nextEpisodes.reduce(
+      (sum, item) => sum + getEffectiveEpisodeMinutes(item),
+      0
+    );
+    const studiedDate = updatedEp.studiedDate ?? entry.date;
+    saveAwammEntry({
+      ...entry,
+      date: studiedDate > entry.date ? studiedDate : entry.date,
+      studiedEpisodes: nextEpisodes,
+      durationMinutes: epMinsSum > 0 ? epMinsSum : entry.durationMinutes,
+    });
+  };
+
+  const openEpisodeReviewModal = (
+    entry: AwammEntry,
+    ep: AwammEpisodeItem,
+    existingReview?: AwammReviewLog
+  ) => {
+    setReviewTarget({
+      kind: 'episode',
+      entryId: entry.id,
+      episodeNumber: ep.episodeNumber,
+      reviewId: existingReview?.id,
+    });
+    setReviewDate(existingReview?.date ?? getLocalDateKey());
+    setReviewDurationInput(
+      existingReview?.durationHms || formatMinutesToHms(existingReview?.durationMinutes)
+    );
+    setReviewNoteInput(existingReview?.note ?? '');
+    setPreviewReviewNote(false);
+    setReviewError(null);
+    setSymbolsTarget(null);
+  };
+
+  const openEntryReviewModal = (entry: AwammEntry, existingReview?: AwammReviewLog) => {
+    setReviewTarget({
+      kind: 'entry',
+      entryId: entry.id,
+      reviewId: existingReview?.id,
+    });
+    setReviewDate(existingReview?.date ?? getLocalDateKey());
+    setReviewDurationInput(
+      existingReview?.durationHms || formatMinutesToHms(existingReview?.durationMinutes)
+    );
+    setReviewNoteInput(existingReview?.note ?? '');
+    setPreviewReviewNote(false);
+    setReviewError(null);
+    setSymbolsTarget(null);
+  };
+
+  const handleSaveReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewTarget) return;
+    const entry = awammEntries.find((item) => item.id === reviewTarget.entryId);
+    if (!entry) return;
+
+    const cleanHms = normalizeDurationHms(reviewDurationInput);
+    const parsedMins = parseDurationToMinutes(cleanHms ?? reviewDurationInput) ?? 0;
+    const trimmedNote = reviewNoteInput.trim();
+    if (parsedMins <= 0 && !trimmedNote) {
+      setReviewError('กรุณาระบุเวลาที่ทบทวน หรือโน้ตความเข้าใจเพิ่มเติมอย่างน้อย 1 อย่าง');
+      return;
+    }
+
+    const revDate = /^\d{4}-\d{2}-\d{2}$/.test(reviewDate) ? reviewDate : getLocalDateKey();
+    const revId =
+      reviewTarget.reviewId ??
+      `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const nextReview: AwammReviewLog = {
+      id: revId,
+      date: revDate,
+      durationMinutes: parsedMins,
+      ...(cleanHms && parsedMins > 0 ? { durationHms: cleanHms } : {}),
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    };
+
+    if (reviewTarget.kind === 'episode') {
+      const targetEp = (entry.studiedEpisodes ?? []).find(
+        (ep) => ep.episodeNumber === reviewTarget.episodeNumber
+      );
+      if (!targetEp) return;
+      const mergedReviews = normalizeAwammReviews([
+        ...(targetEp.reviews ?? []).filter((r) => r.id !== revId),
+        nextReview,
+      ]);
+      const updatedEp: AwammEpisodeItem = {
+        ...targetEp,
+        reviews: mergedReviews,
+        studiedDate:
+          !targetEp.studiedDate || revDate > targetEp.studiedDate
+            ? revDate
+            : targetEp.studiedDate,
+      };
+      const nextEpisodes = normalizeAwammEpisodes([
+        ...(entry.studiedEpisodes ?? []).filter(
+          (ep) => ep.episodeNumber !== reviewTarget.episodeNumber
+        ),
+        updatedEp,
+      ]);
+      const epMinsSum = nextEpisodes.reduce(
+        (sum, item) => sum + getEffectiveEpisodeMinutes(item),
+        0
+      );
+      saveAwammEntry({
+        ...entry,
+        date: revDate > entry.date ? revDate : entry.date,
+        studiedEpisodes: nextEpisodes,
+        durationMinutes: epMinsSum > 0 ? epMinsSum : entry.durationMinutes,
+      });
+    } else {
+      const mergedReviews = normalizeAwammReviews([
+        ...(entry.reviews ?? []).filter((r) => r.id !== revId),
+        nextReview,
+      ]);
+      saveAwammEntry({
+        ...entry,
+        date: revDate > entry.date ? revDate : entry.date,
+        reviews: mergedReviews,
+      });
+    }
+
+    setReviewTarget(null);
+    setReviewError(null);
+    setSymbolsTarget(null);
+  };
+
+  const handleDeleteReview = (
+    entry: AwammEntry,
+    reviewId: string,
+    episodeNumber?: number
+  ) => {
+    if (typeof episodeNumber === 'number') {
+      const nextEpisodes = normalizeAwammEpisodes(
+        (entry.studiedEpisodes ?? []).map((ep) => {
+          if (ep.episodeNumber !== episodeNumber) return ep;
+          const nextReviews = (ep.reviews ?? []).filter((r) => r.id !== reviewId);
+          return {
+            ...ep,
+            reviews: nextReviews.length > 0 ? nextReviews : undefined,
+          };
+        })
+      );
+      const epMinsSum = nextEpisodes.reduce(
+        (sum, item) => sum + getEffectiveEpisodeMinutes(item),
+        0
+      );
+      saveAwammEntry({
+        ...entry,
+        studiedEpisodes: nextEpisodes,
+        durationMinutes: epMinsSum > 0 ? epMinsSum : entry.durationMinutes,
+      });
+      return;
+    }
+
+    const nextReviews = (entry.reviews ?? []).filter((r) => r.id !== reviewId);
+    saveAwammEntry({
+      ...entry,
+      reviews: nextReviews.length > 0 ? nextReviews : undefined,
+    });
+  };
+
+  const handlePromoteToArticle = (entry: AwammEntry, ep?: AwammEpisodeItem) => {
+    const draft = buildArticleDraftFromAwamm(entry, ep);
+    upsertDraftArticle(draft);
+    jumpToArticleStudio(draft.id);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -763,6 +1333,10 @@ export function AwammView() {
         : category === 'online_study' && formEpisodeDurationSum > 0
           ? formEpisodeDurationSum
           : parsedDurationMins;
+    const cleanDurationHms =
+      category === 'online_study' && !cleanEpisodes
+        ? normalizeDurationHms(durationInput)
+        : undefined;
 
     saveAwammEntry({
       id: awammId,
@@ -773,6 +1347,7 @@ export function AwammView() {
       clipDurationHms: cleanClipDurationHms,
       clipDurationMinutes: clipDurationNum,
       durationMinutes: resolvedDuration,
+      durationHms: cleanDurationHms,
       pagesRead: category === 'book_reading' && pagesReadNum > 0 ? pagesReadNum : undefined,
       totalPages: category === 'book_reading' && totalPagesNum > 0 ? totalPagesNum : undefined,
       totalEpisodes:
@@ -870,7 +1445,9 @@ export function AwammView() {
       {/* Add / Edit Form Modal */}
       <ModalDialog
         open={formOpen}
-        onClose={() => setFormOpen(false)}
+        onClose={() => {
+          if (!refInsertTarget) setFormOpen(false);
+        }}
         title={editingId ? 'แก้ไขบันทึกการเรียนรู้' : 'บันทึกสิ่งที่ได้เรียนรู้วันนี้'}
         maxWidthClass="max-w-3xl"
       >
@@ -988,58 +1565,129 @@ export function AwammView() {
           {category === 'online_study' && (() => {
             const clipMinsPreview = parseDurationToMinutes(clipDurationInput) ?? 0;
             const totalDurPreview = parseDurationToMinutes(durationInput);
+            const clipSecs =
+              parseDurationToSeconds(clipDurationInput) ?? clipMinsPreview * 60;
+            const curDurSecs = parseDurationToSeconds(durationInput) ?? 0;
+            const reachedSecs = parseDurationToSeconds(standaloneReachedInput) ?? 0;
+            const reachedValid =
+              standaloneBaselineSecs > 0 && reachedSecs > standaloneBaselineSecs;
+            const reachedInvalid =
+              Boolean(standaloneReachedInput.trim()) &&
+              (reachedSecs === 0 || reachedSecs <= standaloneBaselineSecs);
             return (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <label className="block text-xs font-semibold text-[var(--text-muted)]">
-                      ความยาวเต็มคลิป (hh:mm:ss, ไม่บังคับ)
-                    </label>
-                    {clipMinsPreview > 0 && (
-                      <span className="text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
-                        = {clipMinsPreview} นาที ({formatDurationTh(clipMinsPreview)})
-                      </span>
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                        ความยาวเต็มคลิป (hh:mm:ss, ไม่บังคับ)
+                      </label>
+                      {clipMinsPreview > 0 && (
+                        <span className="text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
+                          = {clipMinsPreview} นาที ({formatDurationTh(clipMinsPreview)})
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={clipDurationInput}
+                      onChange={(e) => setClipDurationInput(e.target.value)}
+                      placeholder="hh:mm:ss เช่น 02:21:48"
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                      <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                        เวลาที่ศึกษา/ทบทวนรวม (hh:mm:ss, ไม่บังคับ)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {totalDurPreview && (
+                          <span className="text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
+                            = {totalDurPreview} นาที ({formatDurationTh(totalDurPreview)})
+                          </span>
+                        )}
+                        {studiedEpisodes.length === 0 && clipSecs > 0 && curDurSecs < clipSecs && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDurationInput(
+                                normalizeDurationHms(clipDurationInput) ||
+                                  formatSecondsToHms(clipSecs)
+                              );
+                              setStandaloneReachedInput('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-600/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            <Check className="h-3 w-3" />
+                            เรียนจบแล้ว
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={durationInput}
+                      onChange={(e) => {
+                        setDurationInput(e.target.value);
+                        if (standaloneReachedInput) setStandaloneReachedInput('');
+                      }}
+                      placeholder={
+                        formEpisodeDurationSum > 0
+                          ? formatMinutesToHms(formEpisodeDurationSum)
+                          : 'hh:mm:ss เช่น 01:00:00'
+                      }
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    {formEpisodeDurationSum > 0 && (
+                      <div className="mt-1 text-[11px] font-medium text-[var(--accent-text)]">
+                        รวมอัตโนมัติจากรายตอน: {formatDurationTh(formEpisodeDurationSum)} (
+                        {formatMinutesToHms(formEpisodeDurationSum)})
+                      </div>
                     )}
                   </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={clipDurationInput}
-                    onChange={(e) => setClipDurationInput(e.target.value)}
-                    placeholder="hh:mm:ss เช่น 02:21:48"
-                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                  />
                 </div>
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <label className="block text-xs font-semibold text-[var(--text-muted)]">
-                      เวลาที่ศึกษา/ทบทวนรวม (hh:mm:ss, ไม่บังคับ)
-                    </label>
-                    {totalDurPreview && (
-                      <span className="text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
-                        = {totalDurPreview} นาที ({formatDurationTh(totalDurPreview)})
+
+                {editingId &&
+                  studiedEpisodes.length === 0 &&
+                  standaloneBaselineSecs > 0 &&
+                  (clipSecs === 0 || standaloneBaselineSecs < clipSecs) && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-3 py-2 text-xs">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        เรียนต่อถึงเวลา (เดิมสะสม {formatSecondsToHms(standaloneBaselineSecs)}):
                       </span>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={durationInput}
-                    onChange={(e) => setDurationInput(e.target.value)}
-                    placeholder={
-                      formEpisodeDurationSum > 0
-                        ? formatMinutesToHms(formEpisodeDurationSum)
-                        : 'hh:mm:ss เช่น 01:00:00'
-                    }
-                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                  {formEpisodeDurationSum > 0 && (
-                    <div className="mt-1 text-[11px] font-medium text-[var(--accent-text)]">
-                      รวมอัตโนมัติจากรายตอน: {formatDurationTh(formEpisodeDurationSum)} (
-                      {formatMinutesToHms(formEpisodeDurationSum)})
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={standaloneReachedInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setStandaloneReachedInput(val);
+                          const nextSecs = parseDurationToSeconds(val) ?? 0;
+                          if (nextSecs > standaloneBaselineSecs) {
+                            setDurationInput(formatSecondsToHms(nextSecs));
+                          } else if (!val.trim()) {
+                            setDurationInput(formatSecondsToHms(standaloneBaselineSecs));
+                          }
+                        }}
+                        placeholder="ถึงเวลา เช่น 01:23:45"
+                        className="min-h-[34px] w-40 rounded-lg border border-[var(--gold)] bg-[var(--bg-surface)] px-2.5 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      {reachedValid && (
+                        <span className="font-semibold tabular-nums text-[var(--accent-text)]">
+                          เรียนเพิ่มครั้งนี้ +{formatSecondsToHms(reachedSecs - standaloneBaselineSecs)} (
+                          {Math.max(1, Math.round((reachedSecs - standaloneBaselineSecs) / 60))} นาที)
+                        </span>
+                      )}
+                      {reachedInvalid && (
+                        <span className="font-semibold tabular-nums text-[var(--danger)]">
+                          ต้องมากกว่าเวลาเดิม ({formatSecondsToHms(standaloneBaselineSecs)})
+                        </span>
+                      )}
                     </div>
                   )}
-                </div>
               </div>
             );
           })()}
@@ -1275,16 +1923,49 @@ export function AwammView() {
                         className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-                        โน้ตเฉพาะตอน (ไม่บังคับ)
-                      </label>
-                      <input
-                        type="text"
+                    <div className="sm:col-span-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="block text-[11px] font-semibold text-[var(--text-muted)]">
+                          โน้ตเฉพาะตอน (ไม่บังคับ)
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setRefInsertTarget('epNote')}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            <span>+ อายะฮ์ / ฮะดีษ</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSymbolsTarget((prev) => (prev === 'epNote' ? null : 'epNote'))
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                              symbolsTarget === 'epNote'
+                                ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                                : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--gold)]'
+                            }`}
+                          >
+                            <Sparkles className="h-3 w-3 text-[var(--gold)]" />
+                            <span>อักขระพิเศษ</span>
+                          </button>
+                        </div>
+                      </div>
+                      {symbolsTarget === 'epNote' && (
+                        <SpecialSymbolsBar
+                          onInsert={(snippet) => insertSnippetIntoTarget('epNote', snippet)}
+                          onClose={() => setSymbolsTarget(null)}
+                        />
+                      )}
+                      <textarea
+                        ref={epNoteRef}
+                        rows={2}
                         value={epNoteInput}
                         onChange={(e) => setEpNoteInput(e.target.value)}
-                        placeholder="สรุป / หมายเหตุสั้นๆ"
-                        className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        placeholder="สรุป / หมายเหตุสั้นๆ (แทรกอายะฮ์ ฮะดีษ หรืออักขระพิเศษได้)"
+                        className="font-thai w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1292,6 +1973,7 @@ export function AwammView() {
                   <SessionDraftsEditor
                     drafts={epSessions}
                     onChange={setEpSessions}
+                    clipDurationHms={normalizeDurationHms(epClipDurationInput)}
                     clipDurationMinutes={parseDurationToMinutes(epClipDurationInput)}
                   />
 
@@ -1423,8 +2105,16 @@ export function AwammView() {
                                 </div>
                               )}
                               {ep.note && (
-                                <div className="text-[11px] text-[var(--text-secondary)]">
-                                  โน้ต: {ep.note}
+                                <div className="mt-1 rounded-lg bg-[var(--bg-surface)]/80 p-2 text-xs text-[var(--text-secondary)] space-y-1">
+                                  <div className="text-[10px] font-semibold text-[var(--text-muted)]">
+                                    โน้ต:
+                                  </div>
+                                  <ArticleContentRenderer
+                                    content={ep.note}
+                                    thaiFontSize={settings.thaiFontSize}
+                                    arabicFontSize={settings.arabicFontSize}
+                                    compact
+                                  />
                                 </div>
                               )}
                             </div>
@@ -1597,17 +2287,81 @@ export function AwammView() {
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-              สรุปสิ่งที่ได้เรียนรู้ / ข้อคิดเพื่อนำไปปรับใช้
-            </label>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                สรุปสิ่งที่ได้เรียนรู้ / ข้อคิดเพื่อนำไปปรับใช้
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRefInsertTarget('keyTakeaways')}
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/70 px-2.5 text-xs font-semibold text-[var(--accent-text)] hover:opacity-90"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>แทรกอายะฮ์ / ฮะดีษ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSymbolsTarget((prev) =>
+                      prev === 'keyTakeaways' ? null : 'keyTakeaways'
+                    )
+                  }
+                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+                    symbolsTarget === 'keyTakeaways'
+                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--gold)]'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--gold)]" />
+                  <span>อักขระพิเศษ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTakeaways((v) => !v)}
+                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+                    previewTakeaways
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{previewTakeaways ? 'ซ่อนตัวอย่าง' : 'ดูตัวอย่าง'}</span>
+                </button>
+              </div>
+            </div>
+
+            {symbolsTarget === 'keyTakeaways' && (
+              <SpecialSymbolsBar
+                onInsert={(snippet) => insertSnippetIntoTarget('keyTakeaways', snippet)}
+                onClose={() => setSymbolsTarget(null)}
+              />
+            )}
+
             <textarea
+              ref={keyTakeawaysRef}
               rows={4}
               value={keyTakeaways}
               onChange={(e) => setKeyTakeaways(e.target.value)}
-              placeholder="จดประเด็นสำคัญ ดะลีล หรือเป้าหมายที่ตั้งใจจะนำไปปฏิบัติ..."
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-sm leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              placeholder="จดประเด็นสำคัญ ดะลีล อายะฮ์ [[q:2:255]] ฮะดีษ [[h:nawawi40:1]] หรืออักขระพิเศษ..."
+              className="font-thai w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-sm leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
+
+            {previewTakeaways && keyTakeaways.trim() && (
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)]/45 p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  ตัวอย่างการแสดงผลโน้ต
+                </div>
+                <ArticleContentRenderer
+                  content={keyTakeaways}
+                  thaiFontSize={settings.thaiFontSize}
+                  arabicFontSize={settings.arabicFontSize}
+                  compact
+                  interactive={false}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1893,6 +2647,11 @@ export function AwammView() {
             const isBookEditing = editingBookPagesId === entry.id;
             const isQuickEpOpen = quickEpisodeEntryId === entry.id;
             const isEpsExpanded = Boolean(expandedEpisodeEntryIds[entry.id]);
+            const entryReviews = entry.reviews ?? [];
+            const entryReviewMins = getEffectiveEntryReviewMinutes(entry);
+            const canReviewEntry = isStandaloneEntryEligibleForReview(entry);
+            const canPromoteEntry =
+              entry.category === 'online_study' && hasAwammNotesForArticle(entry);
 
             return (
               <article
@@ -1946,6 +2705,13 @@ export function AwammView() {
                           {formatDurationTh(effectiveMinutes)}
                         </span>
                       )}
+                      {!hasCourseProgress && entryReviews.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-violet-500/15 px-2 py-0.5 font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+                          <RotateCcw className="h-3 w-3" />
+                          ทบทวน {entryReviews.length} รอบ
+                          {entryReviewMins > 0 ? ` (${formatDurationTh(entryReviewMins)})` : ''}
+                        </span>
+                      )}
                       {linkedDonation && (linkedDonation.directAmount ?? 0) > 0 && (
                         <button
                           type="button"
@@ -1980,7 +2746,29 @@ export function AwammView() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1 shrink-0">
+                    {canReviewEntry && (
+                      <button
+                        type="button"
+                        onClick={() => openEntryReviewModal(entry)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/10 px-2.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
+                        title="บันทึกเวลาและโน้ตการทบทวนเพิ่มเติม"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>+ ทบทวน</span>
+                      </button>
+                    )}
+                    {canPromoteEntry && (
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteToArticle(entry)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-[11px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+                        title="ต่อยอดโน้ตและบันทึกการทบทวนเป็นร่างบทความ"
+                      >
+                        <PenLine className="h-3 w-3" />
+                        <span className="hidden sm:inline">ต่อยอดเป็นบทความ</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditForm(entry)}
@@ -2239,16 +3027,53 @@ export function AwammView() {
                               className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
                             />
                           </div>
-                          <div className="sm:col-span-3">
-                            <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5">
-                              โน้ตเฉพาะตอน (ไม่บังคับ)
-                            </label>
-                            <input
-                              type="text"
+                          <div className="sm:col-span-3 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <label className="block text-[10px] font-semibold text-[var(--text-muted)]">
+                                โน้ตเฉพาะตอน (ไม่บังคับ)
+                              </label>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setRefInsertTarget('quickEpNote')}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                                >
+                                  <BookOpen className="h-3 w-3" />
+                                  <span>+ อายะฮ์ / ฮะดีษ</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSymbolsTarget((prev) =>
+                                      prev === 'quickEpNote' ? null : 'quickEpNote'
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                    symbolsTarget === 'quickEpNote'
+                                      ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                                      : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--gold)]'
+                                  }`}
+                                >
+                                  <Sparkles className="h-3 w-3 text-[var(--gold)]" />
+                                  <span>อักขระพิเศษ</span>
+                                </button>
+                              </div>
+                            </div>
+                            {symbolsTarget === 'quickEpNote' && (
+                              <SpecialSymbolsBar
+                                onInsert={(snippet) =>
+                                  insertSnippetIntoTarget('quickEpNote', snippet)
+                                }
+                                onClose={() => setSymbolsTarget(null)}
+                              />
+                            )}
+                            <textarea
+                              ref={quickEpNoteRef}
+                              rows={2}
                               value={quickEpNote}
                               onChange={(e) => setQuickEpNote(e.target.value)}
-                              placeholder="หมายเหตุสั้นๆ"
-                              className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
+                              placeholder="หมายเหตุสั้นๆ (แทรกอายะฮ์ ฮะดีษ หรืออักขระพิเศษได้)"
+                              className="font-thai w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             />
                           </div>
                         </div>
@@ -2256,6 +3081,7 @@ export function AwammView() {
                         <SessionDraftsEditor
                           drafts={quickEpSessions}
                           onChange={setQuickEpSessions}
+                          clipDurationHms={normalizeDurationHms(quickEpClipMinutes)}
                           clipDurationMinutes={parseDurationToMinutes(quickEpClipMinutes)}
                           compact
                         />
@@ -2317,9 +3143,22 @@ export function AwammView() {
                           })()}
 
                         {studiedEps.length > 0 && (
-                          <div className="max-h-64 overflow-y-auto space-y-1.5">
+                          <div className="max-h-80 overflow-y-auto space-y-1.5">
                             {studiedEps.map((ep) => {
-                              const epMins = getEffectiveEpisodeMinutes(ep);
+                              const epStudyMins = getEffectiveEpisodeStudyMinutes(ep);
+                              const epReviewMins = getEffectiveEpisodeReviewMinutes(ep);
+                              const epReviews = ep.reviews ?? [];
+                              const epStudiedSecs = getEffectiveEpisodeSeconds(ep);
+                              const epClipSecs =
+                                parseDurationToSeconds(ep.clipDurationHms) ??
+                                (typeof ep.clipDurationMinutes === 'number' &&
+                                ep.clipDurationMinutes > 0
+                                  ? Math.round(ep.clipDurationMinutes * 60)
+                                  : 0);
+                              const canQuickComplete =
+                                epClipSecs > 0 && epStudiedSecs < epClipSecs;
+                              const canReviewEp = isEpisodeEligibleForReview(ep);
+                              const canPromoteEp = hasAwammNotesForArticle(entry, ep);
                               return (
                                 <div
                                   key={ep.episodeNumber}
@@ -2339,8 +3178,18 @@ export function AwammView() {
                                       <EpisodeLengthBadges
                                         clipDurationHms={ep.clipDurationHms}
                                         clipDurationMinutes={ep.clipDurationMinutes}
-                                        studiedMinutes={epMins}
+                                        studiedMinutes={epStudyMins}
+                                        studiedSeconds={epStudiedSecs}
                                       />
+                                      {epReviews.length > 0 && (
+                                        <span className="inline-flex items-center gap-0.5 rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+                                          <RotateCcw className="h-2.5 w-2.5" />
+                                          ทบทวน {epReviews.length} รอบ
+                                          {epReviewMins > 0
+                                            ? ` (${formatDurationTh(epReviewMins)})`
+                                            : ''}
+                                        </span>
+                                      )}
                                       {(!ep.sessions || ep.sessions.length === 0) &&
                                         ep.studiedDate && (
                                           <span className="text-[11px] text-[var(--text-muted)]">
@@ -2356,18 +3205,71 @@ export function AwammView() {
                                             className="rounded border border-[var(--border-color)] bg-[var(--bg-elevated)] px-1.5 py-0.5 tabular-nums"
                                           >
                                             {formatThaiDate(s.date)}:{' '}
-                                            {formatDurationTh(s.durationMinutes)}
+                                            {s.durationHms
+                                              ? `${formatDurationTh(s.durationMinutes)} (${s.durationHms})`
+                                              : formatDurationTh(s.durationMinutes)}
                                           </span>
                                         ))}
                                       </div>
                                     )}
                                     {ep.note && (
-                                      <div className="text-[11px] text-[var(--text-secondary)]">
-                                        โน้ต: {ep.note}
+                                      <div className="mt-1 rounded-lg bg-[var(--bg-elevated)]/70 p-2 text-xs text-[var(--text-secondary)] space-y-1">
+                                        <div className="text-[10px] font-semibold text-[var(--text-muted)]">
+                                          โน้ต:
+                                        </div>
+                                        <ArticleContentRenderer
+                                          content={ep.note}
+                                          thaiFontSize={settings.thaiFontSize}
+                                          arabicFontSize={settings.arabicFontSize}
+                                          compact
+                                        />
                                       </div>
                                     )}
+                                    <ReviewLogList
+                                      reviews={epReviews}
+                                      thaiFontSize={settings.thaiFontSize}
+                                      arabicFontSize={settings.arabicFontSize}
+                                      compact
+                                      onEdit={(rev) => openEpisodeReviewModal(entry, ep, rev)}
+                                      onDelete={(revId) =>
+                                        handleDeleteReview(entry, revId, ep.episodeNumber)
+                                      }
+                                    />
                                   </div>
-                                  <div className="flex items-center gap-1 shrink-0">
+                                  <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                                    {canQuickComplete && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCompleteCardEpisode(entry, ep)}
+                                        className="inline-flex items-center gap-0.5 rounded border border-emerald-600/40 bg-emerald-500/15 px-1.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                                        title={`บันทึกเรียนจบตอนที่ ${ep.episodeNumber}`}
+                                      >
+                                        <Check className="h-3 w-3" />
+                                        เรียนจบแล้ว
+                                      </button>
+                                    )}
+                                    {canReviewEp && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEpisodeReviewModal(entry, ep)}
+                                        className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-500/10 px-1.5 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
+                                        title={`บันทึกการทบทวนตอนที่ ${ep.episodeNumber}`}
+                                      >
+                                        <RotateCcw className="h-3 w-3" />
+                                        ทบทวน
+                                      </button>
+                                    )}
+                                    {canPromoteEp && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteToArticle(entry, ep)}
+                                        className="inline-flex items-center gap-0.5 rounded border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-1.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+                                        title={`นำโน้ตตอนที่ ${ep.episodeNumber} ไปต่อยอดเป็นบทความ`}
+                                      >
+                                        <PenLine className="h-3 w-3" />
+                                        เป็นบทความ
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => openCardEpisodeEditor(entry, ep)}
@@ -2399,9 +3301,24 @@ export function AwammView() {
                 )}
 
                 {entry.keyTakeaways && (
-                  <p className="font-thai m-0 whitespace-pre-line rounded-xl bg-[var(--bg-subtle)]/55 p-3 text-sm text-[var(--text-primary)]">
-                    {entry.keyTakeaways}
-                  </p>
+                  <div className="rounded-xl bg-[var(--bg-subtle)]/55 p-3">
+                    <ArticleContentRenderer
+                      content={entry.keyTakeaways}
+                      thaiFontSize={settings.thaiFontSize}
+                      arabicFontSize={settings.arabicFontSize}
+                      compact
+                    />
+                  </div>
+                )}
+
+                {!hasCourseProgress && entryReviews.length > 0 && (
+                  <ReviewLogList
+                    reviews={entryReviews}
+                    thaiFontSize={settings.thaiFontSize}
+                    arabicFontSize={settings.arabicFontSize}
+                    onEdit={(rev) => openEntryReviewModal(entry, rev)}
+                    onDelete={(revId) => handleDeleteReview(entry, revId)}
+                  />
                 )}
 
                 {entry.tags && entry.tags.length > 0 && (
@@ -2424,6 +3341,239 @@ export function AwammView() {
       )}
       </>
       )}
+
+      <ModalDialog
+        open={reviewTarget !== null && activeReviewContext !== null}
+        onClose={() => {
+          setReviewTarget(null);
+          setReviewError(null);
+          setSymbolsTarget(null);
+        }}
+        title={
+          activeReviewContext?.isEditing
+            ? 'แก้ไขบันทึกการทบทวน'
+            : 'บันทึกการทบทวน'
+        }
+        subtitle={
+          activeReviewContext
+            ? `${activeReviewContext.entry.title}${
+                activeReviewContext.episode
+                  ? ` — ตอนที่ ${activeReviewContext.episode.episodeNumber}${
+                      activeReviewContext.episode.title
+                        ? `: ${activeReviewContext.episode.title}`
+                        : ''
+                    }`
+                  : ''
+              } (รอบที่ ${activeReviewContext.roundNumber})`
+            : undefined
+        }
+      >
+        {activeReviewContext && (
+          <form onSubmit={handleSaveReview} className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
+                  วันที่ทบทวน
+                </label>
+                <input
+                  type="date"
+                  value={reviewDate}
+                  onChange={(e) => setReviewDate(e.target.value)}
+                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                    เวลาที่ทบทวน (hh:mm:ss)
+                  </label>
+                  {parseDurationToMinutes(reviewDurationInput) && (
+                    <span className="text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+                      = {parseDurationToMinutes(reviewDurationInput)} นาที
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={reviewDurationInput}
+                  onChange={(e) => {
+                    setReviewDurationInput(e.target.value);
+                    if (reviewError) setReviewError(null);
+                  }}
+                  placeholder="hh:mm:ss เช่น 00:30:00"
+                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-sm tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[var(--text-muted)]">เวลาด่วน:</span>
+              {[15, 30, 45, 60].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => {
+                    setReviewDurationInput(formatMinutesToHms(mins));
+                    if (reviewError) setReviewError(null);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 font-medium ${
+                    parseDurationToMinutes(reviewDurationInput) === mins
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {mins} นาที
+                </button>
+              ))}
+              {activeReviewContext.clipSecs > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewDurationInput(
+                      formatSecondsToHms(activeReviewContext.clipSecs)
+                    );
+                    if (reviewError) setReviewError(null);
+                  }}
+                  className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-2.5 py-1 font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
+                >
+                  เท่าความยาวเต็ม ({formatSecondsToHms(activeReviewContext.clipSecs)})
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-[var(--text-muted)]">
+                  ความเข้าใจที่เพิ่มขึ้นในการทบทวนรอบนี้
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRefInsertTarget('reviewNote')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:border-[var(--accent)]"
+                  >
+                    <BookOpen className="h-3 w-3" />
+                    <span>+ อายะฮ์ / ฮะดีษ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSymbolsTarget((prev) =>
+                        prev === 'reviewNote' ? null : 'reviewNote'
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      symbolsTarget === 'reviewNote'
+                        ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--gold)]'
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3 text-[var(--gold)]" />
+                    <span>อักขระพิเศษ</span>
+                  </button>
+                  <div className="inline-flex overflow-hidden rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewReviewNote(false)}
+                      className={`px-2 py-1 ${
+                        !previewReviewNote
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      แก้ไข
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewReviewNote(true)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 ${
+                        previewReviewNote
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <Eye className="h-3 w-3" />
+                      ตัวอย่าง
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {symbolsTarget === 'reviewNote' && !previewReviewNote && (
+                <SpecialSymbolsBar
+                  onInsert={(snippet) => insertSnippetIntoTarget('reviewNote', snippet)}
+                  onClose={() => setSymbolsTarget(null)}
+                />
+              )}
+              {previewReviewNote ? (
+                <div className="min-h-[120px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3">
+                  {reviewNoteInput.trim() ? (
+                    <ArticleContentRenderer
+                      content={reviewNoteInput}
+                      thaiFontSize={settings.thaiFontSize}
+                      arabicFontSize={settings.arabicFontSize}
+                      compact
+                    />
+                  ) : (
+                    <span className="text-xs text-[var(--text-muted)]">
+                      ยังไม่มีข้อความโน้ตสำหรับแสดงตัวอย่าง
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <textarea
+                  ref={reviewNoteRef}
+                  rows={4}
+                  value={reviewNoteInput}
+                  onChange={(e) => {
+                    setReviewNoteInput(e.target.value);
+                    if (reviewError) setReviewError(null);
+                  }}
+                  placeholder="บันทึกประเด็นที่เข้าใจลึกซึ้งขึ้น คำอธิบายเพิ่มเติม หรือข้อคิดใหม่ที่ได้จากการทบทวนรอบนี้..."
+                  className="font-thai w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              )}
+            </div>
+
+            {reviewError && (
+              <div className="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs font-semibold text-[var(--danger)]">
+                {reviewError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewTarget(null);
+                  setReviewError(null);
+                  setSymbolsTarget(null);
+                }}
+                className="min-h-[40px] rounded-xl border border-[var(--border-color)] px-4 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-violet-600 px-5 text-xs font-semibold text-white hover:bg-violet-700"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>บันทึกการทบทวน</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+
+      <InsertReferenceModal
+        open={refInsertTarget !== null}
+        onClose={() => setRefInsertTarget(null)}
+        onInsert={(code) => {
+          if (refInsertTarget) {
+            insertSnippetIntoTarget(refInsertTarget, code);
+          }
+        }}
+      />
     </div>
   );
 }

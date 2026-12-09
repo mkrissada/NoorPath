@@ -491,8 +491,8 @@ def build_audio_manifests() -> dict[int, list[dict[str, str]]]:
         },
         {
             "id": "husary",
-            "nameTh": "เชค มะหฺมูด เคาะลีล อัล-หุศ็อรีย์",
-            "nameEn": "Mahmoud Khalil Al-Husary",
+            "nameTh": "เชค มะหฺมูด เคาะลีล อัล-ฮุศอรีย์",
+            "nameEn": "Mahmoud Khalil Al-Hussary",
             "styleTh": "มุรัตตัลช้าชัด เหมาะสำหรับท่องจำ",
             "mode": "ayah",
             "baseUrl": "https://everyayah.com/data/Husary_128kbps",

@@ -19,6 +19,7 @@ import type { CustomArticle, TafsirIbnKathirDataset } from '../../types/models';
 import { TafsirView } from '../tafsir/TafsirView';
 import { ArticleContentRenderer } from './ArticleContentRenderer';
 import { ArticleStudioView } from './ArticleStudioView';
+import { MultiSectionArticleReader } from './MultiSectionArticleReader';
 
 type ArticlesViewMode =
   | { kind: 'hub' }
@@ -33,7 +34,9 @@ export function ArticlesView() {
 
   const [viewMode, setViewMode] = useState<ArticlesViewMode>(() =>
     tafsirTarget && Date.now() - tafsirTarget.nonce < 3000
-      ? { kind: 'ibn-kathir' }
+      ? tafsirTarget.studioArticleId
+        ? { kind: 'studio', editArticleId: tafsirTarget.studioArticleId }
+        : { kind: 'ibn-kathir' }
       : { kind: 'hub' }
   );
   const [tafsirDataset, setTafsirDataset] = useState<TafsirIbnKathirDataset | null>(null);
@@ -47,7 +50,12 @@ export function ArticlesView() {
 
   useEffect(() => {
     if (tafsirTarget && Date.now() - tafsirTarget.nonce < 3000) {
-      setViewMode({ kind: 'ibn-kathir' });
+      if (tafsirTarget.studioArticleId) {
+        setDrafts(loadDraftArticles());
+        setViewMode({ kind: 'studio', editArticleId: tafsirTarget.studioArticleId });
+      } else {
+        setViewMode({ kind: 'ibn-kathir' });
+      }
     }
   }, [tafsirTarget]);
 
@@ -100,6 +108,7 @@ export function ArticlesView() {
       : null;
     return (
       <ArticleStudioView
+        key={viewMode.editArticleId ?? 'new'}
         publishedArticles={publishedArticles}
         drafts={drafts}
         initialEditArticle={editTarget}
@@ -132,6 +141,24 @@ export function ArticlesView() {
             ไม่พบบทความที่เลือก
           </div>
         </div>
+      );
+    }
+
+    if (activeArticle.sections && activeArticle.sections.length > 0) {
+      return (
+        <MultiSectionArticleReader
+          article={activeArticle}
+          thaiFontSize={settings.thaiFontSize}
+          arabicFontSize={settings.arabicFontSize}
+          onBack={() => {
+            setViewMode({ kind: 'hub' });
+            scrollToTop();
+          }}
+          onEditInStudio={() => {
+            setViewMode({ kind: 'studio', editArticleId: activeArticle.id });
+            scrollToTop();
+          }}
+        />
       );
     }
 
@@ -438,6 +465,14 @@ export function ArticlesView() {
                     <p className="font-thai m-0 line-clamp-3 text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
                       {previewSnippet}
                     </p>
+                  )}
+
+                  {art.sections && art.sections.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
+                      <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 tabular-nums">
+                        {art.sections.length} บทความย่อย
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
