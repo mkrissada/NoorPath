@@ -18,6 +18,7 @@ interface ArticleContentRendererProps {
   thaiFontSize: number;
   arabicFontSize: number;
   interactive?: boolean;
+  compact?: boolean;
 }
 
 function renderTokenizedSegment(segment: string, keyPrefix: string): React.ReactNode {
@@ -66,6 +67,7 @@ export function ArticleContentRenderer({
   thaiFontSize,
   arabicFontSize,
   interactive = true,
+  compact = false,
 }: ArticleContentRendererProps) {
   const { surahsIndex, jumpToReader, jumpToHadith } = useApp();
 
@@ -186,8 +188,10 @@ export function ArticleContentRenderer({
     return map;
   }, [hadeethEncItems]);
 
-  const effectiveThaiSize = Math.max(15, thaiFontSize);
-  const effectiveArabicSize = Math.max(22, Math.min(40, arabicFontSize));
+  const effectiveThaiSize = compact ? Math.max(13, thaiFontSize - 2) : Math.max(15, thaiFontSize);
+  const effectiveArabicSize = compact
+    ? Math.max(18, Math.min(32, arabicFontSize - 4))
+    : Math.max(22, Math.min(40, arabicFontSize));
 
   if (blocks.length === 0) {
     return (
@@ -367,7 +371,9 @@ export function ArticleContentRenderer({
         return (
           <div
             key={key}
-            className="rounded-2xl border border-[var(--gold)]/45 bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 shadow-xs text-left"
+            className={`rounded-2xl border border-[var(--gold)]/45 bg-[var(--bg-elevated)] text-left shadow-xs ${
+              compact ? 'p-3 space-y-2' : 'p-4 sm:p-5 space-y-3'
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-2.5">
               <div className="flex items-center gap-2">
@@ -487,7 +493,9 @@ export function ArticleContentRenderer({
         return (
           <div
             key={key}
-            className="rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 shadow-xs text-left"
+            className={`rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-elevated)] text-left shadow-xs ${
+              compact ? 'p-3 space-y-2' : 'p-4 sm:p-5 space-y-3'
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -558,5 +566,5 @@ export function ArticleContentRenderer({
       );
     });
 
-  return <div className="space-y-4">{renderBlocks(blocks, 'b')}</div>;
+  return <div className={compact ? 'space-y-2' : 'space-y-4'}>{renderBlocks(blocks, 'b')}</div>;
 }

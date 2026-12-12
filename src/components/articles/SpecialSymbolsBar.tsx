@@ -41,14 +41,14 @@ export function SpecialSymbolsBar({ onInsert, onClose }: SpecialSymbolsBarProps)
                     key={item.id}
                     type="button"
                     onClick={() => onInsert(` ${item.insertText} `)}
-                    title={item.labelTh}
+                    title={`${item.labelTh}${item.fullArabic ? ` (${item.fullArabic})` : ''}`}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/35"
                   >
                     <span
                       dir="rtl"
                       className={
                         item.isSymbolGlyph
-                          ? 'islamic-symbol text-base text-[var(--text-primary)]'
+                          ? 'islamic-symbol text-lg leading-none text-[var(--text-primary)]'
                           : 'islamic-inline-ar text-sm text-[var(--text-primary)]'
                       }
                     >

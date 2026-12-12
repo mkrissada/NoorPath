@@ -1,4 +1,4 @@
-import type { CustomArticle, CustomArticlesDataset } from '../types/models.ts';
+import type { ArticleSection, CustomArticle, CustomArticlesDataset } from '../types/models.ts';
 
 export const DRAFT_ARTICLES_STORAGE_KEY = 'noorpath_draft_articles';
 
@@ -18,13 +18,37 @@ function getStorage(): Storage | null {
   }
 }
 
-export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
+export function normalizeArticleSection(raw: unknown): ArticleSection | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === 'string' ? obj.id.trim() : '';
   const title = typeof obj.title === 'string' ? obj.title.trim() : '';
   const content = typeof obj.content === 'string' ? obj.content : '';
   if (!id || (!title && !content.trim())) return null;
+
+  const section: ArticleSection = {
+    id,
+    title: title || 'ตอนย่อย',
+    content,
+  };
+  if (typeof obj.subtitle === 'string' && obj.subtitle.trim()) {
+    section.subtitle = obj.subtitle.trim();
+  }
+  return section;
+}
+
+export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const content = typeof obj.content === 'string' ? obj.content : '';
+  const sections = Array.isArray(obj.sections)
+    ? obj.sections
+        .map(normalizeArticleSection)
+        .filter((s): s is ArticleSection => s !== null)
+    : [];
+  if (!id || (!title && !content.trim() && sections.length === 0)) return null;
 
   const now = Date.now();
   const createdAt =
@@ -68,6 +92,9 @@ export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
   if (typeof obj.originalContent === 'string' && obj.originalContent.trim()) {
     article.originalContent = obj.originalContent;
   }
+  if (sections.length > 0) {
+    article.sections = sections;
+  }
 
   return article;
 }
@@ -109,6 +136,11 @@ export function saveDraftArticles(articles: CustomArticle[]): void {
 export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
   const existing = loadDraftArticles();
   const now = Date.now();
+  const cleanSections = Array.isArray(article.sections)
+    ? article.sections
+        .map(normalizeArticleSection)
+        .filter((s): s is ArticleSection => s !== null)
+    : undefined;
   const normalized: CustomArticle = {
     ...article,
     title: article.title.trim() || 'บทความไม่มีชื่อ',
@@ -116,6 +148,7 @@ export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
     category: article.category?.trim() || undefined,
     author: article.author?.trim() || undefined,
     coverImage: article.coverImage?.trim() || undefined,
+    sections: cleanSections && cleanSections.length > 0 ? cleanSections : undefined,
     sourceName: article.sourceName?.trim() || undefined,
     sourceUrl: article.sourceUrl?.trim() || undefined,
     editedNote: article.editedNote?.trim() || undefined,

@@ -324,6 +324,7 @@ export function InsertReferenceModal({
       title="แทรกอายะฮ์อัลกุรอาน / ฮะดีษ"
       subtitle="ค้นหาหรือเลือกเลขซูเราะฮ์-อายะฮ์ หรือฮะดีษ แล้วระบบจะแทรกแท็กอ้างอิงตรงตำแหน่งเคอร์เซอร์ทันที"
       maxWidthClass="max-w-3xl"
+      zIndexClass="z-[60]"
     >
       <div className="space-y-4">
         {/* Mode Switch */}

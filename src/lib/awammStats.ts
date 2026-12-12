@@ -3,16 +3,26 @@ import type {
   AwammEntry,
   AwammEpisodeItem,
   AwammEpisodeSession,
+  AwammReviewLog,
+  CustomArticle,
 } from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
 import {
   formatMinutesToHms,
+  formatSecondsToHms,
   getLocalDateKey,
   normalizeDurationHms,
   parseDurationToMinutes,
+  parseDurationToSeconds,
 } from './storage.ts';
 
-export { formatMinutesToHms, normalizeDurationHms, parseDurationToMinutes };
+export {
+  formatMinutesToHms,
+  formatSecondsToHms,
+  normalizeDurationHms,
+  parseDurationToMinutes,
+  parseDurationToSeconds,
+};
 
 export interface AwammCategoryMeta {
   id: AwammCategory;
@@ -131,7 +141,205 @@ export function formatDurationTh(minutes: number): string {
   return mins > 0 ? `${hrs} ชม. ${mins} นาที` : `${hrs} ชม.`;
 }
 
-export function getEffectiveEpisodeMinutes(ep: AwammEpisodeItem): number {
+export function getEffectiveEpisodeSeconds(ep: AwammEpisodeItem): number {
+  if (ep.sessions && ep.sessions.length > 0) {
+    let sessSum = 0;
+    for (const s of ep.sessions) {
+      const secs =
+        parseDurationToSeconds(s.durationHms) ??
+        (typeof s.durationMinutes === 'number' && s.durationMinutes > 0
+          ? Math.round(s.durationMinutes * 60)
+          : 0);
+      if (secs > 0) {
+        sessSum += secs;
+      }
+    }
+    if (sessSum > 0) return sessSum;
+  }
+  return typeof ep.durationMinutes === 'number' && ep.durationMinutes > 0
+    ? Math.round(ep.durationMinutes * 60)
+    : 0;
+}
+
+export interface SessionDraftInput {
+  date: string;
+  minutes: string;
+  mode?: 'duration' | 'reached';
+}
+
+export interface ResolvedSessionDraft {
+  index: number;
+  date: string;
+  mode: 'duration' | 'reached';
+  priorSecs: number;
+  targetSecs: number;
+  deltaSecs: number;
+  deltaMinutes: number;
+  deltaHms?: string;
+  error?: string;
+}
+
+export function resolveSessionDraftDurations(drafts: SessionDraftInput[]): {
+  rows: ResolvedSessionDraft[];
+  totalSecs: number;
+  totalMinutes: number;
+} {
+  let cumulativeSecs = 0;
+  const rows: ResolvedSessionDraft[] = [];
+
+  for (let i = 0; i < drafts.length; i++) {
+    const row = drafts[i];
+    const mode: 'duration' | 'reached' = row.mode === 'reached' ? 'reached' : 'duration';
+    const priorSecs = cumulativeSecs;
+    let targetSecs = priorSecs;
+    let deltaSecs = 0;
+    let error: string | undefined;
+
+    if (mode === 'reached') {
+      const trimmed = row.minutes.trim();
+      const parsedTarget = parseDurationToSeconds(trimmed) ?? 0;
+      if (trimmed && parsedTarget === 0) {
+        error = 'รูปแบบเวลาไม่ถูกต้อง (ใช้ hh:mm:ss)';
+      } else if (parsedTarget > 0 && parsedTarget <= priorSecs) {
+        error = `ต้องมากกว่าเวลาสะสมเดิม (${formatSecondsToHms(priorSecs)})`;
+      } else if (parsedTarget > priorSecs) {
+        targetSecs = parsedTarget;
+        deltaSecs = parsedTarget - priorSecs;
+        cumulativeSecs = parsedTarget;
+      }
+    } else {
+      deltaSecs = parseDurationToSeconds(row.minutes) ?? 0;
+      targetSecs = priorSecs + deltaSecs;
+      cumulativeSecs += deltaSecs;
+    }
+
+    const deltaMinutes = deltaSecs > 0 ? Math.max(1, Math.round(deltaSecs / 60)) : 0;
+    const deltaHms = deltaSecs > 0 ? formatSecondsToHms(deltaSecs) : undefined;
+
+    rows.push({
+      index: i,
+      date: row.date,
+      mode,
+      priorSecs,
+      targetSecs,
+      deltaSecs,
+      deltaMinutes,
+      ...(deltaHms ? { deltaHms } : {}),
+      ...(error ? { error } : {}),
+    });
+  }
+
+  return {
+    rows,
+    totalSecs: cumulativeSecs,
+    totalMinutes: rows.reduce((sum, r) => sum + r.deltaMinutes, 0),
+  };
+}
+
+export function applyCompleteToSessionDrafts(
+  drafts: SessionDraftInput[],
+  clipSecs: number,
+  todayDateKey: string
+): SessionDraftInput[] {
+  const safeClipSecs = Number.isFinite(clipSecs) ? Math.round(clipSecs) : 0;
+  if (safeClipSecs <= 0) return drafts;
+
+  const resolved = resolveSessionDraftDurations(drafts);
+  const remSecs = safeClipSecs - resolved.totalSecs;
+  if (remSecs <= 0) return drafts;
+
+  if (drafts.length === 0) {
+    return [{ date: todayDateKey, minutes: formatSecondsToHms(remSecs), mode: 'duration' }];
+  }
+
+  const lastIdx = drafts.length - 1;
+  const last = drafts[lastIdx];
+  const lastRes = resolved.rows[lastIdx];
+
+  if (!last.minutes.trim()) {
+    const nextLast: SessionDraftInput =
+      last.mode === 'reached'
+        ? { ...last, minutes: formatSecondsToHms(safeClipSecs) }
+        : { ...last, mode: 'duration', minutes: formatSecondsToHms(remSecs) };
+    return drafts.map((d, i) => (i === lastIdx ? nextLast : d));
+  }
+
+  if (last.date === todayDateKey) {
+    const nextLast: SessionDraftInput =
+      last.mode === 'reached'
+        ? { ...last, minutes: formatSecondsToHms(safeClipSecs) }
+        : { ...last, mode: 'duration', minutes: formatSecondsToHms(lastRes.deltaSecs + remSecs) };
+    return drafts.map((d, i) => (i === lastIdx ? nextLast : d));
+  }
+
+  return [
+    ...drafts,
+    { date: todayDateKey, minutes: formatSecondsToHms(remSecs), mode: 'duration' },
+  ];
+}
+
+export function completeEpisodeWithRemaining(
+  ep: AwammEpisodeItem,
+  todayDateKey: string
+): AwammEpisodeItem {
+  const clipSecs =
+    parseDurationToSeconds(ep.clipDurationHms) ??
+    (typeof ep.clipDurationMinutes === 'number' && ep.clipDurationMinutes > 0
+      ? Math.round(ep.clipDurationMinutes * 60)
+      : 0);
+  const studiedSecs = getEffectiveEpisodeSeconds(ep);
+  const remSecs = clipSecs - studiedSecs;
+  if (clipSecs <= 0 || remSecs <= 0) return ep;
+
+  const baseSessions: AwammEpisodeSession[] =
+    ep.sessions && ep.sessions.length > 0
+      ? ep.sessions.map((s) => ({ ...s }))
+      : studiedSecs > 0
+        ? [
+            {
+              date: ep.studiedDate ?? todayDateKey,
+              durationMinutes: Math.max(1, Math.round(studiedSecs / 60)),
+              durationHms: formatSecondsToHms(studiedSecs),
+            },
+          ]
+        : [];
+
+  const existingIdx = baseSessions.findIndex((s) => s.date === todayDateKey);
+  if (existingIdx >= 0) {
+    const existing = baseSessions[existingIdx];
+    const existingSecs =
+      parseDurationToSeconds(existing.durationHms) ??
+      (existing.durationMinutes > 0 ? Math.round(existing.durationMinutes * 60) : 0);
+    const newSecs = existingSecs + remSecs;
+    baseSessions[existingIdx] = {
+      date: todayDateKey,
+      durationMinutes: Math.max(1, Math.round(newSecs / 60)),
+      durationHms: formatSecondsToHms(newSecs),
+    };
+  } else {
+    baseSessions.push({
+      date: todayDateKey,
+      durationMinutes: Math.max(1, Math.round(remSecs / 60)),
+      durationHms: formatSecondsToHms(remSecs),
+    });
+  }
+
+  const nextSessions = baseSessions.sort((a, b) => a.date.localeCompare(b.date));
+  const totalMins = nextSessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+  const latestDate = nextSessions.reduce(
+    (max, s) => (s.date > max ? s.date : max),
+    ep.studiedDate ?? todayDateKey
+  );
+
+  return {
+    ...ep,
+    sessions: nextSessions,
+    durationMinutes: totalMins,
+    studiedDate: latestDate,
+  };
+}
+
+export function getEffectiveEpisodeStudyMinutes(ep: AwammEpisodeItem): number {
   if (ep.sessions && ep.sessions.length > 0) {
     let sessSum = 0;
     for (const s of ep.sessions) {
@@ -146,17 +354,197 @@ export function getEffectiveEpisodeMinutes(ep: AwammEpisodeItem): number {
     : 0;
 }
 
+export function getEffectiveEpisodeReviewMinutes(ep: AwammEpisodeItem): number {
+  if (!ep.reviews || ep.reviews.length === 0) return 0;
+  let sum = 0;
+  for (const r of ep.reviews) {
+    if (typeof r.durationMinutes === 'number' && r.durationMinutes > 0) {
+      sum += r.durationMinutes;
+    }
+  }
+  return sum;
+}
+
+export function getEffectiveEpisodeMinutes(ep: AwammEpisodeItem): number {
+  return getEffectiveEpisodeStudyMinutes(ep) + getEffectiveEpisodeReviewMinutes(ep);
+}
+
+export function getEffectiveEntryReviewMinutes(entry: AwammEntry): number {
+  if (!entry.reviews || entry.reviews.length === 0) return 0;
+  let sum = 0;
+  for (const r of entry.reviews) {
+    if (typeof r.durationMinutes === 'number' && r.durationMinutes > 0) {
+      sum += r.durationMinutes;
+    }
+  }
+  return sum;
+}
+
 export function getEffectiveAwammMinutes(entry: AwammEntry): number {
+  const entryReviewMins = getEffectiveEntryReviewMinutes(entry);
   if (entry.studiedEpisodes && entry.studiedEpisodes.length > 0) {
     let epSum = 0;
     for (const ep of entry.studiedEpisodes) {
       epSum += getEffectiveEpisodeMinutes(ep);
     }
-    if (epSum > 0) return epSum;
+    if (epSum + entryReviewMins > 0) return epSum + entryReviewMins;
   }
-  return typeof entry.durationMinutes === 'number' && entry.durationMinutes > 0
-    ? entry.durationMinutes
-    : 0;
+  const baseMins =
+    typeof entry.durationMinutes === 'number' && entry.durationMinutes > 0
+      ? entry.durationMinutes
+      : 0;
+  return baseMins + entryReviewMins;
+}
+
+export function isEpisodeEligibleForReview(ep: AwammEpisodeItem): boolean {
+  if ((ep.reviews?.length ?? 0) > 0) return true;
+  const clipSecs =
+    parseDurationToSeconds(ep.clipDurationHms) ??
+    (typeof ep.clipDurationMinutes === 'number' && ep.clipDurationMinutes > 0
+      ? Math.round(ep.clipDurationMinutes * 60)
+      : 0);
+  if (clipSecs === 0) return true;
+  return getEffectiveEpisodeSeconds(ep) >= clipSecs;
+}
+
+export function isStandaloneEntryEligibleForReview(entry: AwammEntry): boolean {
+  if (
+    entry.category !== 'online_study' ||
+    (entry.studiedEpisodes && entry.studiedEpisodes.length > 0)
+  ) {
+    return false;
+  }
+  if ((entry.reviews?.length ?? 0) > 0) return true;
+  const clipSecs =
+    parseDurationToSeconds(entry.clipDurationHms) ??
+    (typeof entry.clipDurationMinutes === 'number' && entry.clipDurationMinutes > 0
+      ? Math.round(entry.clipDurationMinutes * 60)
+      : 0);
+  if (clipSecs === 0) return true;
+  const studiedSecs =
+    parseDurationToSeconds(entry.durationHms) ??
+    (typeof entry.durationMinutes === 'number' && entry.durationMinutes > 0
+      ? Math.round(entry.durationMinutes * 60)
+      : 0);
+  return studiedSecs >= clipSecs;
+}
+
+const ARTICLE_CATEGORY_MAP = ['ตัฟซีร', 'อะกีดะฮ์', 'ฟิกฮ์', 'ซีเราะฮ์', 'มารยาทอิสลาม'] as const;
+
+function inferArticleCategoryFromTags(tags?: string[]): string {
+  if (!tags || tags.length === 0) return 'ทั่วไป';
+  for (const tag of tags) {
+    const clean = tag.trim();
+    const match = ARTICLE_CATEGORY_MAP.find((cat) => clean.includes(cat));
+    if (match) return match;
+  }
+  return 'ทั่วไป';
+}
+
+function formatReviewMetaSuffix(r: AwammReviewLog): string {
+  const parts: string[] = [r.date];
+  if (r.durationHms) {
+    parts.push(`${formatDurationTh(r.durationMinutes)} (${r.durationHms})`);
+  } else if (r.durationMinutes > 0) {
+    parts.push(formatDurationTh(r.durationMinutes));
+  }
+  return parts.join(' • ');
+}
+
+export function hasAwammNotesForArticle(entry: AwammEntry, episode?: AwammEpisodeItem): boolean {
+  if (episode) {
+    return (
+      Boolean(episode.note?.trim()) ||
+      (episode.reviews?.some((r) => Boolean(r.note?.trim())) ?? false)
+    );
+  }
+  if (entry.keyTakeaways?.trim()) return true;
+  if (entry.reviews?.some((r) => Boolean(r.note?.trim()))) return true;
+  if (
+    entry.studiedEpisodes?.some(
+      (ep) =>
+        Boolean(ep.note?.trim()) ||
+        (ep.reviews?.some((r) => Boolean(r.note?.trim())) ?? false)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function buildArticleDraftFromAwamm(
+  entry: AwammEntry,
+  episode?: AwammEpisodeItem
+): CustomArticle {
+  const now = Date.now();
+  const id = `article-awamm-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const sourceSuffix = entry.source?.trim() ? ` • ${entry.source.trim()}` : '';
+  const sections: string[] = [];
+
+  let title = entry.title.trim() || 'บทความจากบันทึกการเรียน';
+  let subtitle = `สรุปจากการเรียนออนไลน์และบันทึกการทบทวน${sourceSuffix}`;
+
+  if (episode) {
+    title = `${title} — ตอนที่ ${episode.episodeNumber}${
+      episode.title?.trim() ? `: ${episode.title.trim()}` : ''
+    }`;
+    subtitle = `สรุปบทเรียนและบันทึกการทบทวน${sourceSuffix}`;
+
+    if (episode.note?.trim()) {
+      sections.push(`## สรุปจากการเรียนครั้งแรก\n\n${episode.note.trim()}`);
+    }
+    const epReviews = episode.reviews ?? [];
+    epReviews.forEach((r, idx) => {
+      if (!r.note?.trim()) return;
+      sections.push(
+        `## ความเข้าใจเพิ่มเติม (ทบทวนรอบที่ ${idx + 1} • ${formatReviewMetaSuffix(r)})\n\n${r.note.trim()}`
+      );
+    });
+    if (entry.keyTakeaways?.trim()) {
+      sections.push(`## ข้อคิดภาพรวมของหลักสูตร\n\n${entry.keyTakeaways.trim()}`);
+    }
+  } else {
+    if (entry.keyTakeaways?.trim()) {
+      sections.push(`## สรุปและข้อคิดจากการเรียน\n\n${entry.keyTakeaways.trim()}`);
+    }
+    const entryReviews = entry.reviews ?? [];
+    entryReviews.forEach((r, idx) => {
+      if (!r.note?.trim()) return;
+      sections.push(
+        `## ความเข้าใจเพิ่มเติม (ทบทวนรอบที่ ${idx + 1} • ${formatReviewMetaSuffix(r)})\n\n${r.note.trim()}`
+      );
+    });
+    for (const ep of entry.studiedEpisodes ?? []) {
+      const hasEpNote = Boolean(ep.note?.trim());
+      const noteReviews = (ep.reviews ?? []).filter((r) => Boolean(r.note?.trim()));
+      if (!hasEpNote && noteReviews.length === 0) continue;
+
+      const epParts: string[] = [
+        `## ตอนที่ ${ep.episodeNumber}${ep.title?.trim() ? `: ${ep.title.trim()}` : ''}`,
+      ];
+      if (ep.note?.trim()) {
+        epParts.push(ep.note.trim());
+      }
+      noteReviews.forEach((r, idx) => {
+        if (!r.note?.trim()) return;
+        epParts.push(
+          `### ทบทวนรอบที่ ${idx + 1} (${formatReviewMetaSuffix(r)})\n\n${r.note.trim()}`
+        );
+      });
+      sections.push(epParts.join('\n\n'));
+    }
+  }
+
+  return {
+    id,
+    title,
+    subtitle,
+    category: inferArticleCategoryFromTags(entry.tags),
+    content: sections.join('\n\n'),
+    ...(entry.source?.trim() ? { sourceName: entry.source.trim() } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 export function parseEpisodeSelection(input: string, maxEpisode = 2000): number[] {
@@ -364,6 +752,36 @@ export function computeAwammStats(
           /^\d{4}-\d{2}-\d{2}$/.test(ep.studiedDate)
         ) {
           activeDatesSet.add(ep.studiedDate);
+        }
+        if (ep.reviews && ep.reviews.length > 0) {
+          for (const r of ep.reviews) {
+            if (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) {
+              activeDatesSet.add(r.date);
+              const rmk = r.date.slice(0, 7);
+              const rmb = (monthBuckets[rmk] ??= { count: 0, minutes: 0 });
+              const rMins =
+                typeof r.durationMinutes === 'number' && r.durationMinutes > 0
+                  ? r.durationMinutes
+                  : 0;
+              rmb.minutes += rMins;
+              distributedSessionMins += rMins;
+            }
+          }
+        }
+      }
+    }
+    if (e.reviews && e.reviews.length > 0) {
+      for (const r of e.reviews) {
+        if (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) {
+          activeDatesSet.add(r.date);
+          const rmk = r.date.slice(0, 7);
+          const rmb = (monthBuckets[rmk] ??= { count: 0, minutes: 0 });
+          const rMins =
+            typeof r.durationMinutes === 'number' && r.durationMinutes > 0
+              ? r.durationMinutes
+              : 0;
+          rmb.minutes += rMins;
+          distributedSessionMins += rMins;
         }
       }
     }

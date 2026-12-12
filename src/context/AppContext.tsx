@@ -42,6 +42,7 @@ import {
   loadSyncOutbox,
   loadSyncTombstones,
   normalizeAwammEpisodes,
+  normalizeAwammReviews,
   normalizeDurationHms,
   parseDurationToMinutes,
   saveAwammEntries,
@@ -136,6 +137,7 @@ interface HadithTarget {
 
 export interface TafsirTarget {
   articleId?: string;
+  studioArticleId?: string;
   surah?: number;
   ayah?: number;
   categoryId?: string;
@@ -226,6 +228,7 @@ interface AppContextValue {
   jumpToHadith: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
   tafsirTarget: TafsirTarget | null;
   jumpToTafsir: (target?: Omit<TafsirTarget, 'nonce'>) => void;
+  jumpToArticleStudio: (articleId: string) => void;
   exportBackupJson: () => string;
   importBackupJson: (rawJson: string) => void;
   syncConfig: SyncConfig;
@@ -1160,6 +1163,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         input.studiedEpisodes && input.studiedEpisodes.length > 0
           ? normalizeAwammEpisodes(input.studiedEpisodes)
           : [];
+      const cleanReviews =
+        input.reviews && input.reviews.length > 0
+          ? normalizeAwammReviews(input.reviews)
+          : [];
       const cleanPagesRead =
         typeof input.pagesRead === 'number' && Number.isFinite(input.pagesRead) && input.pagesRead > 0
           ? Math.round(input.pagesRead)
@@ -1199,6 +1206,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         totalPages: cleanTotalPages,
         totalEpisodes: cleanTotalEpisodes,
         studiedEpisodes: cleanEpisodes.length > 0 ? cleanEpisodes : undefined,
+        reviews: cleanReviews.length > 0 ? cleanReviews : undefined,
         tags:
           input.tags && input.tags.length > 0
             ? Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean)))
@@ -1492,6 +1500,14 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     [setActiveTab]
   );
 
+  const jumpToArticleStudio = useCallback(
+    (articleId: string) => {
+      setTafsirTarget({ studioArticleId: articleId, nonce: Date.now() });
+      setActiveTab('tafsir');
+    },
+    [setActiveTab]
+  );
+
   const jumpToAwamm = useCallback(
     (subTab?: AwammSubTab) => {
       if (subTab) setAwammSubTab(subTab);
@@ -1628,6 +1644,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         jumpToHadith,
         tafsirTarget,
         jumpToTafsir,
+        jumpToArticleStudio,
         exportBackupJson,
         importBackupJson,
         syncConfig,

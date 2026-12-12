@@ -19,6 +19,7 @@ import {
   deleteDraftArticle,
   loadDraftArticles,
   mergePublishedAndDraftArticles,
+  normalizeCustomArticle,
   parseImportedArticlesJson,
   saveDraftArticles,
   upsertDraftArticle,
@@ -397,34 +398,52 @@ test('textReplace helpers replace เราะซูล -> รอซูล clean
   assert.equal(emptySafe.result, sample);
 });
 
-test('islamicSymbols catalog has no parentheses and tokenizeInlineIslamicText isolates ﷺ and inline Arabic phrases', () => {
+test('islamicSymbols catalog uses single-character Unicode ligatures and tokenizeInlineIslamicText isolates them cleanly for iPad', () => {
   for (const sym of ISLAMIC_SPECIAL_SYMBOLS) {
     assert.equal(/[()]/.test(sym.display), false, `${sym.id} display still contains parentheses`);
     assert.equal(/[()]/.test(sym.insertText), false, `${sym.id} insertText still contains parentheses`);
   }
 
-  const inserts = new Set(ISLAMIC_SPECIAL_SYMBOLS.map((s) => s.insertText));
-  assert.equal(inserts.has('ﷺ'), true);
-  assert.equal(inserts.has('سُبْحَانَهُ وَتَعَالَى'), true);
-  assert.equal(inserts.has('تَعَالَى'), true);
-  assert.equal(inserts.has('رَضِيَ اللَّهُ عَنْهُ'), true);
+  const byId = new Map(ISLAMIC_SPECIAL_SYMBOLS.map((s) => [s.id, s]));
+  assert.equal(byId.get('subhanahu-wa-taala')?.insertText, '\uFDFE');
+  assert.equal(byId.get('tabaraka-wa-taala')?.insertText, '\uFD4E');
+  assert.equal(byId.get('azza-wa-jall')?.insertText, '\uFDFF');
+  assert.equal(byId.get('taala')?.insertText, 'تَعَالَىٰ');
+  assert.equal(Boolean(byId.get('taala')?.isSymbolGlyph), false);
+  assert.equal(byId.get('ra-m')?.insertText, '\uFD41');
+  assert.equal(byId.get('ra-f')?.insertText, '\uFD42');
+  assert.equal(byId.get('ra-dual')?.insertText, '\uFD44');
+  assert.equal(byId.get('ra-pl')?.insertText, '\uFD43');
+  assert.equal(byId.get('ra-fpl')?.insertText, '\uFD45');
+  assert.equal(byId.get('rahimahu-allah')?.insertText, '\uFD40');
+  assert.equal(byId.get('rahimahum-allah')?.insertText, '\uFD4F');
+  assert.equal(byId.get('alayhi-salam')?.insertText, '\uFD47');
+  assert.equal(byId.get('alayha-salam')?.insertText, '\uFD4D');
+  assert.equal(byId.get('alayhima-salam')?.insertText, '\uFD49');
+  assert.equal(byId.get('alayhim-salam')?.insertText, '\uFD48');
+  assert.equal(byId.get('pbuh-glyph')?.insertText, '\uFDFA');
 
   const line =
-    'อัลลอฮ์ سُبْحَانَهُ وَتَعَالَى ทรงส่งท่านนบี ﷺ และท่านอบูบักร (อาหรับ: رَضِيَ اللَّهُ عَنْهُ) กล่าว';
+    'อัลลอฮ์ \uFDFE และ \uFD4E และ \uFDFF ตรัสว่า ท่านนบี \uFDFA ท่านอบูบักร \uFD41 ท่านหญิงอาอิชะฮ์ \uFD42 อิบนุอับบาส \uFD44 อัลลอฮ์ تَعَالَىٰ ทรงเมตตา';
   const tokens = tokenizeInlineIslamicText(line);
 
-  const symbols = tokens.filter((t) => t.kind === 'symbol');
-  const arabicRuns = tokens.filter((t) => t.kind === 'arabic-inline');
-  assert.equal(symbols.length, 1);
-  assert.equal(symbols[0].text, 'ﷺ');
-  assert.equal(arabicRuns.length, 2);
-  assert.equal(arabicRuns[0].text, 'سُبْحَانَهُ وَتَعَالَى');
-  assert.equal(arabicRuns[1].text, 'رَضِيَ اللَّهُ عَنْهُ');
+  const symbols = tokens.filter((t) => t.kind === 'symbol').map((t) => t.text);
+  const arabicRuns = tokens.filter((t) => t.kind === 'arabic-inline').map((t) => t.text);
+  assert.deepEqual(symbols, ['\uFDFE', '\uFD4E', '\uFDFF', '\uFDFA', '\uFD41', '\uFD42', '\uFD44']);
+  assert.deepEqual(arabicRuns, ['تَعَالَىٰ']);
 
   const legacyLine = 'อัลลอฮ์ (تَعَالَى) ตรัสว่า';
   const legacyTokens = tokenizeInlineIslamicText(legacyLine).filter((t) => t.kind === 'arabic-inline');
   assert.equal(legacyTokens.length, 1);
   assert.equal(legacyTokens[0].text, '(تَعَالَى)');
+
+  // Verify iPad Safari font fallback setup in index.html & src/index.css
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
+  const indexCss = fs.readFileSync(path.join(ROOT_DIR, 'src', 'index.css'), 'utf8');
+  assert.ok(indexHtml.includes('font-family: "IslamicHonorifics"'));
+  assert.ok(indexHtml.includes('unicode-range: U+FD40-FD4F, U+FDF2, U+FDFA-FDFF'));
+  assert.ok(indexCss.includes('font-weight: 400;'));
+  assert.match(indexCss, /textarea,\s*input\s*\{/);
 });
 
 test('all 114 local surah JSONs have zero space-preceded Quranic waqf marks and helper works', () => {
@@ -632,5 +651,57 @@ test('formatQuranShortcode and parseArticleContent support customThai payload wi
 
     assert.equal(qRefs[2].surah, 1);
     assert.equal(qRefs[2].customThai, 'ด้วยพระนามของอัลลอฮ์ ...');
+  }
+});
+
+test('normalizeCustomArticle preserves sections and public/data/articles.json has valid sub-articles', () => {
+  const sample = normalizeCustomArticle({
+    id: 'multi-1',
+    title: 'บทความหลัก',
+    content: 'เนื้อหารวม',
+    sections: [
+      { id: 's1', title: 'ตอนที่ 1', subtitle: 'บทนำ', content: '## หัวข้อ\n\nข้อความตอน 1' },
+      { id: '', title: 'invalid', content: 'skip' },
+      { id: 's2', title: 'ตอนที่ 2', content: 'ข้อความตอน 2' },
+    ],
+  });
+  assert.ok(sample);
+  assert.equal(sample.sections?.length, 2);
+  assert.equal(sample.sections?.[0].id, 's1');
+  assert.equal(sample.sections?.[0].subtitle, 'บทนำ');
+  assert.equal(sample.sections?.[1].id, 's2');
+
+  const raw = JSON.parse(fs.readFileSync(ARTICLES_JSON_PATH, 'utf8')) as {
+    articles: unknown[];
+  };
+  assert.equal(raw.articles.length, 2);
+  const normalizedList = raw.articles
+    .map(normalizeCustomArticle)
+    .filter((a): a is NonNullable<typeof a> => a !== null);
+  assert.equal(normalizedList.length, 2);
+
+  const byId = new Map(normalizedList.map((a) => [a.id, a]));
+  const first = byId.get('isnad-and-hadith-methodology');
+  const second = byId.get('isnad-system-historical-methodology');
+  assert.ok(first);
+  assert.ok(second);
+  assert.equal(first.sections?.length, 7);
+  assert.equal(second.sections?.length, 5);
+  assert.equal(second.sourceUrl, 'https://onlyonetruthislam.vercel.app/methodology');
+
+  for (const art of normalizedList) {
+    for (const sec of art.sections ?? []) {
+      assert.ok(sec.id.length > 0);
+      assert.ok(sec.title.length > 0);
+      assert.equal(sec.content.includes('****'), false);
+      assert.equal(sec.content.includes('** **'), false);
+      assert.equal(sec.content.includes('|'), false);
+      for (const line of sec.content.split('\n')) {
+        assert.equal(line.replace(/\*\*/g, '').includes('*'), false);
+        assert.equal((line.match(/\*\*/g) ?? []).length % 2, 0);
+      }
+      const blocks = parseArticleContent(sec.content);
+      assert.ok(blocks.length > 0, `section ${sec.id} should produce blocks`);
+    }
   }
 });

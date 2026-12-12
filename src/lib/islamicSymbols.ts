@@ -7,6 +7,7 @@ export interface IslamicSpecialSymbolItem {
   display: string;
   insertText: string;
   labelTh: string;
+  fullArabic?: string;
   isSymbolGlyph?: boolean;
 }
 
@@ -25,42 +26,59 @@ export const ISLAMIC_SPECIAL_SYMBOLS: IslamicSpecialSymbolItem[] = [
     id: 'jalla-jalaluhu',
     category: 'allah',
     categoryLabel: 'อัลลอฮ์',
-    display: 'ﷻ',
-    insertText: 'ﷻ',
+    display: '\uFDFB',
+    insertText: '\uFDFB',
     labelTh: 'ญัลละ ญะลาลุฮู',
+    fullArabic: 'جَلَّ جَلَالُهُ',
     isSymbolGlyph: true,
   },
   {
     id: 'subhanahu-wa-taala',
     category: 'allah',
     categoryLabel: 'อัลลอฮ์',
-    display: 'سُبْحَانَهُ وَتَعَالَى',
-    insertText: 'سُبْحَانَهُ وَتَعَالَى',
+    display: '\uFDFE',
+    insertText: '\uFDFE',
     labelTh: 'ซุบฮานะฮู วะตะอาลา',
+    fullArabic: 'سُبْحَانَهُ وَتَعَالَىٰ',
+    isSymbolGlyph: true,
+  },
+  {
+    id: 'tabaraka-wa-taala',
+    category: 'allah',
+    categoryLabel: 'อัลลอฮ์',
+    display: '\uFD4E',
+    insertText: '\uFD4E',
+    labelTh: 'ตะบารอกะ วะตะอาลา',
+    fullArabic: 'تَبَارَكَ وَتَعَالَىٰ',
+    isSymbolGlyph: true,
   },
   {
     id: 'azza-wa-jall',
     category: 'allah',
     categoryLabel: 'อัลลอฮ์',
-    display: 'عَزَّ وَجَلَّ',
-    insertText: 'عَزَّ وَجَلَّ',
+    display: '\uFDFF',
+    insertText: '\uFDFF',
     labelTh: 'อัซซะ วะญัลละ',
+    fullArabic: 'عَزَّ وَجَلَّ',
+    isSymbolGlyph: true,
   },
   {
     id: 'taala',
     category: 'allah',
     categoryLabel: 'อัลลอฮ์',
-    display: 'تَعَالَى',
-    insertText: 'تَعَالَى',
+    display: 'تَعَالَىٰ',
+    insertText: 'تَعَالَىٰ',
     labelTh: 'ตะอาลา',
+    fullArabic: 'تَعَالَىٰ',
   },
   {
     id: 'basmala-glyph',
     category: 'allah',
     categoryLabel: 'อัลลอฮ์',
-    display: '﷽',
-    insertText: '﷽',
+    display: '\uFDFD',
+    insertText: '\uFDFD',
     labelTh: 'บิสมิลลาฮ์',
+    fullArabic: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ',
     isSymbolGlyph: true,
   },
 
@@ -69,9 +87,10 @@ export const ISLAMIC_SPECIAL_SYMBOLS: IslamicSpecialSymbolItem[] = [
     id: 'pbuh-glyph',
     category: 'prophets',
     categoryLabel: 'นบีและเราะซูล',
-    display: 'ﷺ',
-    insertText: 'ﷺ',
+    display: '\uFDFA',
+    insertText: '\uFDFA',
     labelTh: 'ศ็อลลัลลอฮุ อะลัยฮิ วะซัลลัม',
+    fullArabic: 'صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ',
     isSymbolGlyph: true,
   },
   {
@@ -86,25 +105,41 @@ export const ISLAMIC_SPECIAL_SYMBOLS: IslamicSpecialSymbolItem[] = [
     id: 'alayhi-salam',
     category: 'prophets',
     categoryLabel: 'นบีและเราะซูล',
-    display: 'عَلَيْهِ السَّلَامُ',
-    insertText: 'عَلَيْهِ السَّلَامُ',
+    display: '\uFD47',
+    insertText: '\uFD47',
     labelTh: 'อะลัยฮิสสลาม (1 ท่าน)',
+    fullArabic: 'عَلَيْهِ السَّلَامُ',
+    isSymbolGlyph: true,
+  },
+  {
+    id: 'alayha-salam',
+    category: 'prophets',
+    categoryLabel: 'นบีและเราะซูล',
+    display: '\uFD4D',
+    insertText: '\uFD4D',
+    labelTh: 'อะลัยฮัสสลาม (หญิง)',
+    fullArabic: 'عَلَيْهَا السَّلَامُ',
+    isSymbolGlyph: true,
   },
   {
     id: 'alayhima-salam',
     category: 'prophets',
     categoryLabel: 'นบีและเราะซูล',
-    display: 'عَلَيْهِمَا السَّلَامُ',
-    insertText: 'عَلَيْهِمَا السَّلَامُ',
+    display: '\uFD49',
+    insertText: '\uFD49',
     labelTh: 'อะลัยฮิมัสสลาม (2 ท่าน)',
+    fullArabic: 'عَلَيْهِمَا السَّلَامُ',
+    isSymbolGlyph: true,
   },
   {
     id: 'alayhim-salam',
     category: 'prophets',
     categoryLabel: 'นบีและเราะซูล',
-    display: 'عَلَيْهِمُ السَّلَامُ',
-    insertText: 'عَلَيْهِمُ السَّلَامُ',
+    display: '\uFD48',
+    insertText: '\uFD48',
     labelTh: 'อะลัยฮิมุสสลาม (หลายท่าน)',
+    fullArabic: 'عَلَيْهِمُ السَّلَامُ',
+    isSymbolGlyph: true,
   },
 
   // Companions & Scholars
@@ -112,49 +147,71 @@ export const ISLAMIC_SPECIAL_SYMBOLS: IslamicSpecialSymbolItem[] = [
     id: 'ra-m',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَضِيَ اللَّهُ عَنْهُ',
-    insertText: 'رَضِيَ اللَّهُ عَنْهُ',
+    display: '\uFD41',
+    insertText: '\uFD41',
     labelTh: 'เราะฎิยัลลอฮุ อันฮุ (ชาย)',
+    fullArabic: 'رَضِيَ اللَّهُ عَنْهُ',
+    isSymbolGlyph: true,
   },
   {
     id: 'ra-f',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَضِيَ اللَّهُ عَنْهَا',
-    insertText: 'رَضِيَ اللَّهُ عَنْهَا',
+    display: '\uFD42',
+    insertText: '\uFD42',
     labelTh: 'เราะฎิยัลลอฮุ อันฮา (หญิง)',
+    fullArabic: 'رَضِيَ اللَّهُ عَنْهَا',
+    isSymbolGlyph: true,
   },
   {
     id: 'ra-dual',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَضِيَ اللَّهُ عَنْهُمَا',
-    insertText: 'رَضِيَ اللَّهُ عَنْهُمَا',
+    display: '\uFD44',
+    insertText: '\uFD44',
     labelTh: 'เราะฎิยัลลอฮุ อันฮุมา (2 ท่าน)',
+    fullArabic: 'رَضِيَ اللَّهُ عَنْهُمَا',
+    isSymbolGlyph: true,
   },
   {
     id: 'ra-pl',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَضِيَ اللَّهُ عَنْهُمْ',
-    insertText: 'رَضِيَ اللَّهُ عَنْهُمْ',
+    display: '\uFD43',
+    insertText: '\uFD43',
     labelTh: 'เราะฎิยัลลอฮุ อันฮุม (หลายท่าน)',
+    fullArabic: 'رَضِيَ اللَّهُ عَنْهُمْ',
+    isSymbolGlyph: true,
+  },
+  {
+    id: 'ra-fpl',
+    category: 'companions',
+    categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
+    display: '\uFD45',
+    insertText: '\uFD45',
+    labelTh: 'เราะฎิยัลลอฮุ อันฮุนนะ (หญิงหลายคน)',
+    fullArabic: 'رَضِيَ اللَّهُ عَنْهُنَّ',
+    isSymbolGlyph: true,
   },
   {
     id: 'rahimahu-allah',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَحِمَهُ اللَّهُ',
-    insertText: 'رَحِمَهُ اللَّهُ',
+    display: '\uFD40',
+    insertText: '\uFD40',
     labelTh: 'เราะฮิมะฮุลลอฮ์ (อุละมาอ์)',
+    fullArabic: 'رَحِمَهُ اللَّهُ',
+    isSymbolGlyph: true,
   },
   {
     id: 'rahimahum-allah',
     category: 'companions',
     categoryLabel: 'เศาะฮาบะฮ์และอุละมาอ์',
-    display: 'رَحِمَهُمُ اللَّهُ',
-    insertText: 'رَحِمَهُمُ اللَّهُ',
+    display: '\uFD4F',
+    insertText: '\uFD4F',
     labelTh: 'เราะฮิมะฮุมุลลอฮ์ (หลายท่าน)',
+    fullArabic: 'رَحِمَهُمُ اللَّهُ',
+    isSymbolGlyph: true,
   },
 ];
 
@@ -163,12 +220,13 @@ export type InlineIslamicToken =
   | { kind: 'symbol'; text: string }
   | { kind: 'arabic-inline'; text: string };
 
-const SYMBOL_CHARS_RE = /^[\uFDFA\uFDFB\uFDFD]$/;
+export const ISLAMIC_SYMBOL_CHARS_RANGE = '\\uFD40-\\uFD4F\\uFDFA\\uFDFB\\uFDFD-\\uFDFF';
+const SYMBOL_CHARS_RE = /^[\uFD40-\uFD4F\uFDFA\uFDFB\uFDFD-\uFDFF]$/;
 
-// Arabic letters & marks excluding the three standalone ligature glyphs (\uFDFA, \uFDFB, \uFDFD)
-const AR_CHAR = '[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDF9\\uFDFC\\uFDFE-\\uFEFF]';
+// Arabic letters & marks excluding standalone single-character honorific ligatures
+const AR_CHAR = '[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFD3F\\uFD50-\\uFDF9\\uFDFC\\uFE70-\\uFEFF]';
 const INLINE_ISLAMIC_RE = new RegExp(
-  `([\\uFDFA\\uFDFB\\uFDFD]|\\(\\s*${AR_CHAR}[${AR_CHAR.slice(1, -1)}\\s،؛؟.\\-]*\\)|${AR_CHAR}+(?:\\s+${AR_CHAR}+)*)`,
+  `([${ISLAMIC_SYMBOL_CHARS_RANGE}]|\\(\\s*${AR_CHAR}[${AR_CHAR.slice(1, -1)}\\s،؛؟.\\-]*\\)|${AR_CHAR}+(?:\\s+${AR_CHAR}+)*)`,
   'g'
 );
 
