@@ -3,6 +3,11 @@ import {
   normalizeCustomHadithItems,
   type RawCustomHadeethFile,
 } from './customHadiths.ts';
+import {
+  normalizeYouTubeClipList,
+  SEED_YT_CLIPS_CACHE_KEY,
+  type YouTubeRecitationClip,
+} from './ytRecitations.ts';
 import type {
   AthkarDataset,
   CustomArticle,
@@ -46,6 +51,7 @@ let athkarCache: AthkarDataset | null = null;
 let tafsirIbnKathirThCache: TafsirIbnKathirDataset | null = null;
 let tafsirOverridesCache: Record<string, TafsirItemOverride> | null = null;
 let publishedArticlesCache: CustomArticle[] | null = null;
+let ytRecitationsCache: YouTubeRecitationClip[] | null = null;
 const englishTranslationCache = new Map<EnglishTranslationKey, EnglishTranslationPayload>();
 
 function dataUrl(relativePath: string): string {
@@ -295,6 +301,39 @@ export async function getEnglishTranslation(
   const payload = await fetchJson<EnglishTranslationPayload>(`data/translations/${key}.json`);
   englishTranslationCache.set(key, payload);
   return payload;
+}
+
+export async function getYouTubeRecitations(
+  forceReload = false
+): Promise<YouTubeRecitationClip[]> {
+  if (!forceReload && ytRecitationsCache) return ytRecitationsCache;
+  try {
+    const raw = await fetchJson<unknown>('data/yt_recitations.json');
+    const normalized = normalizeYouTubeClipList(raw);
+    ytRecitationsCache = normalized;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SEED_YT_CLIPS_CACHE_KEY, JSON.stringify(normalized));
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+    return normalized;
+  } catch {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const cached = localStorage.getItem(SEED_YT_CLIPS_CACHE_KEY);
+        if (cached) {
+          const parsed = normalizeYouTubeClipList(JSON.parse(cached));
+          ytRecitationsCache = parsed;
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+    return [];
+  }
 }
 
 export function getDataFileUrl(relativePath: string): string {

@@ -5,6 +5,9 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  Eye,
+  Film,
+  Focus,
   Headphones,
   Languages,
   Loader2,
@@ -30,7 +33,12 @@ import {
   formatAyahSelectionLabel,
   normalizeAyahNumbers,
 } from '../../lib/bookmarks';
-import { getMushafQcfPages, getSurah, getTafsirIbnKathirTh } from '../../lib/dataLoader';
+import {
+  getMushafQcfPages,
+  getSurah,
+  getTafsirIbnKathirTh,
+  getYouTubeRecitations,
+} from '../../lib/dataLoader';
 import {
   buildSurahMushafSections,
   resolveSurahFromMushafTarget,
@@ -42,6 +50,15 @@ import {
 } from '../../lib/qcfFontLoader';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
+import {
+  addCustomYouTubeClip,
+  deleteCustomYouTubeClip,
+  getClipsForSurah,
+  loadCustomYouTubeClips,
+  mergeYouTubeClips,
+  type YouTubeRecitationClip,
+  type YouTubeRecitationClipView,
+} from '../../lib/ytRecitations';
 import {
   TAFSIR_NOT_AVAILABLE_TH,
   formatMissingRangesLabel,
@@ -64,6 +81,11 @@ import { QuranNoteModal } from '../quran/QuranNoteModal';
 import { ReciterSelector } from '../shared/ReciterSelector';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 import { TafsirBlocksView } from '../tafsir/TafsirBlocksView';
+import { YouTubeClipsModal } from './YouTubeClipsModal';
+import {
+  type MushafYouTubeFocusMode,
+  YouTubeMushafPlayerBar,
+} from './YouTubeMushafPlayerBar';
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -135,6 +157,7 @@ export function MushafView() {
   const {
     playAyah,
     playSurah,
+    stopPlayback,
     currentSurah,
     currentAyah,
     currentTrack,
@@ -196,6 +219,18 @@ export function MushafView() {
   const [surahSearch, setSurahSearch] = useState('');
   const [gearOpen, setGearOpen] = useState(false);
   const { chromeHidden } = useHeaderSlot();
+
+  // YouTube Emotional Recitation Manager & Focused Player state
+  const [seedYtClips, setSeedYtClips] = useState<YouTubeRecitationClip[]>([]);
+  const [customYtClips, setCustomYtClips] = useState<YouTubeRecitationClip[]>(() =>
+    loadCustomYouTubeClips()
+  );
+  const [ytModalOpen, setYtModalOpen] = useState(false);
+  const [activeYtClip, setActiveYtClip] = useState<YouTubeRecitationClipView | null>(null);
+  const [ytFocusMode, setYtFocusMode] = useState<MushafYouTubeFocusMode>('focused');
+  const [ytActiveAyah, setYtActiveAyah] = useState<number>(1);
+  const [ytToast, setYtToast] = useState<string | null>(null);
+  const ytToastTimerRef = useRef<number | null>(null);
 
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
   const sectionRefs = useRef<Map<number, HTMLElement>>(new Map());
@@ -270,12 +305,73 @@ export function MushafView() {
     };
   }, [selectedSurah, updateMushafPage]);
 
+  // Load seed YouTube recitations (works offline from SW/localStorage cache)
+  useEffect(() => {
+    let active = true;
+    getYouTubeRecitations()
+      .then((list) => {
+        if (active) setSeedYtClips(list);
+      })
+      .catch(() => {
+        // Gracefully keep custom clips only
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (ytToastTimerRef.current !== null) {
+        window.clearTimeout(ytToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showYtToast = useCallback((message: string) => {
+    setYtToast(message);
+    if (ytToastTimerRef.current !== null) {
+      window.clearTimeout(ytToastTimerRef.current);
+    }
+    ytToastTimerRef.current = window.setTimeout(() => {
+      setYtToast(null);
+    }, 4500);
+  }, []);
+
+  const allYtClips = useMemo(
+    () => mergeYouTubeClips(seedYtClips, customYtClips),
+    [seedYtClips, customYtClips]
+  );
+
+  const surahYtClips = useMemo(
+    () => getClipsForSurah(allYtClips, selectedSurah),
+    [allYtClips, selectedSurah]
+  );
+
+  const isYtClipForCurrentSurah = Boolean(
+    activeYtClip && activeYtClip.surah === selectedSurah
+  );
+
   const { sections, pageNumbers } = useMemo(() => {
     if (!surahData) {
       return { sections: [], pageNumbers: [] as number[] };
     }
     return buildSurahMushafSections(surahData, qcfPages);
   }, [surahData, qcfPages]);
+
+  const displayedSections = useMemo(() => {
+    if (!isYtClipForCurrentSurah || !activeYtClip || ytFocusMode !== 'focused') {
+      return sections;
+    }
+    return sections
+      .map((sec) => ({
+        ...sec,
+        ayahs: sec.ayahs.filter(
+          (a) => a.number >= activeYtClip.ayah_start && a.number <= activeYtClip.ayah_end
+        ),
+      }))
+      .filter((sec) => sec.ayahs.length > 0);
+  }, [sections, isYtClipForCurrentSurah, activeYtClip, ytFocusMode]);
 
   // Progressive QCF V2 font loading for all pages of the current Surah (both Mobile & PC)
   useEffect(() => {
@@ -467,6 +563,36 @@ export function MushafView() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [surahPickerOpen, gearOpen]);
+
+  const handleSelectYtClip = useCallback(
+    (clip: YouTubeRecitationClipView) => {
+      stopPlayback();
+      setActiveYtClip(clip);
+      setYtFocusMode('focused');
+      setYtActiveAyah(clip.ayah_start);
+      if (clip.surah !== selectedSurah) {
+        selectSurah(clip.surah, clip.ayah_start);
+      } else {
+        setScrollToAyah(clip.ayah_start);
+      }
+    },
+    [stopPlayback, selectedSurah, selectSurah]
+  );
+
+  const handleYtActiveAyahChange = useCallback(
+    (ayahNum: number) => {
+      setYtActiveAyah(ayahNum);
+      const el = ayahRefs.current.get(ayahNum);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    },
+    []
+  );
+
+  const handleExitYtClip = useCallback(() => {
+    setActiveYtClip(null);
+  }, []);
 
   const handleSwitchToReader = () => {
     if (selectedAyah) {
@@ -1058,6 +1184,23 @@ export function MushafView() {
                   <span>ฟังซูเราะฮ์นี้ทั้งซูเราะฮ์</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGearOpen(false);
+                    setYtModalOpen(true);
+                  }}
+                  className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <Film className="h-4 w-4 text-[var(--gold)]" />
+                    <span>🎬 คลิปอ่านพิเศษ (YouTube)</span>
+                  </span>
+                  <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold tabular-nums">
+                    {surahYtClips.length}
+                  </span>
+                </button>
+
                 {surahData && (
                   <button
                     type="button"
@@ -1099,7 +1242,7 @@ export function MushafView() {
       )}
 
       {/* Continuous Vertical Quran.com-Style Surah Reading Canvas */}
-      <div className="py-3 sm:py-5">
+      <div className={`py-3 sm:py-5 ${activeYtClip ? 'pb-72 sm:pb-64' : ''}`}>
         <div
           className={`reading-container ${
             isFullscreen && isFullWidth ? 'is-full-width' : ''
@@ -1126,10 +1269,30 @@ export function MushafView() {
                   <span className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-0.5 font-semibold text-[var(--accent-text)]">
                     ซูเราะฮ์ที่ {surahData.number} • {surahData.metadata.ayahCount} อายะฮ์
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="rounded-lg bg-[var(--bg-subtle)] px-2 py-0.5 font-medium tabular-nums">
                       หน้า {currentVisiblePage} • ญุซอ์ {currentJuzInView}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setYtModalOpen(true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-semibold transition-colors ${
+                        isYtClipForCurrentSurah
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-xs'
+                          : 'border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 text-[var(--text-primary)] hover:border-[var(--gold)]'
+                      }`}
+                    >
+                      <span>🎬 คลิปอ่านพิเศษ (YouTube)</span>
+                      <span
+                        className={`rounded-md px-1.5 py-0 text-[10px] font-bold tabular-nums ${
+                          isYtClipForCurrentSurah
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--bg-surface)] text-[var(--accent-text)]'
+                        }`}
+                      >
+                        {surahYtClips.length}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => playSurah(surahData.number)}
@@ -1162,9 +1325,57 @@ export function MushafView() {
                 )}
               </div>
 
+              {/* Focused Ayah Range Banner (when a YouTube clip is active on this Surah) */}
+              {isYtClipForCurrentSurah && activeYtClip && (
+                <div className="rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs sm:text-sm font-bold text-[var(--accent-text)]">
+                      🎬 {activeYtClip.reciter_name} • อายะฮ์ {activeYtClip.ayah_start}–
+                      {activeYtClip.ayah_end}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {ytFocusMode === 'focused'
+                        ? `กำลังแสดงเฉพาะช่วงอายะฮ์ที่ ${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`
+                        : `กำลังแสดงเต็มซูเราะฮ์พร้อมไฮไลต์ช่วงอายะฮ์ที่ ${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setYtFocusMode((m) =>
+                          m === 'focused' ? 'highlight-full' : 'focused'
+                        )
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-3 font-semibold text-[var(--accent-text)] hover:bg-[var(--bg-elevated)]"
+                    >
+                      {ytFocusMode === 'focused' ? (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>แสดงเต็มซูเราะฮ์ (ไฮไลต์ช่วง)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Focus className="h-3.5 w-3.5" />
+                          <span>แสดงเฉพาะช่วงอายะฮ์ในคลิป</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExitYtClip}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 font-semibold text-[var(--text-secondary)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>ออกจากโหมดคลิปพิเศษ</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Flowing Surah Sections (Strictly this Surah only, naturally wrapping on Android & PC) */}
               <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 sm:px-7 py-5 sm:py-6 shadow-[var(--shadow-card)] space-y-6">
-                {sections.map((sec, secIdx) => {
+                {displayedSections.map((sec, secIdx) => {
                   const secAllRead = sec.ayahs.every((a) =>
                     isAyahRead(surahData.number, a.number)
                   );
@@ -1178,7 +1389,7 @@ export function MushafView() {
                       }}
                       className="space-y-3"
                     >
-                      {(secIdx > 0 || sections.length > 1) && (
+                      {(secIdx > 0 || displayedSections.length > 1) && (
                         <div className="flex items-center gap-3 pt-1">
                           <div className="h-px flex-1 bg-[var(--border-color)]" />
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-muted)]">
@@ -1207,6 +1418,14 @@ export function MushafView() {
                           const isPlayingAyah =
                             currentSurah === surahData.number &&
                             currentAyah === ayah.number;
+                          const isYtActiveAyah =
+                            isYtClipForCurrentSurah && ytActiveAyah === ayah.number;
+                          const isYtRangeHighlight =
+                            isYtClipForCurrentSurah &&
+                            activeYtClip !== null &&
+                            ytFocusMode === 'highlight-full' &&
+                            ayah.number >= activeYtClip.ayah_start &&
+                            ayah.number <= activeYtClip.ayah_end;
                           const hifzStatus = getHifzStatus(key);
                           const bookmarked = isQuranAyahBookmarked(
                             surahData.number,
@@ -1237,11 +1456,13 @@ export function MushafView() {
                                 }
                               }}
                               className={`cursor-pointer rounded-md px-0.5 transition-colors ${
-                                isPlayingAyah
+                                isPlayingAyah || isYtActiveAyah
                                   ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent)]'
                                   : isSelected
                                     ? 'bg-[var(--gold-soft)] ring-1 ring-[var(--gold)]'
-                                    : 'hover:bg-[var(--bg-subtle)]/70'
+                                    : isYtRangeHighlight
+                                      ? 'bg-[var(--gold-soft)]/50 ring-1 ring-[var(--gold)]/45'
+                                      : 'hover:bg-[var(--bg-subtle)]/70'
                               }`}
                             >
                               {useQcfAyah && qcfTokens ? (
@@ -1907,6 +2128,58 @@ export function MushafView() {
             setEditingQuranNote(null);
           }}
         />
+      )}
+
+      <YouTubeClipsModal
+        open={ytModalOpen}
+        onClose={() => setYtModalOpen(false)}
+        currentSurah={selectedSurah}
+        surahsIndex={surahsIndex}
+        clips={allYtClips}
+        activeClipId={activeYtClip?.id ?? null}
+        onSelectClip={handleSelectYtClip}
+        onAddClip={(newClip) => {
+          const next = addCustomYouTubeClip(newClip);
+          setCustomYtClips(next);
+          showYtToast('บันทึกคลิป YouTube ใหม่ลงในเครื่องเรียบร้อยแล้ว');
+        }}
+        onDeleteClip={(id) => {
+          const next = deleteCustomYouTubeClip(id);
+          setCustomYtClips(next);
+          if (activeYtClip?.id === id) {
+            setActiveYtClip(null);
+          }
+          showYtToast('ลบคลิปที่เลือกแล้ว');
+        }}
+      />
+
+      {activeYtClip && (
+        <YouTubeMushafPlayerBar
+          clip={activeYtClip}
+          surahNameTh={
+            surahsByNum.get(activeYtClip.surah)?.nameTh ??
+            `ซูเราะฮ์ที่ ${activeYtClip.surah}`
+          }
+          activeAyah={ytActiveAyah}
+          focusMode={ytFocusMode}
+          onToggleFocusMode={() =>
+            setYtFocusMode((m) => (m === 'focused' ? 'highlight-full' : 'focused'))
+          }
+          onActiveAyahChange={handleYtActiveAyahChange}
+          onMarkAyahsRead={markAyahsRead}
+          onToast={showYtToast}
+          onClose={handleExitYtClip}
+        />
+      )}
+
+      {ytToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-xl border border-[var(--accent)]/45 bg-[var(--bg-surface)] px-4 py-2 text-xs sm:text-sm font-semibold text-[var(--text-primary)] shadow-xl backdrop-blur-md"
+        >
+          {ytToast}
+        </div>
       )}
     </div>
   );
