@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  attributeLegacyAthkarStats,
+  loadAthkarStats,
+  saveAthkarStats,
+} from '../src/lib/athkarStats.ts';
 import { computeContentStats, computePersonalStats } from '../src/lib/stats.ts';
 import {
   CURRENT_SYNC_SCHEMA_VERSION,
@@ -18,6 +23,9 @@ import {
 import {
   buildInitialOutboxFromLocalState,
   enqueueSyncRecords,
+  makeAthkarDailyRecord,
+  makeAthkarMemoryRecord,
+  makeAthkarReadRecord,
   makeAwammRecord,
   makeBookmarkRecord,
   makeDonationRecord,
@@ -424,7 +432,7 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
   });
 
   try {
-    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 4);
+    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 5);
 
     // Legacy v1 config (no syncSchemaVersion) with non-zero lastPulledAt
     mockStorage.setItem(
@@ -446,8 +454,8 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
     assert.equal(migrated.lastPulledAt, 0);
     assert.equal(migrated.lastSyncedAt, 900000);
 
-    // v2 and v3 configs also migrate to v4 by resetting lastPulledAt once
-    for (const oldVer of [2, 3]) {
+    // v2, v3, and v4 configs also migrate to v5 by resetting lastPulledAt once
+    for (const oldVer of [2, 3, 4]) {
       mockStorage.setItem(
         STORAGE_KEYS.SYNC_CONFIG,
         JSON.stringify({
@@ -955,6 +963,245 @@ test('mergeRemoteRecords unwraps JSON-stringified payloads and sync fallbacks re
     assert.deepEqual(seq, ['POST', 'GET']);
   } finally {
     globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('Athkar sync merges disjoint dates (iPad 11 & 13 + PC 12), same-day counts additively, and legacy data cleanly', async () => {
+  const prevStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // Simulated Google Sheets remote store
+    const remoteStore = new Map<string, SyncRecord>();
+    let clock = 1000;
+
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      clock += 100;
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          records?: SyncRecord[];
+          pull?: boolean;
+          since?: number;
+        };
+        for (const r of body.records ?? []) {
+          const prev = remoteStore.get(r.key);
+          if (!prev || r.updatedAt >= prev.updatedAt) {
+            remoteStore.set(r.key, r);
+          }
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            serverTime: clock,
+            applied: body.records?.length ?? 0,
+            ...(body.pull ? { records: Array.from(remoteStore.values()) } : {}),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          serverTime: clock,
+          records: Array.from(remoteStore.values()),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    // 1. iPad has legacy unattributed data on Dec 11 & Dec 13
+    const ipadRaw = {
+      readCounts: { 'sabah:1': 2 },
+      memoryStatus: { 'sabah:1': 'memorized' as const },
+      memoryUpdatedAt: { 'sabah:1': 5000 },
+      daily: {
+        '2026-12-11': { tapCount: 20, sabah_completed: true, completedCategories: ['sabah'] },
+        '2026-12-13': { tapCount: 10 },
+      },
+    };
+    const ipadAttributed = attributeLegacyAthkarStats(ipadRaw, 'ipad-1');
+    const ipadLocal: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      athkarStats: ipadAttributed,
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+
+    // 2. PC has legacy unattributed data on Dec 12 + same-day Dec 13 (15 taps, masaa completed)
+    const pcRaw = {
+      readCounts: { 'sabah:1': 3 },
+      memoryStatus: { 'sabah:1': 'learning' as const },
+      memoryUpdatedAt: { 'sabah:1': 2000 },
+      daily: {
+        '2026-12-12': { tapCount: 25, sabah_completed: true, completedCategories: ['sabah'] },
+        '2026-12-13': { tapCount: 15, masaa_completed: true, completedCategories: ['masaa'] },
+      },
+    };
+    const pcAttributed = attributeLegacyAthkarStats(pcRaw, 'pc-1');
+    const pcLocal: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      athkarStats: pcAttributed,
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+
+    const baseCfg = {
+      enabled: true,
+      autoSync: true,
+      webAppUrl: 'https://script.google.com/macros/s/TEST/exec',
+      token: 'tok',
+      lastSyncedAt: 0,
+      lastPulledAt: 0,
+      syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+    };
+
+    // iPad syncs first (pushes 11 & 13)
+    const ipadRes1 = await syncNow(
+      { ...baseCfg, deviceId: 'ipad-1', deviceName: 'iPad' },
+      ipadLocal,
+      { full: true }
+    );
+    assert.equal(ipadRes1.ok, true);
+
+    // PC syncs next (pushes 12 & 13, pulls 11 & 13)
+    const pcRes1 = await syncNow(
+      { ...baseCfg, deviceId: 'pc-1', deviceName: 'PC' },
+      pcLocal,
+      { full: true }
+    );
+    assert.equal(pcRes1.ok, true);
+
+    // iPad syncs again to pull 12 & 13 from PC
+    const ipadRes2 = await syncNow(
+      { ...baseCfg, deviceId: 'ipad-1', deviceName: 'iPad' },
+      ipadRes1.mergedState,
+      { full: true }
+    );
+    assert.equal(ipadRes2.ok, true);
+
+    // Both iPad and PC must now show identical totals for 11, 12, and 13
+    for (const side of [pcRes1.mergedState.athkarStats!, ipadRes2.mergedState.athkarStats!]) {
+      assert.equal(side.daily['2026-12-11']?.tapCount, 20);
+      assert.equal(side.daily['2026-12-12']?.tapCount, 25);
+      assert.equal(side.daily['2026-12-13']?.tapCount, 25); // 10 (iPad) + 15 (PC)
+      assert.equal(side.daily['2026-12-13']?.masaa_completed, true);
+      assert.deepEqual(side.daily['2026-12-13']?.completedCategories, ['masaa']);
+      assert.equal(side.readCounts['sabah:1'], 5); // 2 + 3 across devices (colon key handled properly)
+      assert.equal(side.memoryStatus['sabah:1'], 'memorized'); // LWW (5000 > 2000)
+    }
+
+    // Re-syncing idempotently must NOT double-count or report stateChanged
+    const idempotent = mergeRemoteRecords(
+      ipadRes2.mergedState,
+      Array.from(remoteStore.values()),
+      'ipad-1'
+    );
+    assert.equal(idempotent.changed, false);
+    assert.equal(idempotent.next.athkarStats?.daily['2026-12-13']?.tapCount, 25);
+    assert.equal(idempotent.next.athkarStats?.readCounts['sabah:1'], 5);
+
+    // Unattributed local legacy data merges cleanly with remote device data without losing or double-counting
+    const legacyUnattributed: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      athkarStats: {
+        readCounts: { 'masaa:2': 4 },
+        memoryStatus: {},
+        daily: {
+          '2026-12-13': { tapCount: 12, sabah_completed: true, completedCategories: ['sabah'] },
+        },
+      },
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      tombstones: {},
+    };
+    const mergedLegacy = mergeRemoteRecords(
+      legacyUnattributed,
+      [
+        makeAthkarDailyRecord('2026-12-13', 'pc-1', {
+          tapCount: 8,
+          masaa_completed: true,
+          completedCategories: ['masaa'],
+        }),
+        makeAthkarReadRecord('masaa:2', 'pc-1', 6),
+        makeAthkarMemoryRecord('masaa:2', 'review', 'pc-1', 3000),
+      ],
+      'ipad-1'
+    );
+    assert.equal(mergedLegacy.changed, true);
+    assert.equal(mergedLegacy.next.athkarStats?.daily['2026-12-13']?.tapCount, 20);
+    assert.equal(mergedLegacy.next.athkarStats?.daily['2026-12-13']?.sabah_completed, true);
+    assert.equal(mergedLegacy.next.athkarStats?.daily['2026-12-13']?.masaa_completed, true);
+    assert.deepEqual(
+      mergedLegacy.next.athkarStats?.daily['2026-12-13']?.completedCategories?.sort(),
+      ['masaa', 'sabah']
+    );
+    assert.equal(mergedLegacy.next.athkarStats?.readCounts['masaa:2'], 10);
+    assert.equal(mergedLegacy.next.athkarStats?.memoryStatus['masaa:2'], 'review');
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('exportUserData and importUserData round-trip athkarStats', () => {
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    saveAthkarStats({
+      readCounts: { 'sabah:1': 4 },
+      readCountsByDevice: { 'sabah:1': { 'ipad-1': 2, 'pc-1': 2 } },
+      memoryStatus: { 'sabah:1': 'memorized' },
+      memoryUpdatedAt: { 'sabah:1': 12345 },
+      daily: {
+        '2026-12-11': {
+          tapCount: 15,
+          tapCountByDevice: { 'ipad-1': 15 },
+          sabah_completed: true,
+          completedCategories: ['sabah'],
+        },
+      },
+    });
+
+    const exported = exportUserData();
+    globalThis.localStorage.clear();
+
+    const imported = importUserData(exported);
+    assert.equal(imported.athkarStats?.daily['2026-12-11']?.tapCount, 15);
+    assert.equal(imported.athkarStats?.daily['2026-12-11']?.tapCountByDevice?.['ipad-1'], 15);
+    assert.equal(imported.athkarStats?.readCounts['sabah:1'], 4);
+    assert.equal(imported.athkarStats?.memoryStatus['sabah:1'], 'memorized');
+
+    const loaded = loadAthkarStats();
+    assert.equal(loaded.daily['2026-12-11']?.tapCount, 15);
+    assert.equal(loaded.readCounts['sabah:1'], 4);
+  } finally {
     Object.defineProperty(globalThis, 'localStorage', {
       value: prevStorage,
       configurable: true,

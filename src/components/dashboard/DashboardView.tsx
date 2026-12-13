@@ -28,10 +28,7 @@ import {
   loadDraftArticles,
   mergePublishedAndDraftArticles,
 } from '../../lib/articles';
-import {
-  computeAthkarDashboardStats,
-  loadAthkarStats,
-} from '../../lib/athkarStats';
+import { computeAthkarDashboardStats } from '../../lib/athkarStats';
 import {
   AWAMM_CATEGORY_META,
   computeAwammStats,
@@ -93,6 +90,7 @@ export function DashboardView() {
     mushafPages,
     juzIndex,
     readingLog,
+    athkarStats: athkarStatsState,
     hifzProgress,
     getHifzStatus,
     isHadithRead,
@@ -125,7 +123,6 @@ export function DashboardView() {
   });
   const [segment, setSegment] = useState<DashboardSegment>('overview');
   const [athkarDataset, setAthkarDataset] = useState<AthkarDataset | null>(null);
-  const [athkarStatsState] = useState(loadAthkarStats);
   const [nawawiItems, setNawawiItems] = useState<HadithItem[]>([]);
   const [encIndex, setEncIndex] = useState<HadeethEncIndexItem[]>([]);
   const [customHadiths, setCustomHadiths] = useState<HadithItem[]>([]);

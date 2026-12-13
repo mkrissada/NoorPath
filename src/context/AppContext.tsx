@@ -6,6 +6,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import {
+  athkarItemKey,
+  attributeLegacyAthkarStats,
+  recordAthkarTap as applyAthkarTap,
+  syncAthkarMemoryStatusForQuranRefs,
+  syncAthkarMemoryStatusForSiblings,
+  updateAthkarMemoryStatus as applyAthkarMemoryStatus,
+} from '../lib/athkarStats';
 import { bookmarkCoversAyah, normalizeAyahNumbers } from '../lib/bookmarks';
 import {
   AWAMM_SEED_VERSION,
@@ -36,6 +44,7 @@ import {
   loadMushafPage,
   loadQuranNotes,
   loadReadingLog,
+  loadAthkarStats,
   loadSavingsGoals,
   loadSettings,
   loadSyncConfig,
@@ -54,6 +63,7 @@ import {
   saveMushafPage,
   saveQuranNotes,
   saveReadingLog,
+  saveAthkarStats,
   saveSavingsGoals,
   saveSettings,
   saveSyncConfig,
@@ -68,6 +78,9 @@ import {
   buildInitialOutboxFromLocalState,
   enqueueSyncRecords,
   makeAwammRecord,
+  makeAthkarDailyRecord,
+  makeAthkarMemoryRecord,
+  makeAthkarReadRecord,
   makeBookmarkRecord,
   makeDailyRecord,
   makeDonationRecord,
@@ -86,6 +99,11 @@ import {
 import type {
   AppSettings,
   AppTab,
+  AthkarCategory,
+  AthkarDataset,
+  AthkarItem,
+  AthkarMemoryStatus,
+  AthkarStatsState,
   AwammEntry,
   BookmarkItem,
   DonationEntry,
@@ -196,6 +214,20 @@ interface AppContextValue {
   setHifzStatus: (key: string, status: HifzStatus) => void;
   setHifzStatusBatch: (keys: string[], status: HifzStatus) => void;
   readingLog: ReadingLog;
+  athkarStats: AthkarStatsState;
+  recordAthkarTap: (
+    category: AthkarCategory,
+    itemId: number,
+    nextRemaining: number,
+    allItemsCompleted: boolean,
+    dateKey?: string
+  ) => void;
+  updateAthkarMemoryStatus: (
+    categoryId: string,
+    item: AthkarItem,
+    status: AthkarMemoryStatus,
+    dataset: AthkarDataset | null
+  ) => void;
   isAyahRead: (surah: number, ayah: number) => boolean;
   markAyahsRead: (ayahKeys: string[]) => void;
   recordQuranAyahsReadFromAzkar: (ayahKeys: string[], repeatCount?: number) => void;
@@ -270,12 +302,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadHifzProgress()
   );
   const [readingLog, setReadingLog] = useState<ReadingLog>(() => loadReadingLog());
+  const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
+  const [athkarStats, setAthkarStats] = useState<AthkarStatsState>(() => {
+    const loaded = loadAthkarStats();
+    const cfg = loadSyncConfig();
+    const attributed = attributeLegacyAthkarStats(loaded, cfg.deviceId);
+    if (attributed !== loaded) {
+      saveAthkarStats(attributed);
+    }
+    return attributed;
+  });
   const [awammEntries, setAwammEntries] = useState<AwammEntry[]>(() => loadAwammEntries());
   const [donationEntries, setDonationEntries] = useState<DonationEntry[]>(() =>
     loadDonationEntries()
   );
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>(() => loadSavingsGoals());
-  const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
   const [syncState, setSyncState] = useState<SyncStateSnapshot>(() => ({
     status:
       typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'idle',
@@ -304,12 +345,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   savingsGoalsRef.current = savingsGoals;
   const quranNotesRef = useRef(quranNotes);
   quranNotesRef.current = quranNotes;
+  const athkarStatsRef = useRef(athkarStats);
+  athkarStatsRef.current = athkarStats;
 
   const localStateRef = useRef<LocalSyncState>({
     hifzProgress,
     bookmarks,
     quranNotes,
     readingLog,
+    athkarStats,
     awammEntries,
     donationEntries,
     savingsGoals,
@@ -322,6 +366,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     bookmarks,
     quranNotes,
     readingLog,
+    athkarStats,
     awammEntries,
     donationEntries,
     savingsGoals,
@@ -485,7 +530,11 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         let stateChanged = res.stateChanged;
 
         if (Array.isArray(res.pulledRecords) && res.pulledRecords.length > 0) {
-          const remerged = mergeRemoteRecords(localStateRef.current, res.pulledRecords);
+          const remerged = mergeRemoteRecords(
+            localStateRef.current,
+            res.pulledRecords,
+            syncConfigRef.current.deviceId
+          );
           mergedState = remerged.next;
           stateChanged = stateChanged || remerged.changed;
         }
@@ -540,6 +589,11 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
           }
           setReadingLog(mergedState.readingLog);
           saveReadingLog(mergedState.readingLog);
+          if (mergedState.athkarStats) {
+            athkarStatsRef.current = mergedState.athkarStats;
+            setAthkarStats(mergedState.athkarStats);
+            saveAthkarStats(mergedState.athkarStats);
+          }
           if (mergedState.awammEntries) {
             setAwammEntries(mergedState.awammEntries);
             saveAwammEntries(mergedState.awammEntries);
@@ -1087,6 +1141,107 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     [queueSync]
   );
 
+  const recordAthkarTap = useCallback(
+    (
+      category: AthkarCategory,
+      itemId: number,
+      nextRemaining: number,
+      allItemsCompleted: boolean,
+      dateKey = getLocalDateKey()
+    ) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const prev = athkarStatsRef.current;
+      const next = applyAthkarTap(
+        prev,
+        category,
+        itemId,
+        nextRemaining,
+        allItemsCompleted,
+        dateKey,
+        devId
+      );
+      athkarStatsRef.current = next;
+      setAthkarStats(next);
+      saveAthkarStats(next);
+
+      const emitted: SyncRecord[] = [];
+      const day = next.daily[dateKey];
+      if (day) {
+        const devTapCount = day.tapCountByDevice?.[devId] ?? day.tapCount ?? 0;
+        emitted.push(
+          makeAthkarDailyRecord(
+            dateKey,
+            devId,
+            {
+              tapCount: devTapCount,
+              sabah_completed: day.sabah_completed,
+              masaa_completed: day.masaa_completed,
+              completedCategories: day.completedCategories,
+            },
+            now
+          )
+        );
+      }
+
+      if (nextRemaining === 0) {
+        const key = athkarItemKey(category.id, itemId);
+        const devReadCount =
+          next.readCountsByDevice?.[key]?.[devId] ?? next.readCounts[key] ?? 0;
+        if (devReadCount > 0) {
+          emitted.push(makeAthkarReadRecord(key, devId, devReadCount, now));
+        }
+      }
+
+      if (emitted.length > 0) queueSync(emitted);
+    },
+    [queueSync]
+  );
+
+  const updateAthkarMemoryStatus = useCallback(
+    (
+      categoryId: string,
+      item: AthkarItem,
+      status: AthkarMemoryStatus,
+      dataset: AthkarDataset | null
+    ) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const prev = athkarStatsRef.current;
+      const linkedKeys: string[] = [];
+      if (item.quran_refs && item.quran_refs.length > 0) {
+        for (const seg of item.quran_refs) {
+          const start = Math.max(1, Math.floor(seg.from));
+          const end = Math.max(start, Math.floor(seg.to));
+          for (let a = start; a <= end; a++) {
+            const k = `${seg.surah}:${a}`;
+            if (!linkedKeys.includes(k)) linkedKeys.push(k);
+          }
+        }
+      }
+
+      let next = applyAthkarMemoryStatus(prev, categoryId, item.id, status, now);
+      next = syncAthkarMemoryStatusForSiblings(next, dataset, categoryId, item.id, status, now);
+      if (linkedKeys.length > 0) {
+        next = syncAthkarMemoryStatusForQuranRefs(next, dataset, linkedKeys, status, now);
+      }
+
+      athkarStatsRef.current = next;
+      setAthkarStats(next);
+      saveAthkarStats(next);
+
+      const emitted: SyncRecord[] = [];
+      const primaryKey = athkarItemKey(categoryId, item.id);
+      for (const [k, st] of Object.entries(next.memoryStatus)) {
+        if (k === primaryKey || prev.memoryStatus[k] !== st) {
+          emitted.push(makeAthkarMemoryRecord(k, st, devId, next.memoryUpdatedAt?.[k] ?? now));
+        }
+      }
+      if (emitted.length > 0) queueSync(emitted);
+    },
+    [queueSync]
+  );
+
   const markSurahRead = useCallback(
     (surahNumber: number, ayahCount: number) => {
       const keys: string[] = [];
@@ -1536,6 +1691,15 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       setHifzProgress(restored.hifzProgress);
       if (restored.mushafPage) setMushafPage(restored.mushafPage);
       if (restored.readingLog) setReadingLog(restored.readingLog);
+      const nextAthkar = attributeLegacyAthkarStats(
+        restored.athkarStats ?? loadAthkarStats(),
+        syncConfigRef.current.deviceId
+      );
+      if (restored.athkarStats || nextAthkar !== athkarStatsRef.current) {
+        athkarStatsRef.current = nextAthkar;
+        setAthkarStats(nextAthkar);
+        saveAthkarStats(nextAthkar);
+      }
       if (restored.awammLogs) setAwammEntries(restored.awammLogs);
       if (restored.donationLogs) setDonationEntries(restored.donationLogs);
       if (restored.savingsGoals) setSavingsGoals(restored.savingsGoals);
@@ -1545,6 +1709,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         bookmarks: restored.bookmarks,
         quranNotes: restored.quranNotes ?? loadQuranNotes(),
         readingLog: restored.readingLog ?? loadReadingLog(),
+        athkarStats: nextAthkar,
         awammEntries: restored.awammLogs ?? loadAwammEntries(),
         donationEntries: restored.donationLogs ?? loadDonationEntries(),
         savingsGoals: restored.savingsGoals ?? loadSavingsGoals(),
@@ -1618,6 +1783,9 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         setHifzStatus,
         setHifzStatusBatch,
         readingLog,
+        athkarStats,
+        recordAthkarTap,
+        updateAthkarMemoryStatus,
         isAyahRead,
         markAyahsRead,
         recordQuranAyahsReadFromAzkar,

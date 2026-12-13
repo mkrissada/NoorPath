@@ -9,50 +9,74 @@ import type {
   HifzProgressEntry,
 } from '../types/models.ts';
 import { shiftDateKey } from './stats.ts';
-import { getLocalDateKey } from './storage.ts';
+import {
+  STORAGE_KEYS,
+  createEmptyAthkarStats,
+  getLocalDateKey,
+  loadAthkarStats,
+  normalizeAthkarStats,
+  saveAthkarStats,
+} from './storage.ts';
 import { getAthkarCanonicalKey } from './athkarGroups.ts';
 
-export const ATHKAR_STATS_STORAGE_KEY = 'noorpath:athkar-stats:v1';
+export const ATHKAR_STATS_STORAGE_KEY = STORAGE_KEYS.ATHKAR_STATS;
 
-export function createEmptyAthkarStats(): AthkarStatsState {
-  return {
-    readCounts: {},
-    memoryStatus: {},
-    daily: {},
-  };
-}
+export {
+  createEmptyAthkarStats,
+  loadAthkarStats,
+  normalizeAthkarStats,
+  saveAthkarStats,
+};
 
 export function athkarItemKey(categoryId: string, itemId: number): string {
   return `${categoryId}:${itemId}`;
 }
 
-export function loadAthkarStats(): AthkarStatsState {
-  try {
-    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis) || !globalThis.localStorage) {
-      return createEmptyAthkarStats();
-    }
-    const raw = globalThis.localStorage.getItem(ATHKAR_STATS_STORAGE_KEY);
-    if (!raw) return createEmptyAthkarStats();
-    const parsed = JSON.parse(raw) as Partial<AthkarStatsState>;
-    return {
-      readCounts: parsed.readCounts && typeof parsed.readCounts === 'object' ? parsed.readCounts : {},
-      memoryStatus: parsed.memoryStatus && typeof parsed.memoryStatus === 'object' ? parsed.memoryStatus : {},
-      daily: parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : {},
-    };
-  } catch {
-    return createEmptyAthkarStats();
-  }
-}
+/**
+ * Attributes any legacy unattributed daily tapCount / readCounts to the given deviceId
+ * so existing local data merges additively with other devices without double-counting.
+ */
+export function attributeLegacyAthkarStats(
+  state: AthkarStatsState,
+  deviceId: string
+): AthkarStatsState {
+  if (!deviceId) return state;
+  let dailyChanged = false;
+  const nextDaily: Record<string, AthkarDailyLog> = { ...state.daily };
 
-export function saveAthkarStats(state: AthkarStatsState): void {
-  try {
-    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis) || !globalThis.localStorage) {
-      return;
+  for (const [dateKey, day] of Object.entries(state.daily)) {
+    if (
+      (day.tapCount || 0) > 0 &&
+      (!day.tapCountByDevice || Object.keys(day.tapCountByDevice).length === 0)
+    ) {
+      nextDaily[dateKey] = {
+        ...day,
+        tapCountByDevice: { [deviceId]: day.tapCount },
+      };
+      dailyChanged = true;
     }
-    globalThis.localStorage.setItem(ATHKAR_STATS_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors
   }
+
+  let readChanged = false;
+  const nextReadByDevice: Record<string, Record<string, number>> = {
+    ...(state.readCountsByDevice ?? {}),
+  };
+
+  for (const [itemKey, count] of Object.entries(state.readCounts)) {
+    const existingByDev = nextReadByDevice[itemKey];
+    if (count > 0 && (!existingByDev || Object.keys(existingByDev).length === 0)) {
+      nextReadByDevice[itemKey] = { [deviceId]: count };
+      readChanged = true;
+    }
+  }
+
+  if (!dailyChanged && !readChanged) return state;
+
+  return {
+    ...state,
+    ...(dailyChanged ? { daily: nextDaily } : {}),
+    ...(readChanged ? { readCountsByDevice: nextReadByDevice } : {}),
+  };
 }
 
 export function recordAthkarTap(
@@ -61,7 +85,8 @@ export function recordAthkarTap(
   itemId: number,
   nextRemaining: number,
   allItemsCompleted: boolean,
-  dateKey = getLocalDateKey()
+  dateKey = getLocalDateKey(),
+  deviceId?: string
 ): AthkarStatsState {
   const key = athkarItemKey(category.id, itemId);
   const prevDaily: AthkarDailyLog = state.daily[dateKey] ?? { tapCount: 0 };
@@ -71,22 +96,50 @@ export function recordAthkarTap(
     completedCats.add(category.id);
   }
 
+  let nextTapCount = (prevDaily.tapCount || 0) + 1;
+  let nextTapCountByDevice = prevDaily.tapCountByDevice
+    ? { ...prevDaily.tapCountByDevice }
+    : undefined;
+
+  if (deviceId) {
+    nextTapCountByDevice = { ...(prevDaily.tapCountByDevice ?? {}) };
+    if (Object.keys(nextTapCountByDevice).length === 0 && (prevDaily.tapCount || 0) > 0) {
+      nextTapCountByDevice[deviceId] = prevDaily.tapCount;
+    }
+    nextTapCountByDevice[deviceId] = (nextTapCountByDevice[deviceId] ?? 0) + 1;
+    nextTapCount = Object.values(nextTapCountByDevice).reduce((sum, n) => sum + n, 0);
+  }
+
   const nextDaily: AthkarDailyLog = {
     ...prevDaily,
-    tapCount: (prevDaily.tapCount || 0) + 1,
+    tapCount: nextTapCount,
+    ...(nextTapCountByDevice ? { tapCountByDevice: nextTapCountByDevice } : {}),
     completedCategories: Array.from(completedCats),
     ...(category.id === 'sabah' && allItemsCompleted ? { sabah_completed: true } : {}),
     ...(category.id === 'masaa' && allItemsCompleted ? { masaa_completed: true } : {}),
   };
 
   const nextReadCounts = { ...state.readCounts };
+  let nextReadCountsByDevice = state.readCountsByDevice;
   if (nextRemaining === 0) {
-    nextReadCounts[key] = (nextReadCounts[key] || 0) + 1;
+    if (deviceId) {
+      nextReadCountsByDevice = { ...(state.readCountsByDevice ?? {}) };
+      const itemDevMap = { ...(nextReadCountsByDevice[key] ?? {}) };
+      if (Object.keys(itemDevMap).length === 0 && (nextReadCounts[key] || 0) > 0) {
+        itemDevMap[deviceId] = nextReadCounts[key];
+      }
+      itemDevMap[deviceId] = (itemDevMap[deviceId] ?? 0) + 1;
+      nextReadCountsByDevice[key] = itemDevMap;
+      nextReadCounts[key] = Object.values(itemDevMap).reduce((sum, n) => sum + n, 0);
+    } else {
+      nextReadCounts[key] = (nextReadCounts[key] || 0) + 1;
+    }
   }
 
   return {
     ...state,
     readCounts: nextReadCounts,
+    ...(nextReadCountsByDevice ? { readCountsByDevice: nextReadCountsByDevice } : {}),
     daily: {
       ...state.daily,
       [dateKey]: nextDaily,
@@ -98,7 +151,8 @@ export function updateAthkarMemoryStatus(
   state: AthkarStatsState,
   categoryId: string,
   itemId: number,
-  status: AthkarMemoryStatus
+  status: AthkarMemoryStatus,
+  now = Date.now()
 ): AthkarStatsState {
   const key = athkarItemKey(categoryId, itemId);
   return {
@@ -106,6 +160,10 @@ export function updateAthkarMemoryStatus(
     memoryStatus: {
       ...state.memoryStatus,
       [key]: status,
+    },
+    memoryUpdatedAt: {
+      ...(state.memoryUpdatedAt ?? {}),
+      [key]: now,
     },
   };
 }
@@ -175,11 +233,13 @@ export function syncAthkarMemoryStatusForQuranRefs(
   state: AthkarStatsState,
   dataset: AthkarDataset | null,
   targetKeys: string[],
-  status: AthkarMemoryStatus
+  status: AthkarMemoryStatus,
+  now = Date.now()
 ): AthkarStatsState {
   if (!dataset || targetKeys.length === 0) return state;
   const targetSet = new Set(targetKeys);
   const nextMemoryStatus = { ...state.memoryStatus };
+  const nextMemoryUpdatedAt = { ...(state.memoryUpdatedAt ?? {}) };
   let changed = false;
 
   for (const cat of dataset.categories) {
@@ -189,13 +249,16 @@ export function syncAthkarMemoryStatusForQuranRefs(
         const key = athkarItemKey(cat.id, it.id);
         if (nextMemoryStatus[key] !== status) {
           nextMemoryStatus[key] = status;
+          nextMemoryUpdatedAt[key] = now;
           changed = true;
         }
       }
     }
   }
 
-  return changed ? { ...state, memoryStatus: nextMemoryStatus } : state;
+  return changed
+    ? { ...state, memoryStatus: nextMemoryStatus, memoryUpdatedAt: nextMemoryUpdatedAt }
+    : state;
 }
 
 /**
@@ -207,7 +270,8 @@ export function syncAthkarMemoryStatusForSiblings(
   dataset: AthkarDataset | null,
   categoryId: string,
   itemId: number,
-  status: AthkarMemoryStatus
+  status: AthkarMemoryStatus,
+  now = Date.now()
 ): AthkarStatsState {
   if (!dataset) return state;
   const cat = dataset.categories.find((c) => c.id === categoryId);
@@ -216,6 +280,7 @@ export function syncAthkarMemoryStatusForSiblings(
 
   const targetCanon = getAthkarCanonicalKey(item);
   const nextMemoryStatus = { ...state.memoryStatus };
+  const nextMemoryUpdatedAt = { ...(state.memoryUpdatedAt ?? {}) };
   let changed = false;
 
   for (const c of dataset.categories) {
@@ -224,13 +289,16 @@ export function syncAthkarMemoryStatusForSiblings(
         const key = athkarItemKey(c.id, it.id);
         if (nextMemoryStatus[key] !== status) {
           nextMemoryStatus[key] = status;
+          nextMemoryUpdatedAt[key] = now;
           changed = true;
         }
       }
     }
   }
 
-  return changed ? { ...state, memoryStatus: nextMemoryStatus } : state;
+  return changed
+    ? { ...state, memoryStatus: nextMemoryStatus, memoryUpdatedAt: nextMemoryUpdatedAt }
+    : state;
 }
 
 function isDayActive(log: AthkarDailyLog | undefined): boolean {

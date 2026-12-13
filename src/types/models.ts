@@ -341,6 +341,7 @@ export type AthkarMemoryStatus = 'learning' | 'review' | 'memorized';
 
 export interface AthkarDailyLog {
   tapCount: number;
+  tapCountByDevice?: Record<string, number>;
   sabah_completed?: boolean;
   masaa_completed?: boolean;
   completedCategories?: string[];
@@ -348,7 +349,9 @@ export interface AthkarDailyLog {
 
 export interface AthkarStatsState {
   readCounts: Record<string, number>;
+  readCountsByDevice?: Record<string, Record<string, number>>;
   memoryStatus: Record<string, AthkarMemoryStatus>;
+  memoryUpdatedAt?: Record<string, number>;
   daily: Record<string, AthkarDailyLog>;
 }
 
@@ -560,6 +563,9 @@ export type SyncRecordType =
   | 'read'
   | 'readHadith'
   | 'daily'
+  | 'athkarDaily'
+  | 'athkarRead'
+  | 'athkarMemory'
   | 'awamm'
   | 'donation'
   | 'savingsGoal'
@@ -591,6 +597,7 @@ export interface UserBackupPayload {
   hifzProgress: Record<string, HifzProgressEntry>;
   mushafPage?: MushafPageState;
   readingLog?: ReadingLog;
+  athkarStats?: AthkarStatsState;
   awammLogs?: AwammEntry[];
   donationLogs?: DonationEntry[];
   savingsGoals?: SavingsGoal[];

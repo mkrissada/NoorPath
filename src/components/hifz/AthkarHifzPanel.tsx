@@ -17,11 +17,6 @@ import {
   athkarItemKey,
   expandQuranRefs,
   getEffectiveAthkarMemoryStatus,
-  loadAthkarStats,
-  saveAthkarStats,
-  syncAthkarMemoryStatusForQuranRefs,
-  syncAthkarMemoryStatusForSiblings,
-  updateAthkarMemoryStatus,
 } from '../../lib/athkarStats';
 import { getAthkarDataset, getMushafQcfPages } from '../../lib/dataLoader';
 import {
@@ -34,7 +29,6 @@ import type {
   AthkarDataset,
   AthkarItem,
   AthkarMemoryStatus,
-  AthkarStatsState,
   MaskMode,
   QcfPageData,
 } from '../../types/models';
@@ -82,15 +76,21 @@ function stripLeadingIstiadhah(arabic: string): { hasIstiadhah: boolean; body: s
 }
 
 export function AthkarHifzPanel() {
-  const { settings, hifzProgress, setHifzStatusBatch, setActiveTab, jumpToMushaf } =
-    useApp();
+  const {
+    settings,
+    hifzProgress,
+    setHifzStatusBatch,
+    athkarStats: stats,
+    updateAthkarMemoryStatus: updateAthkarMemoryStatusCtx,
+    setActiveTab,
+    jumpToMushaf,
+  } = useApp();
 
   const [dataset, setDataset] = useState<AthkarDataset | null>(null);
   const [qcfPages, setQcfPages] = useState<QcfPageData[] | null>(null);
   const [qcfFontTick, setQcfFontTick] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const [stats, setStats] = useState<AthkarStatsState>(loadAthkarStats);
   const [viewMode, setViewMode] = useState<AthkarHifzViewMode>('shared');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('sabah');
   const [maskMode, setMaskMode] = useState<MaskMode>('cloze-50');
@@ -113,10 +113,6 @@ export function AthkarHifzPanel() {
       active = false;
     };
   }, []);
-
-  useEffect(() => {
-    saveAthkarStats(stats);
-  }, [stats]);
 
   const analysis = useMemo(() => analyzeAthkarGroups(dataset), [dataset]);
   const qcfAyahIndex = useMemo(() => buildQcfAyahIndex(qcfPages), [qcfPages]);
@@ -151,13 +147,7 @@ export function AthkarHifzPanel() {
     status: AthkarMemoryStatus
   ) => {
     const linkedKeys = expandQuranRefs(item.quran_refs);
-    setStats((prev) => {
-      let next = updateAthkarMemoryStatus(prev, categoryId, item.id, status);
-      next = syncAthkarMemoryStatusForSiblings(next, dataset, categoryId, item.id, status);
-      return linkedKeys.length > 0
-        ? syncAthkarMemoryStatusForQuranRefs(next, dataset, linkedKeys, status)
-        : next;
-    });
+    updateAthkarMemoryStatusCtx(categoryId, item, status, dataset);
     if (linkedKeys.length > 0) {
       setHifzStatusBatch(linkedKeys, status);
     }

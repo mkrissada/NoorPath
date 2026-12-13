@@ -1,5 +1,8 @@
 import type {
   AppSettings,
+  AthkarDailyLog,
+  AthkarMemoryStatus,
+  AthkarStatsState,
   AwammCategory,
   AwammEntry,
   AwammEpisodeItem,
@@ -33,6 +36,7 @@ export const STORAGE_KEYS = {
   QURAN_NOTES: 'noorpath:quranNotes:v1',
   HIFZ: 'noorpath:hifz:v1',
   READING: 'noorpath:reading:v1',
+  ATHKAR_STATS: 'noorpath:athkar-stats:v1',
   AWAMM_LOGS: 'noorpath:awammLogs:v1',
   AWAMM_SEED_VERSION: 'noorpath:awammSeedVersion:v1',
   DONATION_LOGS: 'noorpath:donationLogs:v1',
@@ -375,6 +379,130 @@ export function loadReadingLog(): ReadingLog {
 
 export function saveReadingLog(log: ReadingLog): void {
   writeJson(STORAGE_KEYS.READING, log);
+}
+
+export function createEmptyAthkarStats(): AthkarStatsState {
+  return {
+    readCounts: {},
+    memoryStatus: {},
+    daily: {},
+  };
+}
+
+const VALID_ATHKAR_MEMORY_STATUSES = new Set<AthkarMemoryStatus>([
+  'learning',
+  'review',
+  'memorized',
+]);
+
+export function normalizeAthkarStats(raw: unknown): AthkarStatsState {
+  const empty = createEmptyAthkarStats();
+  if (!raw || typeof raw !== 'object') return empty;
+  const r = raw as Partial<AthkarStatsState>;
+
+  const readCounts: Record<string, number> = {};
+  if (r.readCounts && typeof r.readCounts === 'object') {
+    for (const [k, v] of Object.entries(r.readCounts)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        readCounts[k] = Math.floor(v);
+      }
+    }
+  }
+
+  const readCountsByDevice: Record<string, Record<string, number>> = {};
+  if (r.readCountsByDevice && typeof r.readCountsByDevice === 'object') {
+    for (const [itemKey, devMap] of Object.entries(r.readCountsByDevice)) {
+      if (!devMap || typeof devMap !== 'object') continue;
+      const cleanDev: Record<string, number> = {};
+      let sum = 0;
+      for (const [devId, count] of Object.entries(devMap)) {
+        if (devId && typeof count === 'number' && Number.isFinite(count) && count > 0) {
+          const cleanCount = Math.floor(count);
+          cleanDev[devId] = cleanCount;
+          sum += cleanCount;
+        }
+      }
+      if (Object.keys(cleanDev).length > 0) {
+        readCountsByDevice[itemKey] = cleanDev;
+        readCounts[itemKey] = sum;
+      }
+    }
+  }
+
+  const memoryStatus: Record<string, AthkarMemoryStatus> = {};
+  if (r.memoryStatus && typeof r.memoryStatus === 'object') {
+    for (const [k, v] of Object.entries(r.memoryStatus)) {
+      if (typeof v === 'string' && VALID_ATHKAR_MEMORY_STATUSES.has(v as AthkarMemoryStatus)) {
+        memoryStatus[k] = v as AthkarMemoryStatus;
+      }
+    }
+  }
+
+  const memoryUpdatedAt: Record<string, number> = {};
+  if (r.memoryUpdatedAt && typeof r.memoryUpdatedAt === 'object') {
+    for (const [k, v] of Object.entries(r.memoryUpdatedAt)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        memoryUpdatedAt[k] = v;
+      }
+    }
+  }
+
+  const daily: Record<string, AthkarDailyLog> = {};
+  if (r.daily && typeof r.daily === 'object') {
+    for (const [dateKey, day] of Object.entries(r.daily)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !day || typeof day !== 'object') continue;
+      const d = day as Partial<AthkarDailyLog>;
+      const byDev: Record<string, number> = {};
+      let devSum = 0;
+      if (d.tapCountByDevice && typeof d.tapCountByDevice === 'object') {
+        for (const [devId, count] of Object.entries(d.tapCountByDevice)) {
+          if (devId && typeof count === 'number' && Number.isFinite(count) && count > 0) {
+            const cleanCount = Math.floor(count);
+            byDev[devId] = cleanCount;
+            devSum += cleanCount;
+          }
+        }
+      }
+      const rawTap =
+        typeof d.tapCount === 'number' && Number.isFinite(d.tapCount) && d.tapCount > 0
+          ? Math.floor(d.tapCount)
+          : 0;
+      const hasByDev = Object.keys(byDev).length > 0;
+      const tapCount = hasByDev ? devSum : rawTap;
+      const completedCategories = Array.isArray(d.completedCategories)
+        ? Array.from(
+            new Set(
+              d.completedCategories.filter((c): c is string => typeof c === 'string' && c.length > 0)
+            )
+          )
+        : undefined;
+
+      const entry: AthkarDailyLog = {
+        tapCount,
+        ...(hasByDev ? { tapCountByDevice: byDev } : {}),
+        ...(d.sabah_completed ? { sabah_completed: true } : {}),
+        ...(d.masaa_completed ? { masaa_completed: true } : {}),
+        ...(completedCategories && completedCategories.length > 0 ? { completedCategories } : {}),
+      };
+      daily[dateKey] = entry;
+    }
+  }
+
+  return {
+    readCounts,
+    ...(Object.keys(readCountsByDevice).length > 0 ? { readCountsByDevice } : {}),
+    memoryStatus,
+    ...(Object.keys(memoryUpdatedAt).length > 0 ? { memoryUpdatedAt } : {}),
+    daily,
+  };
+}
+
+export function loadAthkarStats(): AthkarStatsState {
+  return normalizeAthkarStats(readJson<unknown>(STORAGE_KEYS.ATHKAR_STATS, {}));
+}
+
+export function saveAthkarStats(state: AthkarStatsState): void {
+  writeJson(STORAGE_KEYS.ATHKAR_STATS, state);
 }
 
 const VALID_AWAMM_CATEGORIES: AwammCategory[] = [
@@ -944,7 +1072,7 @@ function detectDefaultDeviceName(): string {
   return 'อุปกรณ์ของฉัน';
 }
 
-export const CURRENT_SYNC_SCHEMA_VERSION = 4;
+export const CURRENT_SYNC_SCHEMA_VERSION = 5;
 
 export function loadSyncConfig(): SyncConfig {
   const saved = readJson<Partial<SyncConfig>>(STORAGE_KEYS.SYNC_CONFIG, {});
@@ -1018,6 +1146,7 @@ export function exportUserData(): string {
     hifzProgress: loadHifzProgress(),
     mushafPage: loadMushafPage(),
     readingLog: loadReadingLog(),
+    athkarStats: loadAthkarStats(),
     awammLogs: loadAwammEntries(),
     donationLogs: loadDonationEntries(),
     savingsGoals: loadSavingsGoals(),
@@ -1058,6 +1187,9 @@ export function importUserData(rawJson: string): UserBackupPayload {
   const nextReadingLog: ReadingLog = parsed.readingLog
     ? normalizeReadingLog(parsed.readingLog)
     : loadReadingLog();
+  const nextAthkarStats: AthkarStatsState = parsed.athkarStats
+    ? normalizeAthkarStats(parsed.athkarStats)
+    : loadAthkarStats();
   const nextAwammLogs: AwammEntry[] = Array.isArray(parsed.awammLogs)
     ? normalizeAwammEntries(parsed.awammLogs)
     : loadAwammEntries();
@@ -1079,6 +1211,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
   saveHifzProgress(nextHifz);
   saveMushafPage(nextMushafPage);
   saveReadingLog(nextReadingLog);
+  saveAthkarStats(nextAthkarStats);
   saveAwammEntries(nextAwammLogs);
   saveDonationEntries(nextDonationLogs);
   saveSavingsGoals(nextSavingsGoals);
@@ -1094,6 +1227,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
     hifzProgress: nextHifz,
     mushafPage: nextMushafPage,
     readingLog: nextReadingLog,
+    athkarStats: nextAthkarStats,
     awammLogs: nextAwammLogs,
     donationLogs: nextDonationLogs,
     savingsGoals: nextSavingsGoals,

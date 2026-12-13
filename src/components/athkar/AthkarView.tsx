@@ -22,12 +22,6 @@ import {
   computeAthkarDashboardStats,
   expandQuranRefs,
   getEffectiveAthkarMemoryStatus,
-  loadAthkarStats,
-  recordAthkarTap,
-  saveAthkarStats,
-  syncAthkarMemoryStatusForQuranRefs,
-  syncAthkarMemoryStatusForSiblings,
-  updateAthkarMemoryStatus,
 } from '../../lib/athkarStats';
 import { getAthkarDataset, getMushafQcfPages } from '../../lib/dataLoader';
 import {
@@ -41,7 +35,6 @@ import type {
   AthkarDataset,
   AthkarItem,
   AthkarMemoryStatus,
-  AthkarStatsState,
   QcfPageData,
 } from '../../types/models';
 import { WordMasker } from '../shared/WordMasker';
@@ -140,6 +133,9 @@ export function AthkarView() {
     hifzProgress,
     setHifzStatusBatch,
     recordQuranAyahsReadFromAzkar,
+    athkarStats: stats,
+    recordAthkarTap: recordAthkarTapCtx,
+    updateAthkarMemoryStatus: updateAthkarMemoryStatusCtx,
     jumpToMushaf,
     surahsIndex,
   } = useApp();
@@ -151,7 +147,6 @@ export function AthkarView() {
 
   const [prefs, setPrefs] = useState<AthkarPrefs>(loadPrefs);
   const [counts, setCounts] = useState<Record<string, number>>(loadCounts);
-  const [stats, setStats] = useState<AthkarStatsState>(loadAthkarStats);
   const [revealedFullCards, setRevealedFullCards] = useState<Record<string, boolean>>({});
   const [expandedPairs, setExpandedPairs] = useState<Record<string, boolean>>({});
   const didBackfillHifzRef = useRef(false);
@@ -202,10 +197,6 @@ export function AthkarView() {
       // Ignore storage quota errors
     }
   }, [counts]);
-
-  useEffect(() => {
-    saveAthkarStats(stats);
-  }, [stats]);
 
   const categories = dataset?.categories ?? [];
 
@@ -300,16 +291,14 @@ export function AthkarView() {
         return rem === 0;
       });
 
-      setStats((prev) =>
-        recordAthkarTap(prev, category, item.id, 0, allCompleted)
-      );
+      recordAthkarTapCtx(category, item.id, 0, allCompleted);
 
       const linkedKeys = expandQuranRefs(item.quran_refs);
       if (linkedKeys.length > 0) {
         recordQuranAyahsReadFromAzkar(linkedKeys, item.repeat);
       }
     },
-    [counts, recordQuranAyahsReadFromAzkar]
+    [counts, recordAthkarTapCtx, recordQuranAyahsReadFromAzkar]
   );
 
   const handleResetItem = useCallback(
@@ -333,20 +322,14 @@ export function AthkarView() {
   const handleMemoryStatusChange = useCallback(
     (categoryId: string, item: AthkarItem, status: AthkarMemoryStatus) => {
       const linkedKeys = expandQuranRefs(item.quran_refs);
-      setStats((prev) => {
-        let updated = updateAthkarMemoryStatus(prev, categoryId, item.id, status);
-        updated = syncAthkarMemoryStatusForSiblings(updated, dataset, categoryId, item.id, status);
-        return linkedKeys.length > 0
-          ? syncAthkarMemoryStatusForQuranRefs(updated, dataset, linkedKeys, status)
-          : updated;
-      });
+      updateAthkarMemoryStatusCtx(categoryId, item, status, dataset);
       if (linkedKeys.length > 0) {
         setHifzStatusBatch(linkedKeys, status);
       }
       const k = athkarItemKey(categoryId, item.id);
       setRevealedFullCards((prev) => ({ ...prev, [k]: false }));
     },
-    [dataset, setHifzStatusBatch]
+    [dataset, setHifzStatusBatch, updateAthkarMemoryStatusCtx]
   );
 
   const adjustArabicSize = (delta: number) => {

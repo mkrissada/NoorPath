@@ -1,4 +1,6 @@
 import type {
+  AthkarMemoryStatus,
+  AthkarStatsState,
   AwammEntry,
   BookmarkItem,
   DonationEntry,
@@ -15,6 +17,7 @@ import type {
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
 import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
 import {
+  createEmptyAthkarStats,
   loadSyncOutbox,
   loadSyncTombstones,
   normalizeAwammEntries,
@@ -31,6 +34,7 @@ export interface LocalSyncState {
   bookmarks: BookmarkItem[];
   quranNotes?: QuranNote[];
   readingLog: ReadingLog;
+  athkarStats?: AthkarStatsState;
   awammEntries?: AwammEntry[];
   donationEntries?: DonationEntry[];
   savingsGoals?: SavingsGoal[];
@@ -135,6 +139,67 @@ export function makeDailyRecord(
     type: 'daily',
     value: { count },
     updatedAt: now,
+    deviceId,
+    deleted: false,
+  };
+}
+
+export function makeAthkarDailyRecord(
+  dateKey: string,
+  deviceId: string,
+  log: {
+    tapCount: number;
+    sabah_completed?: boolean;
+    masaa_completed?: boolean;
+    completedCategories?: string[];
+  },
+  now = Date.now()
+): SyncRecord {
+  const completedCategories = Array.isArray(log.completedCategories)
+    ? Array.from(new Set(log.completedCategories.filter((c) => typeof c === 'string' && c.length > 0)))
+    : [];
+  return {
+    key: `athkarDaily:${dateKey}:${deviceId}`,
+    type: 'athkarDaily',
+    value: {
+      tapCount: Math.max(0, Math.floor(log.tapCount || 0)),
+      ...(log.sabah_completed ? { sabah_completed: true } : {}),
+      ...(log.masaa_completed ? { masaa_completed: true } : {}),
+      ...(completedCategories.length > 0 ? { completedCategories } : {}),
+    },
+    updatedAt: now,
+    deviceId,
+    deleted: false,
+  };
+}
+
+export function makeAthkarReadRecord(
+  itemKey: string,
+  deviceId: string,
+  count: number,
+  now = Date.now()
+): SyncRecord {
+  return {
+    key: `athkarRead:${itemKey}:${deviceId}`,
+    type: 'athkarRead',
+    value: { count: Math.max(0, Math.floor(count || 0)) },
+    updatedAt: now,
+    deviceId,
+    deleted: false,
+  };
+}
+
+export function makeAthkarMemoryRecord(
+  itemKey: string,
+  status: AthkarMemoryStatus,
+  deviceId: string,
+  updatedAt = Date.now()
+): SyncRecord {
+  return {
+    key: `athkarMemory:${itemKey}`,
+    type: 'athkarMemory',
+    value: { status },
+    updatedAt,
     deviceId,
     deleted: false,
   };
@@ -343,6 +408,67 @@ export function buildInitialOutboxFromLocalState(
     records.push(makeQuranNoteRecord(note.id, note, deviceId));
   }
 
+  if (local.athkarStats) {
+    for (const [dateKey, day] of Object.entries(local.athkarStats.daily ?? {})) {
+      if (!day) continue;
+      const byDev = day.tapCountByDevice;
+      if (byDev && Object.keys(byDev).length > 0) {
+        let emittedForDay = false;
+        for (const [devId, count] of Object.entries(byDev)) {
+          if (count > 0) {
+            records.push(
+              makeAthkarDailyRecord(dateKey, devId, {
+                tapCount: count,
+                sabah_completed: day.sabah_completed,
+                masaa_completed: day.masaa_completed,
+                completedCategories: day.completedCategories,
+              })
+            );
+            emittedForDay = true;
+          }
+        }
+        if (
+          !emittedForDay &&
+          (day.sabah_completed || day.masaa_completed || (day.completedCategories?.length ?? 0) > 0)
+        ) {
+          records.push(
+            makeAthkarDailyRecord(dateKey, deviceId, {
+              tapCount: 0,
+              sabah_completed: day.sabah_completed,
+              masaa_completed: day.masaa_completed,
+              completedCategories: day.completedCategories,
+            })
+          );
+        }
+      } else if (
+        (day.tapCount || 0) > 0 ||
+        day.sabah_completed ||
+        day.masaa_completed ||
+        (day.completedCategories?.length ?? 0) > 0
+      ) {
+        records.push(makeAthkarDailyRecord(dateKey, deviceId, day));
+      }
+    }
+
+    for (const [itemKey, count] of Object.entries(local.athkarStats.readCounts ?? {})) {
+      const byDev = local.athkarStats.readCountsByDevice?.[itemKey];
+      if (byDev && Object.keys(byDev).length > 0) {
+        for (const [devId, devCount] of Object.entries(byDev)) {
+          if (devCount > 0) {
+            records.push(makeAthkarReadRecord(itemKey, devId, devCount));
+          }
+        }
+      } else if (count > 0) {
+        records.push(makeAthkarReadRecord(itemKey, deviceId, count));
+      }
+    }
+
+    for (const [itemKey, status] of Object.entries(local.athkarStats.memoryStatus ?? {})) {
+      const updatedAt = local.athkarStats.memoryUpdatedAt?.[itemKey] ?? 1;
+      records.push(makeAthkarMemoryRecord(itemKey, status, deviceId, updatedAt));
+    }
+  }
+
   return records;
 }
 
@@ -416,6 +542,55 @@ export function computeMissingOrNewerLocalRecords(
       continue;
     }
 
+    if (rec.type === 'athkarDaily') {
+      const localVal = (rec.value ?? {}) as {
+        tapCount?: number;
+        sabah_completed?: boolean;
+        masaa_completed?: boolean;
+        completedCategories?: string[];
+      };
+      const remoteVal = (!remote.deleted && remote.value ? remote.value : {}) as {
+        tapCount?: number;
+        sabah_completed?: boolean;
+        masaa_completed?: boolean;
+        completedCategories?: string[];
+      };
+      const localTap = typeof localVal.tapCount === 'number' ? localVal.tapCount : 0;
+      const remoteTap = typeof remoteVal.tapCount === 'number' ? remoteVal.tapCount : 0;
+      const remoteCats = new Set(
+        Array.isArray(remoteVal.completedCategories) ? remoteVal.completedCategories : []
+      );
+      const hasNewCat =
+        Array.isArray(localVal.completedCategories) &&
+        localVal.completedCategories.some((c) => !remoteCats.has(c));
+      if (
+        localTap > remoteTap ||
+        (localVal.sabah_completed && !remoteVal.sabah_completed) ||
+        (localVal.masaa_completed && !remoteVal.masaa_completed) ||
+        hasNewCat
+      ) {
+        out.push(rec);
+        emittedKeys.add(rec.key);
+      }
+      continue;
+    }
+
+    if (rec.type === 'athkarRead') {
+      const localCount =
+        typeof (rec.value as { count?: number } | null)?.count === 'number'
+          ? (rec.value as { count: number }).count
+          : 0;
+      const remoteCount =
+        !remote.deleted && typeof (remote.value as { count?: number } | null)?.count === 'number'
+          ? (remote.value as { count: number }).count
+          : 0;
+      if (localCount > remoteCount) {
+        out.push(rec);
+        emittedKeys.add(rec.key);
+      }
+      continue;
+    }
+
     if (rec.updatedAt > (remote.updatedAt ?? 0)) {
       out.push(rec);
       emittedKeys.add(rec.key);
@@ -453,7 +628,8 @@ function unwrapRecordValue(value: unknown): unknown {
 
 export function mergeRemoteRecords(
   local: LocalSyncState,
-  remoteRecords: SyncRecord[]
+  remoteRecords: SyncRecord[],
+  localDeviceId?: string
 ): { next: LocalSyncState; changed: boolean } {
   const nextHifz: Record<string, HifzProgressEntry> = { ...local.hifzProgress };
   const bookmarkMap = new Map<string, BookmarkItem>();
@@ -473,6 +649,30 @@ export function mergeRemoteRecords(
       updatedAt: local.readingLog.khatm.updatedAt,
     },
   };
+  const baseAthkar = local.athkarStats ?? createEmptyAthkarStats();
+  const nextAthkar: AthkarStatsState = {
+    readCounts: { ...baseAthkar.readCounts },
+    ...(baseAthkar.readCountsByDevice
+      ? {
+          readCountsByDevice: Object.fromEntries(
+            Object.entries(baseAthkar.readCountsByDevice).map(([k, m]) => [k, { ...m }])
+          ),
+        }
+      : {}),
+    memoryStatus: { ...baseAthkar.memoryStatus },
+    ...(baseAthkar.memoryUpdatedAt ? { memoryUpdatedAt: { ...baseAthkar.memoryUpdatedAt } } : {}),
+    daily: Object.fromEntries(
+      Object.entries(baseAthkar.daily).map(([d, log]) => [
+        d,
+        {
+          ...log,
+          ...(log.tapCountByDevice ? { tapCountByDevice: { ...log.tapCountByDevice } } : {}),
+          ...(log.completedCategories ? { completedCategories: [...log.completedCategories] } : {}),
+        },
+      ])
+    ),
+  };
+  let touchedAthkar = Boolean(local.athkarStats);
   let nextLastRead: LastReadState = { ...local.lastRead };
   let nextMushafPage: MushafPageState = { ...local.mushafPage };
   const awammMap = new Map<string, AwammEntry>();
@@ -589,6 +789,127 @@ export function mergeRemoteRecords(
           nextReading.dailyByDevice[dateKey] = {};
         }
         nextReading.dailyByDevice[dateKey][devId] = remoteCount;
+        changed = true;
+      }
+    } else if (rec.key.startsWith('athkarDaily:')) {
+      if (rec.deleted) continue;
+      const rest = rec.key.slice('athkarDaily:'.length);
+      const sepIdx = rest.indexOf(':');
+      if (sepIdx <= 0) continue;
+      const dateKey = rest.slice(0, sepIdx);
+      const devId = rest.slice(sepIdx + 1);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !devId) continue;
+
+      const val = rawVal as {
+        tapCount?: number;
+        sabah_completed?: boolean;
+        masaa_completed?: boolean;
+        completedCategories?: unknown;
+      } | null;
+      const remoteTap =
+        typeof val?.tapCount === 'number' && Number.isFinite(val.tapCount) && val.tapCount > 0
+          ? Math.floor(val.tapCount)
+          : 0;
+      const remoteSabah = Boolean(val?.sabah_completed);
+      const remoteMasaa = Boolean(val?.masaa_completed);
+      const remoteCats = Array.isArray(val?.completedCategories)
+        ? val.completedCategories.filter((c): c is string => typeof c === 'string' && c.length > 0)
+        : [];
+
+      if (remoteTap === 0 && !remoteSabah && !remoteMasaa && remoteCats.length === 0) {
+        continue;
+      }
+
+      touchedAthkar = true;
+      const prevDay = nextAthkar.daily[dateKey];
+      const byDev: Record<string, number> = { ...(prevDay?.tapCountByDevice ?? {}) };
+      if (Object.keys(byDev).length === 0 && (prevDay?.tapCount || 0) > 0) {
+        byDev[localDeviceId || 'local'] = prevDay!.tapCount;
+      }
+
+      let dayChanged = !prevDay;
+      if (remoteTap > (byDev[devId] ?? 0)) {
+        byDev[devId] = remoteTap;
+        dayChanged = true;
+      }
+      const nextTapCount =
+        Object.keys(byDev).length > 0
+          ? Object.values(byDev).reduce((sum, n) => sum + n, 0)
+          : prevDay?.tapCount ?? 0;
+      if (nextTapCount !== (prevDay?.tapCount ?? 0)) {
+        dayChanged = true;
+      }
+
+      const nextSabah = Boolean(prevDay?.sabah_completed || remoteSabah);
+      const nextMasaa = Boolean(prevDay?.masaa_completed || remoteMasaa);
+      if (nextSabah !== Boolean(prevDay?.sabah_completed) || nextMasaa !== Boolean(prevDay?.masaa_completed)) {
+        dayChanged = true;
+      }
+
+      const mergedCats = new Set<string>(prevDay?.completedCategories ?? []);
+      for (const c of remoteCats) {
+        if (!mergedCats.has(c)) {
+          mergedCats.add(c);
+          dayChanged = true;
+        }
+      }
+
+      if (dayChanged) {
+        const nextCats = Array.from(mergedCats);
+        nextAthkar.daily[dateKey] = {
+          tapCount: nextTapCount,
+          ...(Object.keys(byDev).length > 0 ? { tapCountByDevice: byDev } : {}),
+          ...(nextSabah ? { sabah_completed: true } : {}),
+          ...(nextMasaa ? { masaa_completed: true } : {}),
+          ...(nextCats.length > 0 ? { completedCategories: nextCats } : {}),
+        };
+        changed = true;
+      }
+    } else if (rec.key.startsWith('athkarRead:')) {
+      if (rec.deleted) continue;
+      const rest = rec.key.slice('athkarRead:'.length);
+      const sepIdx = rest.lastIndexOf(':');
+      if (sepIdx <= 0) continue;
+      const itemKey = rest.slice(0, sepIdx);
+      const devId = rest.slice(sepIdx + 1);
+      if (!itemKey || !devId) continue;
+
+      const val = rawVal as { count?: number } | null;
+      const remoteCount =
+        typeof val?.count === 'number' && Number.isFinite(val.count) && val.count > 0
+          ? Math.floor(val.count)
+          : 0;
+      if (remoteCount <= 0) continue;
+
+      touchedAthkar = true;
+      nextAthkar.readCountsByDevice = nextAthkar.readCountsByDevice ?? {};
+      const itemByDev: Record<string, number> = {
+        ...(nextAthkar.readCountsByDevice[itemKey] ?? {}),
+      };
+      if (Object.keys(itemByDev).length === 0 && (nextAthkar.readCounts[itemKey] || 0) > 0) {
+        itemByDev[localDeviceId || 'local'] = nextAthkar.readCounts[itemKey];
+      }
+      if (remoteCount > (itemByDev[devId] ?? 0)) {
+        itemByDev[devId] = remoteCount;
+        nextAthkar.readCountsByDevice[itemKey] = itemByDev;
+        nextAthkar.readCounts[itemKey] = Object.values(itemByDev).reduce((sum, n) => sum + n, 0);
+        changed = true;
+      }
+    } else if (rec.key.startsWith('athkarMemory:')) {
+      if (rec.deleted || !rawVal) continue;
+      const itemKey = rec.key.slice('athkarMemory:'.length);
+      if (!itemKey) continue;
+      const val = rawVal as { status?: string };
+      if (val.status !== 'learning' && val.status !== 'review' && val.status !== 'memorized') {
+        continue;
+      }
+      touchedAthkar = true;
+      const localStatus = nextAthkar.memoryStatus[itemKey];
+      const localTs = nextAthkar.memoryUpdatedAt?.[itemKey] ?? (localStatus ? 1 : 0);
+      if (rec.updatedAt > localTs || (!localStatus && rec.updatedAt >= localTs)) {
+        nextAthkar.memoryStatus[itemKey] = val.status;
+        nextAthkar.memoryUpdatedAt = nextAthkar.memoryUpdatedAt ?? {};
+        nextAthkar.memoryUpdatedAt[itemKey] = rec.updatedAt;
         changed = true;
       }
     } else if (rec.key === 'singleton:lastRead') {
@@ -746,6 +1067,7 @@ export function mergeRemoteRecords(
       bookmarks: nextBookmarks,
       quranNotes: nextQuranNotes,
       readingLog: nextReading,
+      ...(touchedAthkar ? { athkarStats: nextAthkar } : {}),
       awammEntries: nextAwammEntries,
       donationEntries: nextDonationEntries,
       savingsGoals: nextSavingsGoals,
@@ -1017,7 +1339,7 @@ export async function syncNow(
     }
 
     // Step 3: Merge pulled records into local state
-    const { next, changed } = mergeRemoteRecords(currentLocal, pulledRecords);
+    const { next, changed } = mergeRemoteRecords(currentLocal, pulledRecords, config.deviceId);
     if (changed) {
       saveSyncTombstones(next.tombstones);
     }
