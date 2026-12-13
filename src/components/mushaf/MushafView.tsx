@@ -16,6 +16,7 @@ import {
   Minimize2,
   Moon,
   MoveHorizontal,
+  Palette,
   Play,
   Search,
   Settings,
@@ -45,9 +46,15 @@ import {
 } from '../../lib/mushafSurah';
 import {
   ensureQcfPageFont,
+  ensureQcfV4PageFont,
   getQcfFontFamily,
+  getQcfV4FontFamily,
+  getQcfV4FontPalette,
+  hasQcfV4PageFontFailed,
   isQcfPageFontLoaded,
+  isQcfV4PageFontLoaded,
 } from '../../lib/qcfFontLoader';
+import { loadTajweedMode, saveTajweedMode } from '../../lib/tajweed';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import {
@@ -81,6 +88,7 @@ import { QuranNoteModal } from '../quran/QuranNoteModal';
 import { ReciterSelector } from '../shared/ReciterSelector';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 import { TafsirBlocksView } from '../tafsir/TafsirBlocksView';
+import { TajweedLegend } from './TajweedLegend';
 import { YouTubeClipsModal } from './YouTubeClipsModal';
 import {
   type MushafYouTubeFocusMode,
@@ -185,9 +193,19 @@ export function MushafView() {
 
   const [qcfPages, setQcfPages] = useState<QcfPageData[] | null>(null);
   const [qcfFontTick, setQcfFontTick] = useState(0);
+  const [qcfV4FontTick, setQcfV4FontTick] = useState(0);
   const [renderMode, setRenderMode] = useState<'qcf-v2' | 'uthmani'>(() =>
     settings.mushafRenderMode === 'uthmani' ? 'uthmani' : 'qcf-v2'
   );
+  const [tajweedMode, setTajweedMode] = useState<boolean>(loadTajweedMode);
+
+  const toggleTajweedMode = useCallback(() => {
+    setTajweedMode((prev) => {
+      const next = !prev;
+      saveTajweedMode(next);
+      return next;
+    });
+  }, []);
 
   const [currentVisiblePage, setCurrentVisiblePage] = useState<number>(
     () => mushafTarget?.page ?? (mushafPage.page || 1)
@@ -404,6 +422,37 @@ export function MushafView() {
     };
   }, [pageNumbers, renderMode]);
 
+  // Progressive QCF V4 Tajweed (COLRv1/CPAL) font loading when Tajweed mode is enabled
+  useEffect(() => {
+    if (!tajweedMode || pageNumbers.length === 0) return;
+    let active = true;
+    const missing = pageNumbers.filter((p) => !isQcfV4PageFontLoaded(p));
+    if (missing.length === 0) return;
+
+    (async () => {
+      const firstBatch = missing.slice(0, 2);
+      await Promise.all(
+        firstBatch.map((p) => ensureQcfV4PageFont(p).catch(() => null))
+      );
+      if (!active) return;
+      setQcfV4FontTick((t) => t + 1);
+
+      const rest = missing.slice(2);
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < rest.length; i += BATCH_SIZE) {
+        if (!active) return;
+        const chunk = rest.slice(i, i + BATCH_SIZE);
+        await Promise.all(chunk.map((p) => ensureQcfV4PageFont(p).catch(() => null)));
+        if (!active) return;
+        setQcfV4FontTick((t) => t + 1);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [pageNumbers, tajweedMode]);
+
   // Prioritize QCF font loading & current visible page tracking on scroll
   useEffect(() => {
     if (loading || sections.length === 0 || typeof IntersectionObserver === 'undefined') {
@@ -432,6 +481,17 @@ export function MushafView() {
               }
             }
           }
+
+          if (tajweedMode) {
+            const toEnsure = [pNum, pNum + 1].filter((n) => n >= 1 && n <= 604);
+            for (const n of toEnsure) {
+              if (!isQcfV4PageFontLoaded(n)) {
+                void ensureQcfV4PageFont(n)
+                  .then(() => setQcfV4FontTick((t) => t + 1))
+                  .catch(() => undefined);
+              }
+            }
+          }
         }
       },
       { rootMargin: '250px 0px 450px 0px', threshold: 0.05 }
@@ -439,7 +499,7 @@ export function MushafView() {
 
     sectionRefs.current.forEach((el) => obs.observe(el));
     return () => obs.disconnect();
-  }, [loading, sections, renderMode, updateMushafPage]);
+  }, [loading, sections, renderMode, tajweedMode, updateMushafPage]);
 
   const selectSurah = useCallback(
     (surahNum: number, targetAyah: number | null = null) => {
@@ -1109,6 +1169,33 @@ export function MushafView() {
                     Uthmani Hafs
                   </button>
                 </div>
+
+                {/* Tajweed Color Font Toggle */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={tajweedMode}
+                  onClick={toggleTajweedMode}
+                  className={`mt-2 flex w-full min-h-[40px] items-center justify-between rounded-xl border px-3 py-2 text-xs transition-colors ${
+                    tajweedMode
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Palette className="h-4 w-4" />
+                    <span>สีตัจญวีด (COLR/CPAL)</span>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      tajweedMode
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {tajweedMode ? 'เปิด' : 'ปิด'}
+                  </span>
+                </button>
               </div>
 
               {/* Jump to Page / Juz */}
@@ -1295,6 +1382,20 @@ export function MushafView() {
                     </button>
                     <button
                       type="button"
+                      onClick={toggleTajweedMode}
+                      aria-pressed={tajweedMode}
+                      title="เปิด/ปิดสีตัจญวีดในหน้ามุศฮัฟ"
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-0.5 font-semibold transition-colors ${
+                        tajweedMode
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-xs'
+                          : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Palette className="h-3 w-3" />
+                      <span>สีตัจญวีด</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => playSurah(surahData.number)}
                       className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-0.5 font-semibold text-[var(--accent-text)] hover:opacity-90"
                     >
@@ -1373,6 +1474,17 @@ export function MushafView() {
                 </div>
               )}
 
+              {/* Tajweed Collapsible Legend */}
+              {tajweedMode && (
+                <TajweedLegend
+                  theme={settings.theme}
+                  fallbackNotice={
+                    qcfV4FontTick >= 0 &&
+                    displayedSections.some((sec) => hasQcfV4PageFontFailed(sec.page))
+                  }
+                />
+              )}
+
               {/* Flowing Surah Sections (Strictly this Surah only, naturally wrapping on Android & PC) */}
               <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 sm:px-7 py-5 sm:py-6 shadow-[var(--shadow-card)] space-y-6">
                 {displayedSections.map((sec, secIdx) => {
@@ -1406,7 +1518,9 @@ export function MushafView() {
 
                       <p
                         dir="rtl"
-                        className="m-0 text-justify leading-[2.2] text-[var(--text-primary)] select-text"
+                        className={`m-0 text-justify text-[var(--text-primary)] select-text ${
+                          tajweedMode ? 'tajweed-enabled leading-[2.28]' : 'leading-[2.2]'
+                        }`}
                         style={{
                           fontSize: `${settings.mushafFontSize}px`,
                           textAlignLast: 'center',
@@ -1432,7 +1546,13 @@ export function MushafView() {
                             ayah.number
                           );
                           const qcfTokens = sec.qcfWordsByAyah.get(ayah.number);
+                          const useQcfV4Tajweed =
+                            tajweedMode &&
+                            qcfV4FontTick >= 0 &&
+                            Boolean(qcfTokens && qcfTokens.length > 0) &&
+                            qcfTokens!.every((t) => isQcfV4PageFontLoaded(t.page));
                           const useQcfAyah =
+                            !useQcfV4Tajweed &&
                             renderMode === 'qcf-v2' &&
                             qcfFontTick >= 0 &&
                             Boolean(qcfTokens && qcfTokens.length > 0) &&
@@ -1465,28 +1585,37 @@ export function MushafView() {
                                       : 'hover:bg-[var(--bg-subtle)]/70'
                               }`}
                             >
-                              {useQcfAyah && qcfTokens ? (
-                                qcfTokens.map((w, wIdx) => (
-                                  <Fragment key={wIdx}>
-                                    {wIdx > 0 ? ' ' : ''}
-                                    <span
-                                      className={
-                                        w.isEnd
-                                          ? hifzStatus === 'memorized'
-                                            ? 'text-[var(--accent)]'
-                                            : bookmarked
-                                              ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
-                                              : 'text-[var(--ayah-marker)]'
-                                          : undefined
-                                      }
-                                      style={{
-                                        fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
-                                      }}
-                                    >
-                                      {w.code}
-                                    </span>
-                                  </Fragment>
-                                ))
+                              {(useQcfV4Tajweed || useQcfAyah) && qcfTokens ? (
+                                qcfTokens.map((w, wIdx) => {
+                                  const tokenStyle: React.CSSProperties & { fontPalette?: string } =
+                                    useQcfV4Tajweed
+                                      ? {
+                                          fontFamily: `"${getQcfV4FontFamily(w.page)}", "${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                                          fontPalette: getQcfV4FontPalette(w.page, settings.theme),
+                                        }
+                                      : {
+                                          fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                                        };
+                                  return (
+                                    <Fragment key={wIdx}>
+                                      {wIdx > 0 ? ' ' : ''}
+                                      <span
+                                        className={
+                                          w.isEnd
+                                            ? hifzStatus === 'memorized'
+                                              ? 'text-[var(--accent)]'
+                                              : bookmarked
+                                                ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                                                : 'text-[var(--ayah-marker)]'
+                                            : undefined
+                                        }
+                                        style={tokenStyle}
+                                      >
+                                        {w.code}
+                                      </span>
+                                    </Fragment>
+                                  );
+                                })
                               ) : (
                                 <span className="font-arabic">
                                   {ayah.arabic}{' '}
