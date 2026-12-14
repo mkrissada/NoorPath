@@ -1,5 +1,26 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  type AudioEnhancerController,
+  configureAudioSessionPlayback,
+  createAudioEnhancerController,
+  DEFAULT_NON_CORS_HOSTS,
+  extractUrlHostname,
+  isSameOriginUrl,
+  loadRadioEqEnabled,
+  saveRadioEqEnabled,
+  shouldUseDirectAudio,
+} from '../lib/audioEnhancer';
 import { getAudioCatalog, getDataFileUrl } from '../lib/dataLoader';
+import {
+  buildSheikhMissingSurahFallbackReason,
+  buildSheikhTrackFallbackReason,
+  getSheikhFallbackReciterConfig,
+  getSheikhFallbackSurahUrl,
+  isTrackSegmentComplete,
+  padSurah3,
+  SHEIKH_FALLBACK_RECITER_ID,
+  SHEIKH_PRIMARY_RECITER_ID,
+} from '../lib/sheikhFallbackAudio';
 import type { ReciterConfig, SheikhManifest, SheikhTrack } from '../types/models';
 import { useApp } from './AppContext';
 
@@ -32,6 +53,10 @@ interface AudioContextValue {
   switchReciter: (id: string) => void;
   effectiveReciter: ReciterConfig | null;
   fallbackReason: string | null;
+  radioEqEnabled: boolean;
+  setRadioEqEnabled: (enabled: boolean) => void;
+  toggleRadioEq: () => void;
+  enhancerBypassedReason: string | null;
   isPlaying: boolean;
   isLoadingAudio: boolean;
   audioError: string | null;
@@ -61,17 +86,26 @@ interface AudioContextValue {
   skipPrev: () => void;
 }
 
-const AudioContext = createContext<AudioContextValue | null>(null);
+const BYPASS_REASON_TEXT =
+  'โหมดเสียงนุ่มพักชั่วคราวสำหรับเซิร์ฟเวอร์นี้ (ไม่รองรับ CORS) — เล่นเสียงปกติ';
 
-function pad3(n: number): string {
-  return String(n).padStart(3, '0');
-}
+const AudioContext = createContext<AudioContextValue | null>(null);
 
 export function AudioProvider({ children }: { children: React.ReactNode }) {
   const { settings, surahsIndex, updateSettings } = useApp();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const enhancedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const directAudioRef = useRef<HTMLAudioElement | null>(null);
+  const enhancerRef = useRef<AudioEnhancerController | null>(null);
+  if (!enhancerRef.current) {
+    enhancerRef.current = createAudioEnhancerController();
+  }
+  const nonCorsHostsRef = useRef<Set<string>>(new Set(DEFAULT_NON_CORS_HOSTS));
+  const pendingFallbackDirectRef = useRef<{ url: string; startSec?: number } | null>(null);
+  const playRequestIdRef = useRef(0);
   const pauseTimerRef = useRef<number | null>(null);
+  const segmentSwitchingRef = useRef(false);
 
   const [reciters, setReciters] = useState<ReciterConfig[]>([]);
   const [sheikhManifest, setSheikhManifest] = useState<SheikhManifest | null>(null);
@@ -79,6 +113,8 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
   const [activeReciterId, setActiveReciterIdState] = useState<string>(settings.primaryReciterId);
   const [effectiveReciterId, setEffectiveReciterId] = useState<string>(settings.primaryReciterId);
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  const [radioEqEnabled, setRadioEqEnabledState] = useState<boolean>(() => loadRadioEqEnabled());
+  const [enhancerBypassedReason, setEnhancerBypassedReason] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
@@ -108,6 +144,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     activeReciterId,
     effectiveReciterId,
     fallbackReason,
+    radioEqEnabled,
     isPlaying,
     isLoadingAudio,
     currentSurah,
@@ -115,6 +152,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     currentTrack,
     abLoop,
     hifzLoop,
+    playbackRate,
     settings,
   });
   stateRef.current = {
@@ -124,6 +162,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     activeReciterId,
     effectiveReciterId,
     fallbackReason,
+    radioEqEnabled,
     isPlaying,
     isLoadingAudio,
     currentSurah,
@@ -131,6 +170,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     currentTrack,
     abLoop,
     hifzLoop,
+    playbackRate,
     settings,
   };
 
@@ -177,8 +217,9 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       if (candidate && candidate.mode === 'ayah') {
         return { reciter: candidate, reason: null };
       }
+      const configuredFallback = getReciterById(stateRef.current.settings.fallbackReciterId);
       const fallback =
-        getReciterById(stateRef.current.settings.fallbackReciterId) ??
+        (configuredFallback && configuredFallback.mode === 'ayah' ? configuredFallback : undefined) ??
         stateRef.current.reciters.find((r) => r.mode === 'ayah') ??
         null;
       return {
@@ -190,40 +231,167 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     [getReciterById]
   );
 
-  const loadAndPlayUrl = useCallback(async (url: string, fallbackRemoteUrl?: string) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    setAudioError(null);
-    setIsLoadingAudio(true);
-
-    let chosenUrl = url;
-    if (fallbackRemoteUrl && url !== fallbackRemoteUrl) {
-      try {
-        const res = await fetch(url, { method: 'HEAD' });
-        if (!res.ok) chosenUrl = fallbackRemoteUrl;
-      } catch {
-        chosenUrl = fallbackRemoteUrl;
-      }
+  const setRadioEqEnabled = useCallback((enabled: boolean) => {
+    setRadioEqEnabledState(enabled);
+    saveRadioEqEnabled(enabled);
+    const enhanced = enhancedAudioRef.current;
+    if (enhanced) {
+      enhancerRef.current?.setEnabled(enhanced, enabled);
     }
-
-    if (audio.src !== chosenUrl) {
-      audio.src = chosenUrl;
-    }
-    audio.playbackRate = stateRef.current.settings ? audio.playbackRate : 1;
-
-    try {
-      await audio.play();
-      setIsPlaying(true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถเล่นเสียงได้';
-      if (!msg.toLowerCase().includes('abort')) {
-        setAudioError('เล่นเสียงไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อหรือลองใหม่อีกครั้ง');
-      }
-      setIsPlaying(false);
-    } finally {
-      setIsLoadingAudio(false);
+    if (enabled && audioRef.current === directAudioRef.current && audioRef.current?.src) {
+      setEnhancerBypassedReason(BYPASS_REASON_TEXT);
+    } else if (!enabled) {
+      setEnhancerBypassedReason(null);
     }
   }, []);
+
+  const toggleRadioEq = useCallback(() => {
+    setRadioEqEnabled(!stateRef.current.radioEqEnabled);
+  }, [setRadioEqEnabled]);
+
+  const playOnDirectElement = useCallback(
+    async (
+      chosenUrl: string,
+      startSec: number | undefined,
+      reqId: number,
+      showBypassNote: boolean
+    ): Promise<void> => {
+      const directAudio = directAudioRef.current;
+      const enhancedAudio = enhancedAudioRef.current;
+      if (!directAudio || playRequestIdRef.current !== reqId) return;
+
+      if (enhancedAudio && !enhancedAudio.paused) {
+        enhancedAudio.pause();
+      }
+      pendingFallbackDirectRef.current = null;
+      audioRef.current = directAudio;
+      setEnhancerBypassedReason(
+        showBypassNote && stateRef.current.radioEqEnabled ? BYPASS_REASON_TEXT : null
+      );
+
+      if (directAudio.src !== chosenUrl) {
+        directAudio.src = chosenUrl;
+      }
+      if (typeof startSec === 'number' && Number.isFinite(startSec)) {
+        directAudio.currentTime = Math.max(0, startSec);
+      }
+      directAudio.playbackRate = stateRef.current.playbackRate;
+
+      try {
+        await directAudio.play();
+        if (playRequestIdRef.current === reqId) {
+          setAudioError(null);
+          setIsPlaying(true);
+        }
+      } catch (err) {
+        if (playRequestIdRef.current !== reqId) return;
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถเล่นเสียงได้';
+        if (!msg.toLowerCase().includes('abort')) {
+          setAudioError('เล่นเสียงไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อหรือลองใหม่อีกครั้ง');
+        }
+        setIsPlaying(false);
+      } finally {
+        if (playRequestIdRef.current === reqId) {
+          setIsLoadingAudio(false);
+        }
+      }
+    },
+    []
+  );
+
+  const loadAndPlayUrl = useCallback(
+    async (url: string, options?: { fallbackRemoteUrl?: string; startSec?: number }) => {
+      const enhancedAudio = enhancedAudioRef.current;
+      const directAudio = directAudioRef.current;
+      if (!enhancedAudio && !directAudio) return;
+
+      const reqId = ++playRequestIdRef.current;
+      segmentSwitchingRef.current = false;
+      pendingFallbackDirectRef.current = null;
+      setAudioError(null);
+      setIsLoadingAudio(true);
+
+      // Synchronously unlock audioSession + AudioContext inside the user gesture before any await
+      configureAudioSessionPlayback();
+      const enhancer = enhancerRef.current;
+      if (enhancedAudio && stateRef.current.radioEqEnabled) {
+        enhancer?.attachElement(enhancedAudio, true);
+      }
+      void enhancer?.ensureAudioContextActive();
+
+      let chosenUrl = url;
+      const fallbackRemoteUrl = options?.fallbackRemoteUrl;
+      if (fallbackRemoteUrl && url !== fallbackRemoteUrl) {
+        try {
+          const res = await fetch(url, { method: 'HEAD' });
+          if (!res.ok) chosenUrl = fallbackRemoteUrl;
+        } catch {
+          chosenUrl = fallbackRemoteUrl;
+        }
+      }
+      if (playRequestIdRef.current !== reqId) return;
+
+      if (shouldUseDirectAudio(chosenUrl, nonCorsHostsRef.current) || !enhancedAudio) {
+        await playOnDirectElement(chosenUrl, options?.startSec, reqId, true);
+        return;
+      }
+
+      if (directAudio && !directAudio.paused) {
+        directAudio.pause();
+      }
+      audioRef.current = enhancedAudio;
+      setEnhancerBypassedReason(null);
+
+      // IMPORTANT: Set crossOrigin = 'anonymous' BEFORE assigning src for Web Audio API
+      if (enhancedAudio.crossOrigin !== 'anonymous') {
+        enhancedAudio.crossOrigin = 'anonymous';
+      }
+      if (enhancedAudio.src !== chosenUrl) {
+        enhancedAudio.src = chosenUrl;
+      }
+      if (typeof options?.startSec === 'number' && Number.isFinite(options.startSec)) {
+        enhancedAudio.currentTime = Math.max(0, options.startSec);
+      }
+      enhancedAudio.playbackRate = stateRef.current.playbackRate;
+
+      const eqEnabled = stateRef.current.radioEqEnabled;
+      enhancer?.attachElement(enhancedAudio, eqEnabled);
+      enhancer?.setEnabled(enhancedAudio, eqEnabled);
+      await enhancer?.ensureAudioContextActive();
+      if (playRequestIdRef.current !== reqId) return;
+
+      const fallbackMeta = isSameOriginUrl(chosenUrl)
+        ? null
+        : { url: chosenUrl, startSec: options?.startSec };
+      pendingFallbackDirectRef.current = fallbackMeta;
+
+      try {
+        await enhancedAudio.play();
+        if (playRequestIdRef.current === reqId) {
+          setIsPlaying(true);
+          setIsLoadingAudio(false);
+        }
+      } catch (err) {
+        if (playRequestIdRef.current !== reqId) return;
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถเล่นเสียงได้';
+        if (msg.toLowerCase().includes('abort')) {
+          setIsLoadingAudio(false);
+          return;
+        }
+        // Automatic CORS bypass fallback for external CDN files that lack Access-Control-Allow-Origin
+        if (fallbackMeta) {
+          const host = extractUrlHostname(fallbackMeta.url);
+          if (host) nonCorsHostsRef.current.add(host);
+          await playOnDirectElement(fallbackMeta.url, fallbackMeta.startSec, reqId, true);
+          return;
+        }
+        setAudioError('เล่นเสียงไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อหรือลองใหม่อีกครั้ง');
+        setIsPlaying(false);
+        setIsLoadingAudio(false);
+      }
+    },
+    [playOnDirectElement]
+  );
 
   const updateMediaSession = useCallback(
     (surahNum: number, ayahNum: number | null, reciterName: string, trackLabel?: string) => {
@@ -246,7 +414,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
   const playAyahInternal = useCallback(
     (surahNumber: number, ayahNumber: number, reciter: ReciterConfig, reason: string | null) => {
       clearPauseTimer();
-      const url = `${reciter.baseUrl}/${pad3(surahNumber)}${pad3(ayahNumber)}.mp3`;
+      const url = `${reciter.baseUrl}/${padSurah3(surahNumber)}${padSurah3(ayahNumber)}.mp3`;
       setEffectiveReciterId(reciter.id);
       setFallbackReason(reason);
       setCurrentSurah(surahNumber);
@@ -283,10 +451,29 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         const tracks = stateRef.current.sheikhManifest?.surahs[String(surahNumber)] ?? [];
         if (tracks.length > 0) {
           const track = trackId ? tracks.find((t) => t.id === trackId) ?? tracks[0] : tracks[0];
-          const localResolved = getDataFileUrl(track.localUrl);
-          const urlToUse = stateRef.current.settings.useLocalSheikhAudio
-            ? localResolved
-            : track.remoteUrl;
+
+          if (track.isFallback) {
+            const fallbackRec = getSheikhFallbackReciterConfig(
+              stateRef.current.reciters,
+              stateRef.current.sheikhManifest
+            );
+            const fallbackId = track.fallbackReciterId ?? fallbackRec.id;
+            const fallbackNameTh = track.fallbackReciterNameTh ?? fallbackRec.nameTh;
+
+            setEffectiveReciterId(fallbackId);
+            setFallbackReason(buildSheikhTrackFallbackReason(surahNumber, track));
+            setCurrentSurah(surahNumber);
+            setCurrentAyah(null);
+            setCurrentTrack(track);
+            setAbLoop({ pointA: null, pointB: null, enabled: false });
+            updateMediaSession(surahNumber, null, fallbackNameTh, track.partLabel);
+            void loadAndPlayUrl(track.remoteUrl, { startSec: track.startSec ?? 0 });
+            return;
+          }
+
+          const useLocal = Boolean(stateRef.current.settings.useLocalSheikhAudio && track.localUrl);
+          const localResolved = track.localUrl ? getDataFileUrl(track.localUrl) : track.remoteUrl;
+          const urlToUse = useLocal ? localResolved : track.remoteUrl;
 
           setEffectiveReciterId(reciter.id);
           setFallbackReason(null);
@@ -295,28 +482,32 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
           setCurrentTrack(track);
           setAbLoop({ pointA: null, pointB: null, enabled: false });
           updateMediaSession(surahNumber, null, reciter.nameTh, track.partLabel);
-          void loadAndPlayUrl(
-            urlToUse,
-            stateRef.current.settings.useLocalSheikhAudio ? track.remoteUrl : undefined
-          );
+          void loadAndPlayUrl(urlToUse, {
+            fallbackRemoteUrl: useLocal ? track.remoteUrl : undefined,
+            startSec: track.startSec ?? 0,
+          });
           return;
         }
 
-        // Sheikh Abdallah does not cover this Surah -> graceful fallback
-        const { reciter: fallback } = resolveAyahReciter(stateRef.current.settings.fallbackReciterId);
-        if (fallback) {
-          playAyahInternal(
-            surahNumber,
-            1,
-            fallback,
-            `เชค อับดุลลอฮ์ ฮุมัยด์ ไม่มีไฟล์เสียงซูเราะฮ์ที่ ${surahNumber} — เล่นด้วยนักอ่านสำรอง (${fallback.nameTh}) แทน`
-          );
-          return;
-        }
+        // Sheikh Abdallah does not cover this Surah -> fallback to Sheikh Ahmad bin Ali Al-Hudhaify
+        const fallbackRec = getSheikhFallbackReciterConfig(
+          stateRef.current.reciters,
+          stateRef.current.sheikhManifest
+        );
+        const url = getSheikhFallbackSurahUrl(surahNumber, fallbackRec.baseUrl);
+        setEffectiveReciterId(fallbackRec.id);
+        setFallbackReason(buildSheikhMissingSurahFallbackReason(surahNumber, fallbackRec.nameTh));
+        setCurrentSurah(surahNumber);
+        setCurrentAyah(null);
+        setCurrentTrack(null);
+        setAbLoop({ pointA: null, pointB: null, enabled: false });
+        updateMediaSession(surahNumber, null, fallbackRec.nameTh, 'เสียงสำรอง');
+        void loadAndPlayUrl(url, { startSec: 0 });
+        return;
       }
 
       if (reciter?.mode === 'surah' && reciter.baseUrl) {
-        const url = `${reciter.baseUrl}/${pad3(surahNumber)}.mp3`;
+        const url = `${reciter.baseUrl}/${padSurah3(surahNumber)}.mp3`;
         setEffectiveReciterId(reciter.id);
         setFallbackReason(null);
         setCurrentSurah(surahNumber);
@@ -365,6 +556,13 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const audio = audioRef.current;
     if (!audio || !audio.src) return;
     if (audio.paused) {
+      configureAudioSessionPlayback();
+      if (audio === enhancedAudioRef.current) {
+        if (stateRef.current.radioEqEnabled) {
+          enhancerRef.current?.attachElement(audio, true);
+        }
+        void enhancerRef.current?.ensureAudioContextActive();
+      }
       void audio.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     } else {
       clearPauseTimer();
@@ -375,10 +573,17 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
 
   const stopPlayback = useCallback(() => {
     clearPauseTimer();
-    const audio = audioRef.current;
-    if (audio) {
-      audio.pause();
-      audio.currentTime = 0;
+    playRequestIdRef.current++;
+    pendingFallbackDirectRef.current = null;
+    for (const el of [enhancedAudioRef.current, directAudioRef.current]) {
+      if (el) {
+        el.pause();
+        try {
+          el.currentTime = 0;
+        } catch {
+          // Ignore if no media loaded
+        }
+      }
     }
     setIsPlaying(false);
     setHifzLoop(null);
@@ -387,14 +592,24 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
   const seekTo = useCallback((seconds: number) => {
     const audio = audioRef.current;
     if (!audio || !Number.isFinite(seconds)) return;
-    audio.currentTime = Math.max(0, Math.min(seconds, audio.duration || seconds));
+    const curTrack = stateRef.current.currentTrack;
+    const minSec = typeof curTrack?.startSec === 'number' ? curTrack.startSec : 0;
+    const maxSec =
+      typeof curTrack?.endSec === 'number'
+        ? Math.max(minSec, curTrack.endSec - 0.1)
+        : audio.duration || seconds;
+    segmentSwitchingRef.current = false;
+    audio.currentTime = Math.max(minSec, Math.min(seconds, maxSec));
     setCurrentTime(audio.currentTime);
   }, []);
 
   const setPlaybackRate = useCallback((rate: number) => {
     setPlaybackRateState(rate);
-    if (audioRef.current) {
-      audioRef.current.playbackRate = rate;
+    if (enhancedAudioRef.current) {
+      enhancedAudioRef.current.playbackRate = rate;
+    }
+    if (directAudioRef.current) {
+      directAudioRef.current.playbackRate = rate;
     }
   }, []);
 
@@ -414,21 +629,18 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       const tracks = st.sheikhManifest.surahs[String(st.currentSurah)] ?? [];
       const idx = tracks.findIndex((t) => t.id === st.currentTrack?.id);
       if (idx >= 0 && idx + 1 < tracks.length) {
-        playSurah(st.currentSurah, st.effectiveReciterId, tracks[idx + 1].id);
-      } else {
-        // Jump to next covered surah
-        const nextSurah = Object.keys(st.sheikhManifest.surahs)
-          .map(Number)
-          .sort((a, b) => a - b)
-          .find((n) => n > st.currentSurah!);
-        if (nextSurah) {
-          playSurah(nextSurah, st.effectiveReciterId);
-        }
+        playSurah(st.currentSurah, st.sheikhManifest.reciterId, tracks[idx + 1].id);
+      } else if (st.currentSurah < 114) {
+        playSurah(st.currentSurah + 1, st.sheikhManifest.reciterId);
       }
     } else if (st.currentSurah < 114) {
-      const rec = getReciterById(st.effectiveReciterId);
-      if (rec?.mode === 'surah') {
-        playSurah(st.currentSurah + 1, st.effectiveReciterId);
+      if (st.activeReciterId === SHEIKH_PRIMARY_RECITER_ID) {
+        playSurah(st.currentSurah + 1, SHEIKH_PRIMARY_RECITER_ID);
+      } else {
+        const rec = getReciterById(st.effectiveReciterId);
+        if (rec?.mode === 'surah') {
+          playSurah(st.currentSurah + 1, st.effectiveReciterId);
+        }
       }
     }
   }, [getReciterById, playAyahInternal, playSurah]);
@@ -445,12 +657,18 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       const tracks = st.sheikhManifest.surahs[String(st.currentSurah)] ?? [];
       const idx = tracks.findIndex((t) => t.id === st.currentTrack?.id);
       if (idx > 0) {
-        playSurah(st.currentSurah, st.effectiveReciterId, tracks[idx - 1].id);
+        playSurah(st.currentSurah, st.sheikhManifest.reciterId, tracks[idx - 1].id);
+      } else if (st.currentSurah > 1) {
+        playSurah(st.currentSurah - 1, st.sheikhManifest.reciterId);
       }
     } else if (st.currentSurah > 1) {
-      const rec = getReciterById(st.effectiveReciterId);
-      if (rec?.mode === 'surah') {
-        playSurah(st.currentSurah - 1, st.effectiveReciterId);
+      if (st.activeReciterId === SHEIKH_PRIMARY_RECITER_ID) {
+        playSurah(st.currentSurah - 1, SHEIKH_PRIMARY_RECITER_ID);
+      } else {
+        const rec = getReciterById(st.effectiveReciterId);
+        if (rec?.mode === 'surah') {
+          playSurah(st.currentSurah - 1, st.effectiveReciterId);
+        }
       }
     }
   }, [getReciterById, playAyahInternal, playSurah]);
@@ -510,28 +728,68 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(id);
   }, [sleepRemainingSec !== null]);
 
-  // Audio element lifecycle & ended handler
+  // Audio element lifecycle, iPadOS unlock/resume hooks, & ended handler
   useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'metadata';
-    // IMPORTANT: Never set audio.crossOrigin so salafussaalih.net plays cleanly on Safari/iPadOS!
-    audioRef.current = audio;
+    configureAudioSessionPlayback();
 
-    const onTimeUpdate = () => {
-      const t = audio.currentTime;
+    const enhancedAudio = new Audio();
+    // IMPORTANT: crossOrigin MUST be set before assigning src for Web Audio API
+    enhancedAudio.crossOrigin = 'anonymous';
+    enhancedAudio.preload = 'metadata';
+
+    // Direct bypass element: NEVER set crossOrigin and NEVER attach to MediaElementAudioSourceNode
+    const directAudio = new Audio();
+    directAudio.preload = 'metadata';
+
+    enhancedAudioRef.current = enhancedAudio;
+    directAudioRef.current = directAudio;
+    audioRef.current = enhancedAudio;
+
+    const handleTimeUpdateFor = (targetEl: HTMLAudioElement) => () => {
+      if (audioRef.current !== targetEl) return;
+      const t = targetEl.currentTime;
       setCurrentTime(t);
-      const ab = stateRef.current.abLoop;
+      const st = stateRef.current;
+      const curTrack = st.currentTrack;
+      if (
+        curTrack &&
+        st.currentSurah !== null &&
+        st.sheikhManifest &&
+        !segmentSwitchingRef.current &&
+        isTrackSegmentComplete(curTrack, t)
+      ) {
+        const tracks = st.sheikhManifest.surahs[String(st.currentSurah)] ?? [];
+        const idx = tracks.findIndex((tr) => tr.id === curTrack.id);
+        if (idx >= 0 && idx + 1 < tracks.length) {
+          segmentSwitchingRef.current = true;
+          targetEl.pause();
+          playSurah(st.currentSurah, st.sheikhManifest.reciterId, tracks[idx + 1].id);
+          return;
+        }
+      }
+      const ab = st.abLoop;
       if (ab.enabled && ab.pointA !== null && ab.pointB !== null && t >= ab.pointB) {
-        audio.currentTime = ab.pointA;
+        targetEl.currentTime = ab.pointA;
       }
     };
 
-    const onLoadedMetadata = () => {
-      setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
-      audio.playbackRate = playbackRate;
+    const handleLoadedMetadataFor = (targetEl: HTMLAudioElement) => () => {
+      if (audioRef.current !== targetEl) return;
+      if (targetEl === enhancedAudio) {
+        pendingFallbackDirectRef.current = null;
+      }
+      const rawDuration = Number.isFinite(targetEl.duration) ? targetEl.duration : 0;
+      const endSec = stateRef.current.currentTrack?.endSec;
+      setDuration(
+        typeof endSec === 'number' && Number.isFinite(endSec)
+          ? Math.min(rawDuration || endSec, endSec)
+          : rawDuration
+      );
+      targetEl.playbackRate = stateRef.current.playbackRate;
     };
 
-    const onEnded = () => {
+    const handleEndedFor = (targetEl: HTMLAudioElement) => () => {
+      if (audioRef.current !== targetEl) return;
       const st = stateRef.current;
       const loop = st.hifzLoop;
 
@@ -583,13 +841,21 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         const tracks = st.sheikhManifest.surahs[String(st.currentSurah)] ?? [];
         const idx = tracks.findIndex((t) => t.id === st.currentTrack?.id);
         if (idx >= 0 && idx + 1 < tracks.length) {
-          playSurah(st.currentSurah, st.effectiveReciterId, tracks[idx + 1].id);
+          playSurah(st.currentSurah, st.sheikhManifest.reciterId, tracks[idx + 1].id);
+          return;
+        }
+        if (st.currentSurah < 114 && st.activeReciterId === SHEIKH_PRIMARY_RECITER_ID) {
+          playSurah(st.currentSurah + 1, SHEIKH_PRIMARY_RECITER_ID);
           return;
         }
       }
 
       // Full-surah continuous playback
       if (st.currentSurah && st.currentAyah === null && !st.currentTrack && st.currentSurah < 114) {
+        if (st.activeReciterId === SHEIKH_PRIMARY_RECITER_ID) {
+          playSurah(st.currentSurah + 1, SHEIKH_PRIMARY_RECITER_ID);
+          return;
+        }
         const rec = getReciterById(st.effectiveReciterId);
         if (rec?.mode === 'surah') {
           playSurah(st.currentSurah + 1, st.effectiveReciterId);
@@ -600,23 +866,78 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       setIsPlaying(false);
     };
 
-    const onError = () => {
+    const handleErrorFor = (targetEl: HTMLAudioElement) => () => {
+      if (audioRef.current !== targetEl) return;
+      if (targetEl === enhancedAudio && pendingFallbackDirectRef.current) {
+        const pending = pendingFallbackDirectRef.current;
+        pendingFallbackDirectRef.current = null;
+        const host = extractUrlHostname(pending.url);
+        if (host) nonCorsHostsRef.current.add(host);
+        void playOnDirectElement(pending.url, pending.startSec, playRequestIdRef.current, true);
+        return;
+      }
       setIsLoadingAudio(false);
       setIsPlaying(false);
       setAudioError('ไม่สามารถโหลดไฟล์เสียงจากเซิร์ฟเวอร์ได้');
     };
 
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('loadedmetadata', onLoadedMetadata);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onError);
+    const onEnhTimeUpdate = handleTimeUpdateFor(enhancedAudio);
+    const onEnhLoadedMetadata = handleLoadedMetadataFor(enhancedAudio);
+    const onEnhEnded = handleEndedFor(enhancedAudio);
+    const onEnhError = handleErrorFor(enhancedAudio);
+
+    const onDirTimeUpdate = handleTimeUpdateFor(directAudio);
+    const onDirLoadedMetadata = handleLoadedMetadataFor(directAudio);
+    const onDirEnded = handleEndedFor(directAudio);
+    const onDirError = handleErrorFor(directAudio);
+
+    enhancedAudio.addEventListener('timeupdate', onEnhTimeUpdate);
+    enhancedAudio.addEventListener('loadedmetadata', onEnhLoadedMetadata);
+    enhancedAudio.addEventListener('ended', onEnhEnded);
+    enhancedAudio.addEventListener('error', onEnhError);
+
+    directAudio.addEventListener('timeupdate', onDirTimeUpdate);
+    directAudio.addEventListener('loadedmetadata', onDirLoadedMetadata);
+    directAudio.addEventListener('ended', onDirEnded);
+    directAudio.addEventListener('error', onDirError);
+
+    const handleUnlockGesture = () => {
+      configureAudioSessionPlayback();
+      if (stateRef.current.radioEqEnabled) {
+        enhancerRef.current?.attachElement(enhancedAudio, true);
+      }
+      void enhancerRef.current?.ensureAudioContextActive();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        configureAudioSessionPlayback();
+        void enhancerRef.current?.ensureAudioContextActive();
+      }
+    };
+
+    const handlePageShow = () => {
+      configureAudioSessionPlayback();
+      void enhancerRef.current?.ensureAudioContextActive();
+    };
+
+    window.addEventListener('touchstart', handleUnlockGesture, { passive: true });
+    window.addEventListener('pointerdown', handleUnlockGesture, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
 
     if ('mediaSession' in navigator) {
       navigator.mediaSession.setActionHandler('play', () => {
-        void audio.play().then(() => setIsPlaying(true));
+        const activeEl = audioRef.current;
+        if (!activeEl) return;
+        configureAudioSessionPlayback();
+        if (activeEl === enhancedAudio) {
+          void enhancerRef.current?.ensureAudioContextActive();
+        }
+        void activeEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
       });
       navigator.mediaSession.setActionHandler('pause', () => {
-        audio.pause();
+        audioRef.current?.pause();
         setIsPlaying(false);
       });
       navigator.mediaSession.setActionHandler('previoustrack', () => skipPrev());
@@ -625,13 +946,30 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       clearPauseTimer();
-      audio.pause();
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('error', onError);
+      enhancedAudio.pause();
+      directAudio.pause();
+      enhancedAudio.removeEventListener('timeupdate', onEnhTimeUpdate);
+      enhancedAudio.removeEventListener('loadedmetadata', onEnhLoadedMetadata);
+      enhancedAudio.removeEventListener('ended', onEnhEnded);
+      enhancedAudio.removeEventListener('error', onEnhError);
+      directAudio.removeEventListener('timeupdate', onDirTimeUpdate);
+      directAudio.removeEventListener('loadedmetadata', onDirLoadedMetadata);
+      directAudio.removeEventListener('ended', onDirEnded);
+      directAudio.removeEventListener('error', onDirError);
+      window.removeEventListener('touchstart', handleUnlockGesture);
+      window.removeEventListener('pointerdown', handleUnlockGesture);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [clearPauseTimer, getReciterById, playAyahInternal, playSurah, skipNext, skipPrev]);
+  }, [
+    clearPauseTimer,
+    getReciterById,
+    playAyahInternal,
+    playOnDirectElement,
+    playSurah,
+    skipNext,
+    skipPrev,
+  ]);
 
   const switchReciter = useCallback(
     (id: string) => {
@@ -660,6 +998,9 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
 
   const effectiveReciter =
     reciters.find((r) => r.id === effectiveReciterId) ??
+    (effectiveReciterId === SHEIKH_FALLBACK_RECITER_ID
+      ? getSheikhFallbackReciterConfig(reciters, sheikhManifest)
+      : undefined) ??
     reciters.find((r) => r.id === activeReciterId) ??
     null;
 
@@ -673,6 +1014,10 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         switchReciter,
         effectiveReciter,
         fallbackReason,
+        radioEqEnabled,
+        setRadioEqEnabled,
+        toggleRadioEq,
+        enhancerBypassedReason,
         isPlaying,
         isLoadingAudio,
         audioError,

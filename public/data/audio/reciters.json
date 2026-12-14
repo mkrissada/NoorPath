@@ -4,10 +4,19 @@
       "id": "sheikh-abdallah-humeid",
       "nameTh": "เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์",
       "nameEn": "Sheikh Abdallah Humeid Al-Hadhramiy",
-      "styleTh": "เสียงอ่านรายซูเราะฮ์ (มี 91 จาก 114 ซูเราะฮ์)",
+      "styleTh": "เสียงอ่านรายซูเราะฮ์ (มี 92 จาก 114 ซูเราะฮ์ • เสียงสำรอง: เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์)",
       "mode": "surah-tracks",
       "manifestUrl": "./data/audio/sheikh-abdallah-humeid.json",
       "isPartial": true
+    },
+    {
+      "id": "ahmad-al-hudhaify",
+      "nameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+      "nameEn": "Ahmad bin Ali Al-Hudhaify",
+      "styleTh": "เสียงอ่านรายซูเราะฮ์ (MP3Quran ครบ 114 ซูเราะฮ์ • เสียงสำรองหลักของเชค อับดุลลอฮ์)",
+      "mode": "surah",
+      "baseUrl": "https://server8.mp3quran.net/ahmad_huth",
+      "isPartial": false
     },
     {
       "id": "alafasy",

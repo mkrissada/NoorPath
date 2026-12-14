@@ -5,6 +5,36 @@
   "mode": "surah-tracks",
   "coveredSurahsCount": 92,
   "totalTracksCount": 101,
+  "fallbackReciter": {
+    "id": "ahmad-al-hudhaify",
+    "nameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+    "nameEn": "Ahmad bin Ali Al-Hudhaify",
+    "baseUrl": "https://server8.mp3quran.net/ahmad_huth"
+  },
+  "missingSurahs": [
+    4,
+    6,
+    10,
+    11,
+    15,
+    22,
+    25,
+    30,
+    33,
+    34,
+    35,
+    39,
+    40,
+    41,
+    42,
+    43,
+    45,
+    51,
+    64,
+    83,
+    97,
+    98
+  ],
   "surahs": {
     "1": [
       {
@@ -213,8 +243,21 @@
     ],
     "31": [
       {
+        "id": "031-fallback-1-11",
+        "partLabel": "อายะฮ์ 1–11 (เสียงสำรอง)",
+        "filename": "031.mp3",
+        "remoteUrl": "https://server8.mp3quran.net/ahmad_huth/031.mp3",
+        "localUrl": "",
+        "startSec": 0,
+        "endSec": 162.6,
+        "isFallback": true,
+        "fallbackReciterId": "ahmad-al-hudhaify",
+        "fallbackReciterNameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+        "fallbackReciterNameEn": "Ahmad bin Ali Al-Hudhaify"
+      },
+      {
         "id": "031-1",
-        "partLabel": "ฉบับเต็ม",
+        "partLabel": "อายะฮ์ 12–34 (เชค อับดุลลอฮ์)",
         "filename": "031.-Surat-Luqmaan-2.mp3",
         "remoteUrl": "https://salafussaalih.net/wp-content/uploads/2024/04/031.-Surat-Luqmaan-2.mp3",
         "localUrl": "./audio/sheikh-abdallah/031.-Surat-Luqmaan-2.mp3"

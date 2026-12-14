@@ -2008,7 +2008,14 @@ export function MushafView() {
                       <button
                         key={tr.id}
                         type="button"
-                        onClick={() => playSurah(selectedAyah.surah, tr.id)}
+                        onClick={() =>
+                          playSurah(selectedAyah.surah, 'sheikh-abdallah-humeid', tr.id)
+                        }
+                        title={
+                          tr.isFallback
+                            ? `เสียงสำรอง: ${tr.fallbackReciterNameTh ?? 'เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์'} (${tr.fallbackReciterNameEn ?? 'Ahmad bin Ali Al-Hudhaify'})`
+                            : undefined
+                        }
                         className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-3 font-medium ${
                           playingThisTrack
                             ? 'border-[var(--accent)] bg-[var(--accent)] text-white'

@@ -73,7 +73,7 @@ function loadAllDatasets() {
 test('splitHadithThai separates narrator intro and matn cleanly across >98% of all 904 hadiths', () => {
   const { nawawi, encItems } = loadAllDatasets();
   const all = [...nawawi, ...encItems];
-  assert.equal(all.length, 42 + 846 + 17);
+  assert.equal(all.length, 42 + 846 + 24);
 
   let splitCount = 0;
   for (const item of all) {

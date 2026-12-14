@@ -23,6 +23,10 @@ import { useAudio } from '../../context/AudioContext';
 import { AWAMM_SEED_VERSION } from '../../lib/awammSeed';
 import { getBookmarkAyahs } from '../../lib/bookmarks';
 import { formatQuranNoteReference } from '../../lib/quranNotes';
+import {
+  SHEIKH_FALLBACK_RECITER_NAME_EN,
+  SHEIKH_FALLBACK_RECITER_NAME_TH,
+} from '../../lib/sheikhFallbackAudio';
 import { CURRENT_SYNC_SCHEMA_VERSION } from '../../lib/storage';
 import { APPS_SCRIPT_CODE } from '../../lib/syncCodeTemplate';
 import type { ThemeMode } from '../../types/models';
@@ -48,7 +52,7 @@ export function SettingsView() {
     settingsSubTab: settingsTab,
     setSettingsSubTab: setSettingsTab,
   } = useApp();
-  const { reciters, switchReciter } = useAudio();
+  const { reciters, switchReciter, radioEqEnabled, setRadioEqEnabled } = useAudio();
 
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
 
@@ -502,7 +506,7 @@ export function SettingsView() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">
-              นักอ่านสำรอง (เมื่อซูเราะฮ์ไม่มีเสียง / วนลูปรายอายะฮ์)
+              นักอ่านรายอายะฮ์ (สำหรับฟังทีละอายะฮ์ / วนลูปท่องจำ)
             </label>
             <select
               value={settings.fallbackReciterId}
@@ -519,6 +523,26 @@ export function SettingsView() {
             </select>
           </div>
         </div>
+
+        <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
+          เสียงสำรองสำหรับซูเราะฮ์ที่เชค อับดุลลอฮ์ ไม่มีบันทึกเสียง (22 ซูเราะฮ์ + ลุกมาน อายะฮ์ 1–11):{' '}
+          <span className="font-semibold text-[var(--text-primary)]" title={SHEIKH_FALLBACK_RECITER_NAME_EN}>
+            {SHEIKH_FALLBACK_RECITER_NAME_TH}
+          </span>{' '}
+          <span className="text-[var(--text-muted)]">({SHEIKH_FALLBACK_RECITER_NAME_EN})</span>
+        </div>
+
+        <label className="flex items-center gap-2.5 pt-1 text-xs text-[var(--text-secondary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={radioEqEnabled}
+            onChange={(e) => setRadioEqEnabled(e.target.checked)}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+          <span>
+            โหมดเสียงนุ่ม (Radio EQ — Broadcast Warmth) ปรับโทนอุ่น ลดเสียงบาดหู และเพิ่มกังวานมัสยิดด้วย Web Audio API
+          </span>
+        </label>
 
         <label className="flex items-center gap-2.5 pt-1 text-xs text-[var(--text-secondary)] cursor-pointer">
           <input

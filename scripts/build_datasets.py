@@ -455,6 +455,27 @@ def build_audio_manifests() -> dict[int, list[dict[str, str]]]:
             for i, track in enumerate(tracks, start=1):
                 track["partLabel"] = f"ไฟล์ที่ {i} / {len(tracks)}"
 
+    if 31 in surah_tracks and len(surah_tracks[31]) == 1:
+        surah_tracks[31][0]["partLabel"] = "อายะฮ์ 12–34 (เชค อับดุลลอฮ์)"
+        surah_tracks[31].insert(
+            0,
+            {
+                "id": "031-fallback-1-11",
+                "partLabel": "อายะฮ์ 1–11 (เสียงสำรอง)",
+                "filename": "031.mp3",
+                "remoteUrl": "https://server8.mp3quran.net/ahmad_huth/031.mp3",
+                "localUrl": "",
+                "startSec": 0,
+                "endSec": 162.6,
+                "isFallback": True,
+                "fallbackReciterId": "ahmad-al-hudhaify",
+                "fallbackReciterNameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+                "fallbackReciterNameEn": "Ahmad bin Ali Al-Hudhaify",
+            },
+        )
+
+    missing_surahs = [s for s in range(1, 115) if s not in surah_tracks]
+
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     sheikh_manifest = {
         "reciterId": "sheikh-abdallah-humeid",
@@ -462,7 +483,16 @@ def build_audio_manifests() -> dict[int, list[dict[str, str]]]:
         "nameEn": "Sheikh Abdallah Humeid Al-Hadhramiy",
         "mode": "surah-tracks",
         "coveredSurahsCount": len(surah_tracks),
-        "totalTracksCount": sum(len(v) for v in surah_tracks.values()),
+        "totalTracksCount": sum(
+            1 for v in surah_tracks.values() for t in v if not t.get("isFallback")
+        ),
+        "fallbackReciter": {
+            "id": "ahmad-al-hudhaify",
+            "nameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+            "nameEn": "Ahmad bin Ali Al-Hudhaify",
+            "baseUrl": "https://server8.mp3quran.net/ahmad_huth",
+        },
+        "missingSurahs": missing_surahs,
         "surahs": {str(k): v for k, v in sorted(surah_tracks.items())},
     }
     (AUDIO_DIR / "sheikh-abdallah-humeid.json").write_text(
@@ -475,10 +505,19 @@ def build_audio_manifests() -> dict[int, list[dict[str, str]]]:
             "id": "sheikh-abdallah-humeid",
             "nameTh": "เชค อับดุลลอฮ์ ฮุมัยด์ อัล-หัฎเราะมีย์",
             "nameEn": "Sheikh Abdallah Humeid Al-Hadhramiy",
-            "styleTh": "เสียงอ่านรายซูเราะฮ์ (มี 91 จาก 114 ซูเราะฮ์)",
+            "styleTh": "เสียงอ่านรายซูเราะฮ์ (มี 92 จาก 114 ซูเราะฮ์ • เสียงสำรอง: เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์)",
             "mode": "surah-tracks",
             "manifestUrl": "./data/audio/sheikh-abdallah-humeid.json",
             "isPartial": True,
+        },
+        {
+            "id": "ahmad-al-hudhaify",
+            "nameTh": "เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์",
+            "nameEn": "Ahmad bin Ali Al-Hudhaify",
+            "styleTh": "เสียงอ่านรายซูเราะฮ์ (MP3Quran ครบ 114 ซูเราะฮ์ • เสียงสำรองหลักของเชค อับดุลลอฮ์)",
+            "mode": "surah",
+            "baseUrl": "https://server8.mp3quran.net/ahmad_huth",
+            "isPartial": False,
         },
         {
             "id": "alafasy",

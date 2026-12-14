@@ -10,6 +10,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import {
+  SHEIKH_FALLBACK_RECITER_NAME_EN,
+  SHEIKH_FALLBACK_RECITER_NAME_TH,
+} from '../../lib/sheikhFallbackAudio';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 
@@ -140,19 +144,32 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
               )}
             </div>
             {viewingReciter.isPartial && (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                <span>นักอ่านสำรองเมื่อซูเราะฮ์ไม่มีเสียง:</span>
-                <select
-                  value={settings.fallbackReciterId}
-                  onChange={(e) => updateSettings({ fallbackReciterId: e.target.value })}
-                  className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--text-primary)]"
-                >
-                  {ayahReciters.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.nameTh}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[var(--text-muted)]">
+                    เสียงสำรอง (22 ซูเราะฮ์ที่ขาด + ลุกมาน อายะฮ์ 1–11):
+                  </span>
+                  <span
+                    className="inline-flex items-center rounded-lg bg-[var(--gold-soft)] px-2 py-0.5 font-semibold text-[var(--text-primary)]"
+                    title={SHEIKH_FALLBACK_RECITER_NAME_EN}
+                  >
+                    {SHEIKH_FALLBACK_RECITER_NAME_TH}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>นักอ่านรายอายะฮ์ (ฟังทีละอายะฮ์ / วนลูปท่องจำ):</span>
+                  <select
+                    value={settings.fallbackReciterId}
+                    onChange={(e) => updateSettings({ fallbackReciterId: e.target.value })}
+                    className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {ayahReciters.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.nameTh}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
           </div>
@@ -308,6 +325,11 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
                             key={tr.id}
                             type="button"
                             onClick={() => playSurah(s.number, viewingReciter.id, tr.id)}
+                            title={
+                              tr.isFallback
+                                ? `เสียงสำรอง: ${tr.fallbackReciterNameTh ?? SHEIKH_FALLBACK_RECITER_NAME_TH} (${tr.fallbackReciterNameEn ?? SHEIKH_FALLBACK_RECITER_NAME_EN})`
+                                : viewingReciter.nameTh
+                            }
                             className={`inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
                               playingTrack
                                 ? 'bg-[var(--accent)] text-white'
@@ -322,16 +344,20 @@ export function AudioLibraryView({ embedded = false }: { embedded?: boolean }) {
                     </div>
                   ) : (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        ไม่มีไฟล์เชคฯ
+                      <span
+                        className="truncate text-[11px] text-[var(--text-muted)]"
+                        title={`${SHEIKH_FALLBACK_RECITER_NAME_TH} (${SHEIKH_FALLBACK_RECITER_NAME_EN})`}
+                      >
+                        เสียงสำรอง: {SHEIKH_FALLBACK_RECITER_NAME_TH}
                       </span>
                       <button
                         type="button"
                         onClick={() => playSurah(s.number, viewingReciter.id)}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                        title={`เล่นเสียงสำรองโดย ${SHEIKH_FALLBACK_RECITER_NAME_TH} (${SHEIKH_FALLBACK_RECITER_NAME_EN})`}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
                       >
                         <Play className="h-3 w-3" />
-                        เล่นด้วยนักอ่านสำรอง
+                        เล่นเสียงสำรอง
                       </button>
                     </div>
                   )

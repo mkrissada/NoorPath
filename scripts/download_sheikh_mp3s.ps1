@@ -16,6 +16,9 @@ $total = 0
 $downloaded = 0
 foreach ($prop in $manifest.surahs.PSObject.Properties) {
     foreach ($track in $prop.Value) {
+        if ($track.isFallback -or [string]::IsNullOrWhiteSpace($track.localUrl)) {
+            continue
+        }
         $total++
         $dest = Join-Path $outDir $track.filename
         if (Test-Path $dest) {

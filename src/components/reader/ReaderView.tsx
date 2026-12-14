@@ -1307,6 +1307,11 @@ export function ReaderView() {
                               onClick={() =>
                                 playSurah(currentMeta.number, 'sheikh-abdallah-humeid', tr.id)
                               }
+                              title={
+                                tr.isFallback
+                                  ? `เสียงสำรอง: ${tr.fallbackReciterNameTh ?? 'เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์'} (${tr.fallbackReciterNameEn ?? 'Ahmad bin Ali Al-Hudhaify'})`
+                                  : undefined
+                              }
                               className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold shadow-sm transition-colors ${
                                 playingThisTrack
                                   ? 'bg-[var(--accent-hover)] text-white ring-2 ring-[var(--gold)]'

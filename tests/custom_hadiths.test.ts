@@ -30,7 +30,7 @@ test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categoriz
   const nawawi = JSON.parse(fs.readFileSync(nawawiPath, 'utf8')) as HadithItem[];
 
   assert.equal(rawCustom.schema_version, 1);
-  assert.ok(Array.isArray(rawCustom.hadeeths) && rawCustom.hadeeths.length === 17);
+  assert.ok(Array.isArray(rawCustom.hadeeths) && rawCustom.hadeeths.length === 24);
 
   const validCatIds = new Set(rawEnc.categories.map((c) => String(c.id)));
   const existingIds = new Set([
@@ -67,7 +67,7 @@ test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categoriz
   }
 
   const normalizedCustom = normalizeCustomHadithItems(rawCustom);
-  assert.equal(normalizedCustom.length, 17);
+  assert.equal(normalizedCustom.length, 24);
   assert.equal(normalizedCustom[0].isCustom, true);
   assert.equal(normalizedCustom[0].sourceName, 'SalafiLibrary');
 
@@ -88,6 +88,15 @@ test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categoriz
   assert.ok(ibmParts.sanad.includes('رَسُولُ اللَّهِ ﷺ'));
   assert.ok(ibmParts.matn.includes('طَلَبُ الْعِلْمِ'));
 
+  for (let i = 1; i <= 7; i++) {
+    const epId = `custom_ep68_0${i}`;
+    const item = normalizedCustom.find((h) => h.id === epId);
+    assert.ok(item, `${epId} must exist`);
+    assert.ok(item.thaiText.length > 0, `${epId} must have thaiText`);
+    assert.ok(item.arabic.length > 0, `${epId} must have arabic`);
+    assert.ok(Array.isArray(item.appNotes) && item.appNotes.length === 1, `${epId} must have appNotes`);
+  }
+
   const baseItems: HadithItem[] = rawEnc.hadeeths.map((h) => ({
     id: String(h.id),
     collection: 'hadeethenc',
@@ -105,7 +114,7 @@ test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categoriz
   }));
 
   const merged = mergeHadeethEncWithCustom(baseItems, normalizedCustom);
-  assert.equal(merged.length, 846 + 17);
+  assert.equal(merged.length, 846 + 24);
 
   const cats: HadeethCategory[] = rawEnc.categories.map((c) => ({
     id: String(c.id),
@@ -114,8 +123,8 @@ test('public/data/hadith/custom_hadeeths.json is valid, non-duplicate, categoriz
     parentId: c.parent_id ? String(c.parent_id) : null,
   }));
   const index = buildCategoryIndex(cats, merged);
-  // Aqidah (3) originally 224 + 7 custom aqidah entries (salafi-1, salafi-2, salafi-3, salafi-10, salafi-13, salafi-14, custom-jariyah-1)
-  assert.equal(index.itemCountById.get('3'), 224 + 7);
+  // Aqidah (3) originally 224 + 9 custom aqidah entries (salafi-1, salafi-2, salafi-3, salafi-10, salafi-13, salafi-14, custom-jariyah-1, custom_ep68_04, custom_ep68_06)
+  assert.equal(index.itemCountById.get('3'), 224 + 9);
 });
 
 test('matchesArabicQuery handles diacritic-free Arabic searches across full-tashkeel hadiths', () => {

@@ -186,6 +186,19 @@ export interface SheikhTrack {
   filename: string;
   remoteUrl: string;
   localUrl: string;
+  startSec?: number;
+  endSec?: number;
+  isFallback?: boolean;
+  fallbackReciterId?: string;
+  fallbackReciterNameTh?: string;
+  fallbackReciterNameEn?: string;
+}
+
+export interface SheikhFallbackReciterMeta {
+  id: string;
+  nameTh: string;
+  nameEn: string;
+  baseUrl: string;
 }
 
 export interface SheikhManifest {
@@ -195,6 +208,8 @@ export interface SheikhManifest {
   mode: 'surah-tracks';
   coveredSurahsCount: number;
   totalTracksCount: number;
+  fallbackReciter?: SheikhFallbackReciterMeta;
+  missingSurahs?: number[];
   surahs: Record<string, SheikhTrack[]>;
 }
 

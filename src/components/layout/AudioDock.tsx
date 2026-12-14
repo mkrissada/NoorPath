@@ -6,11 +6,17 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
+  Sparkles,
   Timer,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAudio } from '../../context/AudioContext';
+import {
+  SHEIKH_FALLBACK_RECITER_ID,
+  SHEIKH_FALLBACK_RECITER_NAME_EN,
+  SHEIKH_FALLBACK_RECITER_NAME_TH,
+} from '../../lib/sheikhFallbackAudio';
 import { ReciterSelector } from '../shared/ReciterSelector';
 
 function formatTime(sec: number): string {
@@ -30,6 +36,9 @@ export function AudioDock({
     sheikhManifest,
     effectiveReciter,
     fallbackReason,
+    radioEqEnabled,
+    toggleRadioEq,
+    enhancerBypassedReason,
     isPlaying,
     isLoadingAudio,
     audioError,
@@ -115,13 +124,23 @@ export function AudioDock({
                         <button
                           key={tr.id}
                           type="button"
-                          onClick={() => playSurah(currentSurah, effectiveReciter?.id, tr.id)}
+                          onClick={() =>
+                            playSurah(
+                              currentSurah,
+                              sheikhManifest?.reciterId ?? effectiveReciter?.id,
+                              tr.id
+                            )
+                          }
                           className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
                             activeTrack
                               ? 'bg-[var(--gold)] text-white'
                               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                           }`}
-                          title={`สลับเล่น ${tr.partLabel}`}
+                          title={
+                            tr.isFallback
+                              ? `${tr.partLabel} — ${tr.fallbackReciterNameTh ?? SHEIKH_FALLBACK_RECITER_NAME_TH} (${tr.fallbackReciterNameEn ?? SHEIKH_FALLBACK_RECITER_NAME_EN})`
+                              : `สลับเล่น ${tr.partLabel}`
+                          }
                         >
                           {tr.partLabel}
                         </button>
@@ -159,15 +178,48 @@ export function AudioDock({
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
               <ReciterSelector compact />
               {effectiveReciter && (
-                <span className="hidden sm:inline truncate">
+                <span
+                  className="hidden sm:inline truncate"
+                  title={`${effectiveReciter.nameTh} (${effectiveReciter.nameEn})`}
+                >
                   กำลังเล่น: {effectiveReciter.nameTh}
+                </span>
+              )}
+              {(fallbackReason || effectiveReciter?.id === SHEIKH_FALLBACK_RECITER_ID) && (
+                <span
+                  className="inline-flex items-center rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]"
+                  title={`${effectiveReciter?.nameTh ?? SHEIKH_FALLBACK_RECITER_NAME_TH} (${effectiveReciter?.nameEn ?? SHEIKH_FALLBACK_RECITER_NAME_EN})`}
+                >
+                  เสียงสำรอง: {effectiveReciter?.nameTh ?? SHEIKH_FALLBACK_RECITER_NAME_TH}
                 </span>
               )}
             </div>
           </div>
 
           {/* Playback controls */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleRadioEq}
+              aria-pressed={radioEqEnabled}
+              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                radioEqEnabled
+                  ? enhancerBypassedReason
+                    ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                    : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--accent)]'
+              }`}
+              title={
+                enhancerBypassedReason ??
+                (radioEqEnabled
+                  ? 'เปิดอยู่: โหมดเสียงนุ่ม (Radio EQ) — คลิกเพื่อปิด'
+                  : 'ปิดอยู่: คลิกเพื่อเปิดโหมดเสียงนุ่ม (Radio EQ)')
+              }
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>โหมดเสียงนุ่ม (Radio EQ)</span>
+            </button>
+
             <button
               type="button"
               onClick={nextSpeed}
