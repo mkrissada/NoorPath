@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  LayoutDashboard,
   Maximize2,
   Minimize2,
   Settings,
@@ -22,6 +23,7 @@ interface QuranHeaderBarProps {
   onPrev: () => void;
   onNext: () => void;
   onOpenSurahPicker: () => void;
+  onSelectDashboard: () => void;
   onSelectReader: () => void;
   onSelectMushaf: () => void;
   onOpenSettings: () => void;
@@ -45,6 +47,7 @@ export function QuranHeaderBar({
   onPrev,
   onNext,
   onOpenSurahPicker,
+  onSelectDashboard,
   onSelectReader,
   onSelectMushaf,
   onOpenSettings,
@@ -118,6 +121,20 @@ export function QuranHeaderBar({
           role="group"
           aria-label="สลับโหมดอัลกุรอานและมุศฮัฟ"
         >
+          <button
+            type="button"
+            onClick={onSelectDashboard}
+            aria-pressed={mode === 'dashboard'}
+            aria-label="แดชบอร์ดอัลกุรอาน"
+            title="แดชบอร์ดอัลกุรอาน"
+            className={`flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${
+              mode === 'dashboard'
+                ? 'bg-[var(--accent)] text-white shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={onSelectReader}

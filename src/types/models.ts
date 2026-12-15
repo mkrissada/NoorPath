@@ -9,7 +9,7 @@ export type AppTab =
   | 'awamm'
   | 'settings';
 
-export type QuranViewMode = 'reader' | 'mushaf';
+export type QuranViewMode = 'dashboard' | 'reader' | 'mushaf';
 
 export type ThemeMode = 'parchment' | 'light' | 'night';
 

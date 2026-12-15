@@ -129,6 +129,7 @@ export function MushafView() {
   const {
     settings,
     updateSettings,
+    setQuranViewMode,
     isFullscreen,
     toggleFullscreen,
     isFullWidth,
@@ -245,6 +246,9 @@ export function MushafView() {
   const [activeYtClip, setActiveYtClip] = useState<YouTubeRecitationClipView | null>(null);
   const [ytFocusMode, setYtFocusMode] = useState<MushafYouTubeFocusMode>('focused');
   const [ytActiveAyah, setYtActiveAyah] = useState<number>(1);
+  const [pendingYtClipId, setPendingYtClipId] = useState<string | null>(
+    () => mushafTarget?.ytClipId ?? null
+  );
   const [ytToast, setYtToast] = useState<string | null>(null);
   const ytToastTimerRef = useRef<number | null>(null);
 
@@ -532,6 +536,9 @@ export function MushafView() {
   // Handle cross-module jump into Mushaf
   useEffect(() => {
     if (!mushafTarget) return;
+    if (mushafTarget.ytClipId) {
+      setPendingYtClipId(mushafTarget.ytClipId);
+    }
     const resolved = resolveSurahFromMushafTarget(
       mushafTarget,
       mushafPages,
@@ -636,6 +643,14 @@ export function MushafView() {
     },
     [stopPlayback, selectedSurah, selectSurah]
   );
+
+  useEffect(() => {
+    if (!pendingYtClipId) return;
+    const match = allYtClips.find((c) => c.id === pendingYtClipId);
+    if (!match) return;
+    setPendingYtClipId(null);
+    handleSelectYtClip(match);
+  }, [pendingYtClipId, allYtClips, handleSelectYtClip]);
 
   const handleYtActiveAyahChange = useCallback(
     (ayahNum: number) => {
@@ -806,6 +821,7 @@ export function MushafView() {
           setGearOpen(false);
           setSurahPickerOpen((v) => !v);
         }}
+        onSelectDashboard={() => setQuranViewMode('dashboard')}
         onSelectReader={handleSwitchToReader}
         onSelectMushaf={() => undefined}
         onOpenSettings={() => {

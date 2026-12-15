@@ -142,6 +142,7 @@ interface MushafTarget {
   page: number;
   surah?: number;
   ayah?: number;
+  ytClipId?: string;
   nonce: number;
 }
 
@@ -264,7 +265,12 @@ interface AppContextValue {
   readerTarget: ReaderTarget | null;
   jumpToReader: (surah: number, ayah?: number, highlightAyahs?: number[]) => void;
   mushafTarget: MushafTarget | null;
-  jumpToMushaf: (target: { page?: number; surah?: number; ayah?: number }) => void;
+  jumpToMushaf: (target: {
+    page?: number;
+    surah?: number;
+    ayah?: number;
+    ytClipId?: string;
+  }) => void;
   hifzTarget: HifzTarget | null;
   jumpToHifz: (surah: number, startAyah: number, endAyah?: number) => void;
   hadithTarget: HadithTarget | null;
@@ -301,7 +307,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   tabHistoryRef.current = tabHistory;
   const [awammSubTab, setAwammSubTab] = useState<AwammSubTab>('learning');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
-  const [quranViewMode, setQuranViewMode] = useState<QuranViewMode>('reader');
+  const [quranViewMode, setQuranViewMode] = useState<QuranViewMode>('dashboard');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isFullWidth, setIsFullWidth] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -1663,7 +1669,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
   );
 
   const jumpToMushaf = useCallback(
-    (target: { page?: number; surah?: number; ayah?: number }) => {
+    (target: { page?: number; surah?: number; ayah?: number; ytClipId?: string }) => {
       let resolvedPage = target.page;
       if (!resolvedPage && target.surah) {
         const ayahNum = target.ayah ?? 1;
@@ -1682,6 +1688,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         page,
         surah: target.surah,
         ayah: target.ayah,
+        ytClipId: target.ytClipId,
         nonce: Date.now(),
       });
       setQuranViewMode('mushaf');

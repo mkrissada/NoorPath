@@ -139,6 +139,7 @@ export function ReaderView() {
   const {
     settings,
     updateSettings,
+    setQuranViewMode,
     isFullscreen,
     toggleFullscreen,
     isFullWidth,
@@ -667,6 +668,7 @@ export function ReaderView() {
           setGearOpen(false);
           setSidebarOpen((v) => !v);
         }}
+        onSelectDashboard={() => setQuranViewMode('dashboard')}
         onSelectReader={() => undefined}
         onSelectMushaf={() =>
           jumpToMushaf({ surah: selectedSurah, ayah: getVisibleAyahNumber() })
