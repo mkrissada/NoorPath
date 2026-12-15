@@ -1,8 +1,11 @@
 import type {
+  BookmarkItem,
   HifzProgressEntry,
   ReadingLog,
   SurahMeta,
 } from '../types/models.ts';
+
+export type QuranBookmarkSortMode = 'surah' | 'recent';
 
 export interface DailyAyahRef {
   surah: number;
@@ -152,4 +155,32 @@ export function buildDonutSegments(summary: QuranReadVsHifzSummary): DonutSegmen
     ...seg,
     percent: total > 0 ? Math.round((seg.value / total) * 1000) / 10 : 0,
   }));
+}
+
+/**
+ * Filters and sorts Quran bookmarks either by Surah/Ayah order (useful for sequential prayer recitation)
+ * or by most recently updated/created.
+ */
+export function sortQuranBookmarks(
+  bookmarks: BookmarkItem[],
+  mode: QuranBookmarkSortMode = 'surah'
+): BookmarkItem[] {
+  const quranOnly = bookmarks.filter((b) => b.type === 'quran');
+  if (mode === 'recent') {
+    return [...quranOnly].sort(
+      (a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
+    );
+  }
+  return [...quranOnly].sort((a, b) => {
+    const sA = a.surah ?? Number.MAX_SAFE_INTEGER;
+    const sB = b.surah ?? Number.MAX_SAFE_INTEGER;
+    if (sA !== sB) return sA - sB;
+    const ayA = a.ayah ?? 0;
+    const ayB = b.ayah ?? 0;
+    if (ayA !== ayB) return ayA - ayB;
+    const endA = a.ayahEnd ?? ayA;
+    const endB = b.ayahEnd ?? ayB;
+    if (endA !== endB) return endA - endB;
+    return (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0);
+  });
 }

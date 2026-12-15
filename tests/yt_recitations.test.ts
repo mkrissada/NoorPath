@@ -5,16 +5,27 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   CUSTOM_YT_CLIPS_STORAGE_KEY,
+  DEFAULT_AUDIO_RECITER_NAMES,
   addCustomYouTubeClip,
   buildClipAyahKeys,
+  buildClipAyahNumbers,
+  buildReciterFilterList,
+  buildYouTubeReciterOptions,
   deleteCustomYouTubeClip,
   extractYouTubeVideoId,
+  filterYouTubeClips,
+  getClipAyahWordBounds,
   getClipsForSurah,
+  hasClipPartialAyah,
   loadCustomYouTubeClips,
   mergeYouTubeClips,
+  normalizeReciterName,
+  normalizeYouTubeClip,
   normalizeYouTubeClipList,
+  parseAndValidateAyahRange,
   resolveActiveAyahFromTime,
   saveCustomYouTubeClips,
+  splitTextByHighlight,
   type YouTubeRecitationClip,
 } from '../src/lib/ytRecitations.ts';
 import {
@@ -41,6 +52,7 @@ test('public/data/yt_recitations.json exists and contains valid seed clip', () =
 
   const seed = normalized[0];
   assert.equal(seed.id, 'yt_39_53_75_humaid');
+  assert.equal(seed.reciter_name, 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์');
   assert.equal(seed.surah, 39);
   assert.equal(seed.ayah_start, 53);
   assert.equal(seed.ayah_end, 75);
@@ -344,4 +356,301 @@ test('custom YouTube clips support backup export/import, LWW sync, tombstones, a
       });
     }
   }
+});
+
+test('normalizeReciterName merges parenthesized English alias into canonical Sheikh name', () => {
+  assert.equal(
+    normalizeReciterName('เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์ (Abdullah Humaid)'),
+    'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์'
+  );
+  assert.equal(
+    normalizeReciterName('  เชค มุฮัมมัด อัล-มุฮัยซินีย์ (Al-Muhaisny)  '),
+    'เชค มุฮัมมัด อัล-มุฮัยซินีย์ (Al-Muhaisny)'
+  );
+  assert.equal(normalizeReciterName('   '), 'ไม่ระบุชื่อกอรี');
+});
+
+test('buildYouTubeReciterOptions and buildReciterFilterList merge aliases and sort reciters by most clips first', () => {
+  const audioReciters = [
+    { nameTh: DEFAULT_AUDIO_RECITER_NAMES[0] },
+    { nameTh: DEFAULT_AUDIO_RECITER_NAMES[2] },
+  ];
+  const clips = [
+    { reciter_name: 'เชค มุฮัมมัด อัล-มุฮัยซินีย์' },
+    { reciter_name: DEFAULT_AUDIO_RECITER_NAMES[2] },
+    { reciter_name: DEFAULT_AUDIO_RECITER_NAMES[2] },
+    { reciter_name: DEFAULT_AUDIO_RECITER_NAMES[2] },
+    { reciter_name: 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์ (Abdullah Humaid)' },
+    { reciter_name: DEFAULT_AUDIO_RECITER_NAMES[0] },
+    { reciter_name: 'ไม่ระบุชื่อกอรี' },
+  ];
+
+  const options = buildYouTubeReciterOptions(audioReciters, clips);
+  assert.deepEqual(options.audioReciterNames, [
+    DEFAULT_AUDIO_RECITER_NAMES[0],
+    DEFAULT_AUDIO_RECITER_NAMES[2],
+  ]);
+  assert.deepEqual(options.extraReciterNames, ['เชค มุฮัมมัด อัล-มุฮัยซินีย์']);
+
+  const filters = buildReciterFilterList(clips, audioReciters);
+  assert.deepEqual(filters, [
+    { reciterName: DEFAULT_AUDIO_RECITER_NAMES[2], count: 3, hasAudio: true },
+    { reciterName: DEFAULT_AUDIO_RECITER_NAMES[0], count: 2, hasAudio: true },
+    { reciterName: 'เชค มุฮัมมัด อัล-มุฮัยซินีย์', count: 1, hasAudio: false },
+    { reciterName: 'ไม่ระบุชื่อกอรี', count: 1, hasAudio: false },
+  ]);
+});
+
+test('filterYouTubeClips filters by canonical Sheikh name and search query across surah, ayah, and tag', () => {
+  const sampleClips = [
+    {
+      id: 'c1',
+      reciter_name: 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์',
+      tag: 'Emotional',
+      surah: 39,
+      ayah_start: 53,
+      ayah_end: 75,
+      youtube_id: '0ELscsxEYdc',
+      isCustom: false,
+    },
+    {
+      id: 'c2',
+      reciter_name: 'เชค ยาซิร อัด-เดาซะรีย์',
+      tag: 'Taraweeh',
+      surah: 2,
+      ayah_start: 284,
+      ayah_end: 286,
+      youtube_id: 'dQw4w9WgXcQ',
+      isCustom: true,
+    },
+  ];
+  const surahsByNum = new Map([
+    [
+      39,
+      {
+        number: 39,
+        nameTh: 'อัซ-ซุมัร',
+        nameEn: 'Az-Zumar',
+        nameAr: 'الزمر',
+        meaningTh: 'หมวดหมู่',
+      },
+    ],
+    [
+      2,
+      {
+        number: 2,
+        nameTh: 'อัล-บะเกาะเราะฮ์',
+        nameEn: 'Al-Baqarah',
+        nameAr: 'البقرة',
+        meaningTh: 'วัวตัวเมีย',
+      },
+    ],
+  ]);
+
+  assert.equal(
+    filterYouTubeClips(sampleClips, {
+      reciter: 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์',
+      surahsByNum,
+    }).length,
+    1
+  );
+  assert.equal(
+    filterYouTubeClips(sampleClips, { query: 'บะเกาะเราะฮ์', surahsByNum })[0]?.id,
+    'c2'
+  );
+  assert.equal(
+    filterYouTubeClips(sampleClips, { query: '2:284', surahsByNum })[0]?.id,
+    'c2'
+  );
+  assert.equal(
+    filterYouTubeClips(sampleClips, { query: 'emotional', surahsByNum })[0]?.id,
+    'c1'
+  );
+});
+
+test('parseAndValidateAyahRange validates iPad-friendly string inputs without mid-edit clamping', () => {
+  assert.deepEqual(parseAndValidateAyahRange('', '', 286), {
+    ok: true,
+    ayahStart: 1,
+    ayahEnd: 1,
+  });
+  assert.deepEqual(parseAndValidateAyahRange('12', '19', 286), {
+    ok: true,
+    ayahStart: 12,
+    ayahEnd: 19,
+  });
+  assert.deepEqual(parseAndValidateAyahRange('12', '', 286), {
+    ok: true,
+    ayahStart: 12,
+    ayahEnd: 12,
+  });
+
+  const endBeforeStart = parseAndValidateAyahRange('12', '5', 286);
+  assert.equal(endBeforeStart.ok, false);
+
+  const endOverMax = parseAndValidateAyahRange('12', '20', 19);
+  assert.equal(endOverMax.ok, false);
+
+  const startOverMax = parseAndValidateAyahRange('8', '8', 7);
+  assert.equal(startOverMax.ok, false);
+});
+
+test('YouTubeClipsModal uses select reciter picker, unrestricted numeric ayah inputs, and submit validation', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+  assert.match(modalSrc, /CUSTOM_RECITER_OPTION/);
+  assert.match(modalSrc, /buildYouTubeReciterOptions/);
+  assert.match(modalSrc, /inputMode="numeric"/);
+  assert.match(modalSrc, /parseAndValidateAyahRange/);
+  assert.equal(modalSrc.includes('Math.max(ayahStart'), false);
+  assert.equal(modalSrc.includes('คลิปของฉัน'), false);
+});
+
+test('YouTube clip editing, range translation toggle, and Reader/Tafsir navigation are wired cleanly', () => {
+  assert.deepEqual(buildClipAyahNumbers(9, 12), [9, 10, 11, 12]);
+  assert.deepEqual(buildClipAyahNumbers(9, 9), [9]);
+
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+  const playerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeMushafPlayerBar.tsx'),
+    'utf-8'
+  );
+  const mushafSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/MushafView.tsx'),
+    'utf-8'
+  );
+  const dashboardSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/quran/QuranDashboardView.tsx'),
+    'utf-8'
+  );
+
+  assert.match(modalSrc, /initialEditingClip/);
+  assert.match(modalSrc, /populateFormForEdit/);
+  assert.match(modalSrc, /แก้ไขคลิป/);
+  assert.match(playerSrc, /onToggleTranslation/);
+  assert.match(playerSrc, /onOpenReader/);
+  assert.match(playerSrc, /onEditClip/);
+  assert.match(mushafSrc, /showYtClipTranslation/);
+  assert.match(mushafSrc, /ytClipAyahs/);
+  assert.match(mushafSrc, /editingYtClip/);
+  assert.match(mushafSrc, /handleOpenActiveYtClipInReader/);
+  assert.match(dashboardSrc, /editingYtClip/);
+  assert.match(dashboardSrc, /buildClipAyahNumbers/);
+});
+
+test('partial-ayah clip normalization, word bounds, splitTextByHighlight, and sync round-trip', () => {
+  const normalized = normalizeYouTubeClip({
+    id: 'yt_partial_1',
+    reciter_name: 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์',
+    tag: 'Tilawah',
+    surah: 2,
+    ayah_start: 255,
+    ayah_end: 257,
+    youtube_id: '0ELscsxEYdc',
+    start_word: 3,
+    end_word: 5,
+    custom_translations: {
+      '255': '...อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์...',
+      '257': 'อัลลอฮ์ทรงเป็นผู้คุ้มครอง...',
+      '254': 'out of range',
+      '256': '   ',
+    },
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.start_word, 3);
+  assert.equal(normalized.end_word, 5);
+  assert.deepEqual(normalized.custom_translations, {
+    '255': '...อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์...',
+    '257': 'อัลลอฮ์ทรงเป็นผู้คุ้มครอง...',
+  });
+  assert.equal(hasClipPartialAyah(normalized), true);
+  assert.equal(hasClipPartialAyah({}), false);
+
+  // Single-ayah partial bounds
+  const singleClip = { ayah_start: 255, ayah_end: 255, start_word: 2, end_word: 6 };
+  assert.deepEqual(getClipAyahWordBounds(singleClip, 255, 10), {
+    startWord: 2,
+    endWord: 6,
+    isPartial: true,
+    includeEndMarker: false,
+  });
+
+  // Multi-ayah bounds (start partial, middle full, end partial)
+  assert.deepEqual(getClipAyahWordBounds(normalized, 255, 10), {
+    startWord: 3,
+    endWord: 10,
+    isPartial: true,
+    includeEndMarker: true,
+  });
+  assert.deepEqual(getClipAyahWordBounds(normalized, 256, 12), {
+    startWord: 0,
+    endWord: 12,
+    isPartial: false,
+    includeEndMarker: true,
+  });
+  assert.deepEqual(getClipAyahWordBounds(normalized, 257, 10), {
+    startWord: 0,
+    endWord: 5,
+    isPartial: true,
+    includeEndMarker: false,
+  });
+
+  // splitTextByHighlight
+  assert.deepEqual(
+    splitTextByHighlight(
+      'แท้จริง อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์ ผู้ทรงมีชีวิตนิรันดร์',
+      '...อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์...'
+    ),
+    {
+      before: 'แท้จริง ',
+      match: 'อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์',
+      after: ' ผู้ทรงมีชีวิตนิรันดร์',
+    }
+  );
+  assert.equal(splitTextByHighlight('ข้อความเต็ม', 'ไม่พบในข้อความ'), null);
+
+  // Sync round-trip preserves partial fields
+  const local: LocalSyncState = {
+    hifzProgress: {},
+    bookmarks: [],
+    customYtClips: [],
+    readingLog: createEmptyReadingLog(),
+    lastRead: { surah: 1, ayah: 1, timestamp: 1 },
+    mushafPage: { page: 1, updatedAt: 1 },
+    tombstones: {},
+  };
+  const remoteRec = makeYouTubeClipRecord('yt_partial_1', normalized, 'dev-b', 5000);
+  const merged = mergeRemoteRecords(local, [remoteRec]);
+  assert.equal(merged.changed, true);
+  assert.equal(merged.next.customYtClips?.[0]?.start_word, 3);
+  assert.equal(merged.next.customYtClips?.[0]?.end_word, 5);
+  assert.equal(
+    merged.next.customYtClips?.[0]?.custom_translations?.['255'],
+    '...อัลลอฮ์ ไม่มีพระเจ้าอื่นใดนอกจากพระองค์...'
+  );
+});
+
+test('YouTubeClipsModal and MushafView wire partial-ayah slicing and full-ayah partial highlight mode', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+  const mushafSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/MushafView.tsx'),
+    'utf-8'
+  );
+
+  assert.match(modalSrc, /คลิปนี้ไม่เต็มอายะฮ์/);
+  assert.match(modalSrc, /sliceThaiTranslation/);
+  assert.match(modalSrc, /custom_translations/);
+  assert.match(mushafSrc, /showFullPartialAyah/);
+  assert.match(mushafSrc, /เปิดเต็มอายะฮ์ \(ไฮไลต์ส่วนคลิป\)/);
+  assert.match(mushafSrc, /getClipAyahWordBounds/);
+  assert.match(mushafSrc, /splitTextByHighlight/);
 });

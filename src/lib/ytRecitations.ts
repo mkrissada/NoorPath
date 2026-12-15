@@ -5,6 +5,16 @@ export type { YouTubeRecitationClip };
 export const CUSTOM_YT_CLIPS_STORAGE_KEY = 'np_custom_yt_clips';
 export const SEED_YT_CLIPS_CACHE_KEY = 'np_seed_yt_clips_cache';
 
+export const DEFAULT_AUDIO_RECITER_NAMES: readonly string[] = [
+  'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์',
+  'เชค อะห์มัด บิน อะลี อัล-หุซัยฟีย์',
+  'เชค มิชารี รอชิด อัล-อะฟาซีย์',
+  'เชค มะหฺมูด เคาะลีล อัล-ฮุศอรีย์',
+  'เชค ยาซิร อัด-เดาซะรีย์',
+  'เชค อับดุรเราะห์มาน อัล-เอาซีย์',
+  'เชค เราะอ์ด อัล-กุรดี',
+];
+
 export interface YouTubeRecitationClipView extends YouTubeRecitationClip {
   isCustom: boolean;
 }
@@ -68,6 +78,16 @@ export function extractYouTubeVideoId(input: string): string | null {
   return null;
 }
 
+export function normalizeReciterName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'ไม่ระบุชื่อกอรี';
+  const stripped = trimmed.replace(/\s*\([A-Za-z0-9\s.'-]+\)\s*$/, '').trim();
+  if (stripped && DEFAULT_AUDIO_RECITER_NAMES.includes(stripped)) {
+    return stripped;
+  }
+  return trimmed;
+}
+
 export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -89,7 +109,7 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
 
   const reciterName =
     typeof obj.reciter_name === 'string' && obj.reciter_name.trim()
-      ? obj.reciter_name.trim()
+      ? normalizeReciterName(obj.reciter_name)
       : 'ไม่ระบุชื่อกอรี';
   const tag =
     typeof obj.tag === 'string' && obj.tag.trim()
@@ -126,6 +146,47 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     }
   }
 
+  const rawStartWord =
+    typeof obj.start_word === 'number' && Number.isFinite(obj.start_word) && obj.start_word >= 0
+      ? Math.floor(obj.start_word)
+      : undefined;
+  let endWord =
+    typeof obj.end_word === 'number' && Number.isFinite(obj.end_word) && obj.end_word >= 1
+      ? Math.floor(obj.end_word)
+      : undefined;
+  const startWord =
+    rawStartWord !== undefined && (rawStartWord > 0 || endWord !== undefined)
+      ? rawStartWord
+      : undefined;
+  if (
+    ayahStart === ayahEnd &&
+    startWord !== undefined &&
+    endWord !== undefined &&
+    endWord <= startWord
+  ) {
+    endWord = undefined;
+  }
+
+  let customTranslations: Record<string, string> | undefined;
+  if (obj.custom_translations && typeof obj.custom_translations === 'object') {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj.custom_translations as Record<string, unknown>)) {
+      const aNum = Number(k);
+      if (
+        Number.isInteger(aNum) &&
+        aNum >= ayahStart &&
+        aNum <= ayahEnd &&
+        typeof v === 'string' &&
+        v.trim()
+      ) {
+        cleaned[String(aNum)] = v.trim();
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      customTranslations = cleaned;
+    }
+  }
+
   const createdAt =
     typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
       ? obj.createdAt
@@ -146,6 +207,9 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     ...(startSec !== undefined ? { start_sec: startSec } : {}),
     ...(endSec !== undefined ? { end_sec: endSec } : {}),
     ...(ayahTimestamps ? { ayah_timestamps: ayahTimestamps } : {}),
+    ...(startWord !== undefined ? { start_word: startWord } : {}),
+    ...(endWord !== undefined ? { end_word: endWord } : {}),
+    ...(customTranslations ? { custom_translations: customTranslations } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   };
@@ -251,6 +315,19 @@ export function buildClipAyahKeys(
   return keys;
 }
 
+export function buildClipAyahNumbers(
+  ayahStart: number,
+  ayahEnd: number
+): number[] {
+  const low = Math.max(1, Math.floor(Math.min(ayahStart, ayahEnd)));
+  const high = Math.max(low, Math.floor(Math.max(ayahStart, ayahEnd)));
+  const out: number[] = [];
+  for (let a = low; a <= high; a++) {
+    out.push(a);
+  }
+  return out;
+}
+
 export interface ResolvedClipPlaybackProgress {
   activeAyah: number;
   completedAyahs: number[];
@@ -350,5 +427,243 @@ export function resolveActiveAyahFromTime(
     activeAyah,
     completedAyahs,
     reachedEnd: false,
+  };
+}
+
+export function buildYouTubeReciterOptions(
+  audioReciters: Array<{ nameTh: string }>,
+  clips: Array<{ reciter_name: string }>
+): { audioReciterNames: string[]; extraReciterNames: string[] } {
+  const sourceAudio =
+    audioReciters.length > 0
+      ? audioReciters.map((r) => r.nameTh)
+      : [...DEFAULT_AUDIO_RECITER_NAMES];
+
+  const audioSeen = new Set<string>();
+  const audioReciterNames: string[] = [];
+  for (const raw of sourceAudio) {
+    const name = raw.trim();
+    if (!name || audioSeen.has(name)) continue;
+    audioSeen.add(name);
+    audioReciterNames.push(name);
+  }
+
+  const extraSeen = new Set<string>();
+  const extraReciterNames: string[] = [];
+  for (const c of clips) {
+    const rawName = c.reciter_name?.trim() ?? '';
+    if (!rawName) continue;
+    const name = normalizeReciterName(rawName);
+    if (!name || name === 'ไม่ระบุชื่อกอรี') continue;
+    if (audioSeen.has(name) || extraSeen.has(name)) continue;
+    extraSeen.add(name);
+    extraReciterNames.push(name);
+  }
+
+  return { audioReciterNames, extraReciterNames };
+}
+
+export function buildReciterFilterList(
+  clips: Array<{ reciter_name: string }>,
+  audioReciters: Array<{ nameTh: string }> = []
+): Array<{ reciterName: string; count: number; hasAudio: boolean }> {
+  const counts = new Map<string, number>();
+  const appearanceIdx = new Map<string, number>();
+
+  for (const c of clips) {
+    const name = normalizeReciterName(c.reciter_name ?? '');
+    if (!counts.has(name)) {
+      appearanceIdx.set(name, appearanceIdx.size);
+      counts.set(name, 0);
+    }
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+
+  const catalogNames =
+    audioReciters.length > 0
+      ? audioReciters.map((r) => normalizeReciterName(r.nameTh)).filter(Boolean)
+      : [...DEFAULT_AUDIO_RECITER_NAMES];
+  const catalogOrder = new Map<string, number>();
+  catalogNames.forEach((name, idx) => {
+    if (!catalogOrder.has(name)) catalogOrder.set(name, idx);
+  });
+
+  const out: Array<{ reciterName: string; count: number; hasAudio: boolean }> = [];
+  for (const [reciterName, count] of counts.entries()) {
+    out.push({
+      reciterName,
+      count,
+      hasAudio: catalogOrder.has(reciterName),
+    });
+  }
+
+  out.sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (a.hasAudio !== b.hasAudio) return a.hasAudio ? -1 : 1;
+    if (a.hasAudio && b.hasAudio) {
+      return (catalogOrder.get(a.reciterName) ?? 0) - (catalogOrder.get(b.reciterName) ?? 0);
+    }
+    return (appearanceIdx.get(a.reciterName) ?? 0) - (appearanceIdx.get(b.reciterName) ?? 0);
+  });
+
+  return out;
+}
+
+export function filterYouTubeClips(
+  clips: YouTubeRecitationClipView[],
+  options: {
+    reciter?: string;
+    query?: string;
+    surahsByNum?: Map<
+      number,
+      { number: number; nameTh: string; nameEn: string; nameAr: string; meaningTh: string }
+    >;
+  }
+): YouTubeRecitationClipView[] {
+  const reciterFilter = options.reciter && options.reciter !== 'ALL' ? options.reciter : null;
+  const q = options.query?.trim().toLowerCase() ?? '';
+
+  return clips.filter((clip) => {
+    if (reciterFilter && normalizeReciterName(clip.reciter_name) !== reciterFilter) {
+      return false;
+    }
+    if (!q) return true;
+
+    const sMeta = options.surahsByNum?.get(clip.surah);
+    const rangeText =
+      clip.ayah_start === clip.ayah_end
+        ? `${clip.ayah_start}`
+        : `${clip.ayah_start}-${clip.ayah_end} ${clip.ayah_start}–${clip.ayah_end}`;
+    const haystack = [
+      normalizeReciterName(clip.reciter_name),
+      clip.reciter_name,
+      clip.tag,
+      String(clip.surah),
+      `${clip.surah}:${clip.ayah_start}`,
+      rangeText,
+      sMeta?.nameTh ?? '',
+      sMeta?.nameEn ?? '',
+      sMeta?.nameAr ?? '',
+      sMeta?.meaningTh ?? '',
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return haystack.includes(q);
+  });
+}
+
+export function parseAndValidateAyahRange(
+  startRaw: string,
+  endRaw: string,
+  maxAyah: number
+): { ok: true; ayahStart: number; ayahEnd: number } | { ok: false; error: string } {
+  const safeMax = Math.max(1, Math.floor(maxAyah));
+  const sTrim = startRaw.trim();
+  const eTrim = endRaw.trim();
+
+  let ayahStart = 1;
+  if (sTrim !== '') {
+    if (!/^\d+$/.test(sTrim)) {
+      return { ok: false, error: `อายะฮ์เริ่มต้นต้องอยู่ระหว่าง 1 ถึง ${safeMax}` };
+    }
+    ayahStart = Number.parseInt(sTrim, 10);
+    if (!Number.isFinite(ayahStart) || ayahStart < 1 || ayahStart > safeMax) {
+      return { ok: false, error: `อายะฮ์เริ่มต้นต้องอยู่ระหว่าง 1 ถึง ${safeMax}` };
+    }
+  }
+
+  let ayahEnd = ayahStart;
+  if (eTrim !== '') {
+    if (!/^\d+$/.test(eTrim)) {
+      return {
+        ok: false,
+        error: `อายะฮ์สิ้นสุดต้องไม่เกิน ${safeMax} (จำนวนอายะฮ์ของซูเราะฮ์นี้)`,
+      };
+    }
+    ayahEnd = Number.parseInt(eTrim, 10);
+    if (!Number.isFinite(ayahEnd) || ayahEnd < ayahStart) {
+      return {
+        ok: false,
+        error: `อายะฮ์สิ้นสุดต้องไม่น้อยกว่าอายะฮ์เริ่มต้น (${ayahStart})`,
+      };
+    }
+    if (ayahEnd > safeMax) {
+      return {
+        ok: false,
+        error: `อายะฮ์สิ้นสุดต้องไม่เกิน ${safeMax} (จำนวนอายะฮ์ของซูเราะฮ์นี้)`,
+      };
+    }
+  }
+
+  return { ok: true, ayahStart, ayahEnd };
+}
+
+export function hasClipPartialAyah(
+  clip: Pick<YouTubeRecitationClip, 'start_word' | 'end_word'>
+): boolean {
+  return Boolean(
+    (clip.start_word !== undefined && clip.start_word > 0) ||
+      clip.end_word !== undefined
+  );
+}
+
+export interface AyahWordSliceBounds {
+  startWord: number;
+  endWord: number;
+  isPartial: boolean;
+  includeEndMarker: boolean;
+}
+
+export function getClipAyahWordBounds(
+  clip: Pick<YouTubeRecitationClip, 'ayah_start' | 'ayah_end' | 'start_word' | 'end_word'>,
+  ayahNumber: number,
+  totalWordsInAyah: number
+): AyahWordSliceBounds {
+  const total = Math.max(0, Math.floor(totalWordsInAyah));
+  if (total === 0) {
+    return {
+      startWord: 0,
+      endWord: 0,
+      isPartial: false,
+      includeEndMarker: true,
+    };
+  }
+
+  let startWord = 0;
+  if (ayahNumber === clip.ayah_start && clip.start_word !== undefined) {
+    startWord = Math.max(0, Math.min(total - 1, Math.floor(clip.start_word)));
+  }
+
+  let endWord = total;
+  if (ayahNumber === clip.ayah_end && clip.end_word !== undefined) {
+    endWord = Math.max(startWord + 1, Math.min(total, Math.floor(clip.end_word)));
+  }
+
+  return {
+    startWord,
+    endWord,
+    isPartial: startWord > 0 || endWord < total,
+    includeEndMarker: endWord >= total,
+  };
+}
+
+export function splitTextByHighlight(
+  fullText: string,
+  excerpt?: string
+): { before: string; match: string; after: string } | null {
+  if (!excerpt) return null;
+  const cleaned = excerpt
+    .trim()
+    .replace(/^(?:\.{3}|…)+\s*/, '')
+    .replace(/\s*(?:\.{3}|…)+$/, '')
+    .trim();
+  if (!cleaned) return null;
+  const idx = fullText.indexOf(cleaned);
+  if (idx === -1) return null;
+  return {
+    before: fullText.slice(0, idx),
+    match: fullText.slice(idx, idx + cleaned.length),
+    after: fullText.slice(idx + cleaned.length),
   };
 }

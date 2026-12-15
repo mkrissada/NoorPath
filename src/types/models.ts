@@ -582,6 +582,9 @@ export interface YouTubeRecitationClip {
   start_sec?: number;
   end_sec?: number;
   ayah_timestamps?: Record<string, number>;
+  start_word?: number;
+  end_word?: number;
+  custom_translations?: Record<string, string>;
   createdAt?: number;
   updatedAt?: number;
 }

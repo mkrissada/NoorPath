@@ -1,9 +1,12 @@
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Eye,
   Focus,
+  Languages,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   WifiOff,
@@ -29,7 +32,11 @@ interface YouTubeMushafPlayerBarProps {
   surahNameTh: string;
   activeAyah: number;
   focusMode: MushafYouTubeFocusMode;
+  showTranslation?: boolean;
   onToggleFocusMode: () => void;
+  onToggleTranslation?: () => void;
+  onOpenReader?: () => void;
+  onEditClip?: () => void;
   onActiveAyahChange: (ayahNumber: number) => void;
   onMarkAyahsRead: (ayahKeys: string[]) => void;
   onToast: (message: string) => void;
@@ -48,7 +55,11 @@ export function YouTubeMushafPlayerBar({
   surahNameTh,
   activeAyah,
   focusMode,
+  showTranslation = false,
   onToggleFocusMode,
+  onToggleTranslation,
+  onOpenReader,
+  onEditClip,
   onActiveAyahChange,
   onMarkAyahsRead,
   onToast,
@@ -356,6 +367,48 @@ export function YouTubeMushafPlayerBar({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onToggleTranslation && (
+              <button
+                type="button"
+                onClick={onToggleTranslation}
+                title={showTranslation ? 'ซ่อนคำแปลช่วงคลิป' : 'แสดงคำแปลช่วงคลิป'}
+                aria-label={showTranslation ? 'ซ่อนคำแปลช่วงคลิป' : 'แสดงคำแปลช่วงคลิป'}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                  showTranslation
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Languages className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">คำแปล</span>
+              </button>
+            )}
+
+            {onOpenReader && (
+              <button
+                type="button"
+                onClick={onOpenReader}
+                title="ไปหน้าคำแปลและตัฟซีร"
+                aria-label="ไปหน้าคำแปลและตัฟซีร"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">ตัฟซีร</span>
+              </button>
+            )}
+
+            {onEditClip && (
+              <button
+                type="button"
+                onClick={onEditClip}
+                title="แก้ไขคลิปนี้"
+                aria-label="แก้ไขคลิปนี้"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleRestartClip}

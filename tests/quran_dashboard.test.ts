@@ -7,9 +7,10 @@ import {
   buildDonutSegments,
   computeQuranReadVsHifzSummary,
   pickDailyAyahRef,
+  sortQuranBookmarks,
 } from '../src/lib/quranDashboard.ts';
 import { createEmptyReadingLog } from '../src/lib/storage.ts';
-import type { HifzProgressEntry, SurahMeta } from '../src/types/models.ts';
+import type { BookmarkItem, HifzProgressEntry, SurahMeta } from '../src/types/models.ts';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -165,7 +166,69 @@ test('Quran dashboard wiring connects App, HeaderBar, QuranDashboardView, and Mu
   assert.match(dashboardSrc, /อ่านล่าสุด/);
   assert.match(dashboardSrc, /บุ๊คมาร์คกุรอาน/);
   assert.match(dashboardSrc, /คลิป YouTube ที่บันทึกไว้/);
+  assert.match(dashboardSrc, /buildReciterFilterList/);
+  assert.match(dashboardSrc, /filterYouTubeClips/);
+  assert.match(dashboardSrc, /sortQuranBookmarks/);
+  assert.match(dashboardSrc, /useState<QuranBookmarkSortMode>\('surah'\)/);
+  assert.match(dashboardSrc, /<select[\s\S]*activeYtReciterFilter/);
+  assert.equal(dashboardSrc.includes('ytScope'), false);
+  assert.equal(dashboardSrc.includes('ของฉัน'), false);
   assert.match(dashboardSrc, /playAyah/);
   assert.match(dashboardSrc, /jumpToMushaf/);
   assert.match(mushafSrc, /pendingYtClipId/);
+});
+
+test('sortQuranBookmarks sorts by surah/ayah order by default and by recent when selected', () => {
+  const bookmarks: BookmarkItem[] = [
+    {
+      id: 'b-hadith',
+      type: 'hadith',
+      title: 'Hadith 1',
+      subtitle: 'Nawawi',
+      note: '',
+      createdAt: 9000,
+    },
+    {
+      id: 'b-112-1',
+      type: 'quran',
+      title: 'Al-Ikhlas',
+      subtitle: '112:1',
+      surah: 112,
+      ayah: 1,
+      note: '',
+      createdAt: 3000,
+    },
+    {
+      id: 'b-2-255',
+      type: 'quran',
+      title: 'Ayat Kursi',
+      subtitle: '2:255',
+      surah: 2,
+      ayah: 255,
+      note: '',
+      createdAt: 1000,
+    },
+    {
+      id: 'b-2-1',
+      type: 'quran',
+      title: 'Al-Baqarah start',
+      subtitle: '2:1',
+      surah: 2,
+      ayah: 1,
+      note: '',
+      createdAt: 2000,
+    },
+  ];
+
+  const bySurah = sortQuranBookmarks(bookmarks);
+  assert.deepEqual(
+    bySurah.map((b) => b.id),
+    ['b-2-1', 'b-2-255', 'b-112-1']
+  );
+
+  const byRecent = sortQuranBookmarks(bookmarks, 'recent');
+  assert.deepEqual(
+    byRecent.map((b) => b.id),
+    ['b-112-1', 'b-2-1', 'b-2-255']
+  );
 });

@@ -1,13 +1,23 @@
-import { Check, Film, Plus, Play, Trash2, Youtube } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import { Check, Film, Loader2, Pencil, Plus, Play, Trash2, X, Youtube } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAudio } from '../../context/AudioContext';
+import { segmentThaiWords, sliceThaiTranslation } from '../../lib/articleShortcodes';
+import { getSurah } from '../../lib/dataLoader';
+import { cleanPlainArabicForSelect } from '../../lib/islamicSymbols';
 import {
   buildClipAyahKeys,
+  buildYouTubeReciterOptions,
   extractYouTubeVideoId,
+  hasClipPartialAyah,
+  normalizeReciterName,
+  parseAndValidateAyahRange,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
 } from '../../lib/ytRecitations';
-import type { SurahMeta } from '../../types/models';
+import type { SurahMeta, SurahPayload } from '../../types/models';
 import { ModalDialog } from '../shared/ModalDialog';
+
+const CUSTOM_RECITER_OPTION = '__CUSTOM__';
 
 interface YouTubeClipsModalProps {
   open: boolean;
@@ -16,6 +26,8 @@ interface YouTubeClipsModalProps {
   surahsIndex: SurahMeta[];
   clips: YouTubeRecitationClipView[];
   activeClipId?: string | null;
+  initialShowAddForm?: boolean;
+  initialEditingClip?: YouTubeRecitationClipView | null;
   onSelectClip: (clip: YouTubeRecitationClipView) => void;
   onAddClip: (clip: YouTubeRecitationClip) => void;
   onDeleteClip: (id: string) => void;
@@ -34,23 +46,162 @@ export function YouTubeClipsModal({
   surahsIndex,
   clips,
   activeClipId,
+  initialShowAddForm = false,
+  initialEditingClip = null,
   onSelectClip,
   onAddClip,
   onDeleteClip,
 }: YouTubeClipsModalProps) {
+  const { reciters } = useAudio();
   const [scopeTab, setScopeTab] = useState<'surah' | 'all'>('surah');
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(initialShowAddForm);
+  const [editingClip, setEditingClip] = useState<YouTubeRecitationClipView | null>(null);
 
-  // Quick Add Form state
+  const { audioReciterNames, extraReciterNames } = useMemo(
+    () => buildYouTubeReciterOptions(reciters, clips),
+    [reciters, clips]
+  );
+
+  // Quick Add / Edit Form state
   const [urlInput, setUrlInput] = useState('');
-  const [reciterInput, setReciterInput] = useState('เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์');
+  const [selectedReciter, setSelectedReciter] = useState<string>(
+    () => audioReciterNames[0] ?? 'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์'
+  );
+  const [customReciterInput, setCustomReciterInput] = useState('');
   const [tagInput, setTagInput] = useState('Emotional / Tilawah');
   const [formSurah, setFormSurah] = useState<number>(currentSurah);
-  const [ayahStart, setAyahStart] = useState<number>(1);
-  const [ayahEnd, setAyahEnd] = useState<number>(5);
+  const [ayahStartInput, setAyahStartInput] = useState<string>('');
+  const [ayahEndInput, setAyahEndInput] = useState<string>('');
   const [startSecInput, setStartSecInput] = useState<string>('');
   const [endSecInput, setEndSecInput] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Partial-ayah word slicing & trimmed Thai translation state
+  const [formSurahPayload, setFormSurahPayload] = useState<SurahPayload | null>(null);
+  const [loadingFormSurah, setLoadingFormSurah] = useState(false);
+  const [partialAyahMode, setPartialAyahMode] = useState(false);
+  const [startWord, setStartWord] = useState<number>(0);
+  const [endWord, setEndWord] = useState<number>(0); // 0 = full end ayah
+  const [thaiStartPartial, setThaiStartPartial] = useState(false);
+  const [thaiStartFrom, setThaiStartFrom] = useState<number>(0);
+  const [thaiStartTo, setThaiStartTo] = useState<number>(8);
+  const [customThaiStart, setCustomThaiStart] = useState<string | null>(null);
+  const [thaiEndPartial, setThaiEndPartial] = useState(false);
+  const [thaiEndFrom, setThaiEndFrom] = useState<number>(0);
+  const [thaiEndTo, setThaiEndTo] = useState<number>(8);
+  const [customThaiEnd, setCustomThaiEnd] = useState<string | null>(null);
+
+  const resetPartialState = useCallback(() => {
+    setPartialAyahMode(false);
+    setStartWord(0);
+    setEndWord(0);
+    setThaiStartPartial(false);
+    setThaiStartFrom(0);
+    setThaiStartTo(8);
+    setCustomThaiStart(null);
+    setThaiEndPartial(false);
+    setThaiEndFrom(0);
+    setThaiEndTo(8);
+    setCustomThaiEnd(null);
+  }, []);
+
+  const populateFormForEdit = useCallback(
+    (clip: YouTubeRecitationClipView) => {
+      const canonicalReciter = normalizeReciterName(clip.reciter_name);
+      const inKnownList =
+        audioReciterNames.includes(canonicalReciter) ||
+        extraReciterNames.includes(canonicalReciter);
+
+      setEditingClip(clip);
+      setUrlInput(`https://youtu.be/${clip.youtube_id}`);
+      if (inKnownList) {
+        setSelectedReciter(canonicalReciter);
+        setCustomReciterInput('');
+      } else {
+        setSelectedReciter(CUSTOM_RECITER_OPTION);
+        setCustomReciterInput(canonicalReciter);
+      }
+      setTagInput(clip.tag || 'Emotional / Tilawah');
+      setFormSurah(clip.surah);
+      setAyahStartInput(String(clip.ayah_start));
+      setAyahEndInput(String(clip.ayah_end));
+      setStartSecInput(clip.start_sec !== undefined ? String(clip.start_sec) : '');
+      setEndSecInput(clip.end_sec !== undefined ? String(clip.end_sec) : '');
+
+      const hasPartial = hasClipPartialAyah(clip);
+      setPartialAyahMode(hasPartial);
+      setStartWord(clip.start_word ?? 0);
+      setEndWord(clip.end_word ?? 0);
+
+      const savedStartTrans = clip.custom_translations?.[String(clip.ayah_start)];
+      setThaiStartPartial(Boolean(savedStartTrans));
+      setThaiStartFrom(0);
+      setThaiStartTo(8);
+      setCustomThaiStart(savedStartTrans ?? null);
+
+      const savedEndTrans =
+        clip.ayah_start !== clip.ayah_end
+          ? clip.custom_translations?.[String(clip.ayah_end)]
+          : undefined;
+      setThaiEndPartial(Boolean(savedEndTrans));
+      setThaiEndFrom(0);
+      setThaiEndTo(8);
+      setCustomThaiEnd(savedEndTrans ?? null);
+
+      setFormError(null);
+      setShowAddForm(true);
+    },
+    [audioReciterNames, extraReciterNames]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialEditingClip) {
+      populateFormForEdit(initialEditingClip);
+    } else if (initialShowAddForm) {
+      setEditingClip(null);
+      setUrlInput('');
+      setCustomReciterInput('');
+      setTagInput('Emotional / Tilawah');
+      setFormSurah(currentSurah);
+      setAyahStartInput('');
+      setAyahEndInput('');
+      setStartSecInput('');
+      setEndSecInput('');
+      resetPartialState();
+      setFormError(null);
+      setShowAddForm(true);
+    } else {
+      setEditingClip(null);
+    }
+  }, [
+    open,
+    initialShowAddForm,
+    initialEditingClip,
+    currentSurah,
+    populateFormForEdit,
+    resetPartialState,
+  ]);
+
+  useEffect(() => {
+    if (!open || !showAddForm) return;
+    let active = true;
+    setLoadingFormSurah(true);
+    getSurah(formSurah)
+      .then((payload) => {
+        if (!active) return;
+        setFormSurahPayload(payload);
+        setLoadingFormSurah(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setFormSurahPayload(null);
+        setLoadingFormSurah(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, showAddForm, formSurah]);
 
   const surahMetaMap = useMemo(() => {
     const map = new Map<number, SurahMeta>();
@@ -64,19 +215,6 @@ export function YouTubeClipsModal({
   );
   const visibleClips = scopeTab === 'surah' ? surahClips : clips;
 
-  const reciterSuggestions = useMemo(() => {
-    const set = new Set<string>([
-      'เชค อับดุลลอฮ์ ฮุมัยด์ อัล-ฮัฎรอมีย์',
-      'เชค มะหฺมูด เคาะลีล อัล-ฮุศอรีย์',
-      'เชค ยาซิร อัด-เดาซะรีย์',
-      'เชค มิชารี รอชิด อัล-อะฟาซีย์',
-    ]);
-    for (const c of clips) {
-      if (c.reciter_name) set.add(c.reciter_name);
-    }
-    return Array.from(set);
-  }, [clips]);
-
   const extractedVideoId = useMemo(
     () => extractYouTubeVideoId(urlInput),
     [urlInput]
@@ -85,11 +223,121 @@ export function YouTubeClipsModal({
   const selectedFormSurahMeta = surahMetaMap.get(formSurah);
   const maxFormAyah = selectedFormSurahMeta?.ayahCount ?? 286;
 
+  const parsedStartNum = ayahStartInput.trim()
+    ? Number.parseInt(ayahStartInput.trim(), 10)
+    : 1;
+  const validStartSuggestion =
+    Number.isFinite(parsedStartNum) && parsedStartNum >= 1
+      ? Math.min(maxFormAyah, parsedStartNum)
+      : 1;
+  const endPlaceholder =
+    validStartSuggestion < maxFormAyah
+      ? `แนะนำ ${validStartSuggestion}–${maxFormAyah}`
+      : String(maxFormAyah);
+
+  const parsedRange = useMemo(
+    () => parseAndValidateAyahRange(ayahStartInput, ayahEndInput, maxFormAyah),
+    [ayahStartInput, ayahEndInput, maxFormAyah]
+  );
+
+  const startAyahData = useMemo(() => {
+    if (!parsedRange.ok || !formSurahPayload || formSurahPayload.number !== formSurah) {
+      return undefined;
+    }
+    return formSurahPayload.ayahs.find((a) => a.number === parsedRange.ayahStart);
+  }, [parsedRange, formSurahPayload, formSurah]);
+
+  const endAyahData = useMemo(() => {
+    if (!parsedRange.ok || !formSurahPayload || formSurahPayload.number !== formSurah) {
+      return undefined;
+    }
+    return formSurahPayload.ayahs.find((a) => a.number === parsedRange.ayahEnd);
+  }, [parsedRange, formSurahPayload, formSurah]);
+
+  const startAyahWords = useMemo(() => {
+    if (!startAyahData) return [];
+    return startAyahData.words && startAyahData.words.length > 0
+      ? startAyahData.words
+      : startAyahData.arabic.trim().split(/\s+/).filter(Boolean);
+  }, [startAyahData]);
+
+  const endAyahWords = useMemo(() => {
+    if (!endAyahData) return [];
+    return endAyahData.words && endAyahData.words.length > 0
+      ? endAyahData.words
+      : endAyahData.arabic.trim().split(/\s+/).filter(Boolean);
+  }, [endAyahData]);
+
+  const isSingleAyahRange = parsedRange.ok && parsedRange.ayahStart === parsedRange.ayahEnd;
+  const effectiveStartWord =
+    startAyahWords.length > 0
+      ? Math.max(0, Math.min(startAyahWords.length - 1, startWord))
+      : 0;
+  const effectiveEndWord =
+    endAyahWords.length > 0
+      ? endWord > 0
+        ? Math.max(
+            isSingleAyahRange ? effectiveStartWord + 1 : 1,
+            Math.min(endAyahWords.length, endWord)
+          )
+        : endAyahWords.length
+      : 0;
+
+  const startThaiText = useMemo(() => {
+    if (!startAyahData) return '';
+    return startAyahData.translations.th_kfgqpc || startAyahData.translations.th_rowwad || '';
+  }, [startAyahData]);
+  const startThaiWords = useMemo(() => segmentThaiWords(startThaiText), [startThaiText]);
+
+  const endThaiText = useMemo(() => {
+    if (!endAyahData) return '';
+    return endAyahData.translations.th_kfgqpc || endAyahData.translations.th_rowwad || '';
+  }, [endAyahData]);
+  const endThaiWords = useMemo(() => segmentThaiWords(endThaiText), [endThaiText]);
+
+  const effectiveCustomThaiStart = useMemo(() => {
+    if (!thaiStartPartial || startThaiWords.length === 0) return '';
+    if (customThaiStart !== null) return customThaiStart;
+    const clampedFrom = Math.max(0, Math.min(startThaiWords.length - 1, thaiStartFrom));
+    const clampedTo = Math.max(clampedFrom + 1, Math.min(startThaiWords.length, thaiStartTo));
+    return sliceThaiTranslation(startThaiText, clampedFrom, clampedTo, startThaiWords);
+  }, [
+    thaiStartPartial,
+    startThaiWords,
+    customThaiStart,
+    thaiStartFrom,
+    thaiStartTo,
+    startThaiText,
+  ]);
+
+  const effectiveCustomThaiEnd = useMemo(() => {
+    if (!thaiEndPartial || endThaiWords.length === 0) return '';
+    if (customThaiEnd !== null) return customThaiEnd;
+    const clampedFrom = Math.max(0, Math.min(endThaiWords.length - 1, thaiEndFrom));
+    const clampedTo = Math.max(clampedFrom + 1, Math.min(endThaiWords.length, thaiEndTo));
+    return sliceThaiTranslation(endThaiText, clampedFrom, clampedTo, endThaiWords);
+  }, [thaiEndPartial, endThaiWords, customThaiEnd, thaiEndFrom, thaiEndTo, endThaiText]);
+
   const handleOpenAddForm = () => {
+    if (editingClip) {
+      setEditingClip(null);
+      setUrlInput('');
+      setCustomReciterInput('');
+      setTagInput('Emotional / Tilawah');
+      setFormSurah(currentSurah);
+      setAyahStartInput('');
+      setAyahEndInput('');
+      setStartSecInput('');
+      setEndSecInput('');
+      resetPartialState();
+      setFormError(null);
+      setShowAddForm(true);
+      return;
+    }
     setFormSurah(currentSurah);
-    const max = surahMetaMap.get(currentSurah)?.ayahCount ?? 7;
-    setAyahStart(1);
-    setAyahEnd(Math.min(10, max));
+    setAyahStartInput('');
+    setAyahEndInput('');
+    resetPartialState();
     setFormError(null);
     setShowAddForm((v) => !v);
   };
@@ -102,10 +350,23 @@ export function YouTubeClipsModal({
       return;
     }
 
+    const reciterName =
+      selectedReciter === CUSTOM_RECITER_OPTION
+        ? customReciterInput.trim()
+        : selectedReciter.trim();
+    if (!reciterName) {
+      setFormError('กรุณาพิมพ์ชื่อเชค / กอรี');
+      return;
+    }
+
     const s = Math.max(1, Math.min(114, Math.floor(formSurah)));
     const aMax = surahMetaMap.get(s)?.ayahCount ?? 286;
-    const a1 = Math.max(1, Math.min(aMax, Math.floor(ayahStart || 1)));
-    const a2 = Math.max(a1, Math.min(aMax, Math.floor(ayahEnd || a1)));
+    const rangeResult = parseAndValidateAyahRange(ayahStartInput, ayahEndInput, aMax);
+    if (!rangeResult.ok) {
+      setFormError(rangeResult.error);
+      return;
+    }
+    const { ayahStart: a1, ayahEnd: a2 } = rangeResult;
 
     const startNum = startSecInput.trim() === '' ? undefined : Math.max(0, Number(startSecInput));
     const endNum = endSecInput.trim() === '' ? undefined : Math.max(0, Number(endSecInput));
@@ -119,9 +380,38 @@ export function YouTubeClipsModal({
       return;
     }
 
+    let partialStartWord: number | undefined;
+    let partialEndWord: number | undefined;
+    let customTranslations: Record<string, string> | undefined;
+
+    if (partialAyahMode && startAyahWords.length > 0 && endAyahWords.length > 0) {
+      const hasStartTrim = effectiveStartWord > 0;
+      const hasEndTrim = effectiveEndWord > 0 && effectiveEndWord < endAyahWords.length;
+
+      if (hasStartTrim) {
+        partialStartWord = effectiveStartWord;
+      }
+      if (hasEndTrim) {
+        partialEndWord = effectiveEndWord;
+      }
+
+      const transMap: Record<string, string> = {};
+      if (thaiStartPartial && (hasStartTrim || (isSingleAyahRange && hasEndTrim))) {
+        const txt = effectiveCustomThaiStart.trim();
+        if (txt) transMap[String(a1)] = txt;
+      }
+      if (!isSingleAyahRange && thaiEndPartial && hasEndTrim) {
+        const txt = effectiveCustomThaiEnd.trim();
+        if (txt) transMap[String(a2)] = txt;
+      }
+      if (Object.keys(transMap).length > 0) {
+        customTranslations = transMap;
+      }
+    }
+
     const newClip: YouTubeRecitationClip = {
-      id: `yt_${s}_${a1}_${a2}_${ytId}_${Date.now().toString(36)}`,
-      reciter_name: reciterInput.trim() || 'ไม่ระบุชื่อกอรี',
+      id: editingClip?.id ?? `yt_${s}_${a1}_${a2}_${ytId}_${Date.now().toString(36)}`,
+      reciter_name: reciterName,
       tag: tagInput.trim() || 'Emotional / Tilawah',
       surah: s,
       ayah_start: a1,
@@ -133,12 +423,25 @@ export function YouTubeClipsModal({
       ...(endNum !== undefined && Number.isFinite(endNum) && endNum > 0
         ? { end_sec: Math.floor(endNum) }
         : {}),
+      ...(partialStartWord !== undefined ? { start_word: partialStartWord } : {}),
+      ...(partialEndWord !== undefined ? { end_word: partialEndWord } : {}),
+      ...(customTranslations ? { custom_translations: customTranslations } : {}),
+      ...(editingClip?.ayah_timestamps ? { ayah_timestamps: editingClip.ayah_timestamps } : {}),
+      ...(editingClip?.createdAt ? { createdAt: editingClip.createdAt } : {}),
     };
 
     onAddClip(newClip);
+    setEditingClip(null);
     setUrlInput('');
+    setCustomReciterInput('');
+    if (selectedReciter === CUSTOM_RECITER_OPTION) {
+      setSelectedReciter(reciterName);
+    }
+    setAyahStartInput('');
+    setAyahEndInput('');
     setStartSecInput('');
     setEndSecInput('');
+    resetPartialState();
     setFormError(null);
     setShowAddForm(false);
     setScopeTab(s === currentSurah ? 'surah' : 'all');
@@ -192,11 +495,13 @@ export function YouTubeClipsModal({
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
           >
             <Plus className="h-4 w-4" />
-            <span>{showAddForm ? 'ซ่อนฟอร์มเพิ่มคลิป' : 'เพิ่มคลิป YouTube ใหม่'}</span>
+            <span>
+              {showAddForm && !editingClip ? 'ซ่อนฟอร์มเพิ่มคลิป' : 'เพิ่มคลิป YouTube ใหม่'}
+            </span>
           </button>
         </div>
 
-        {/* Quick Add Form */}
+        {/* Quick Add / Edit Form */}
         {showAddForm && (
           <form
             onSubmit={handleSubmit}
@@ -204,8 +509,12 @@ export function YouTubeClipsModal({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--accent-text)]">
-                <Youtube className="h-4 w-4" />
-                <span>เพิ่มคลิปด่วน (บันทึกและซิงก์ข้ามอุปกรณ์อัตโนมัติ)</span>
+                {editingClip ? <Pencil className="h-4 w-4" /> : <Youtube className="h-4 w-4" />}
+                <span>
+                  {editingClip
+                    ? 'แก้ไขคลิป YouTube (บันทึกและซิงก์ข้ามอุปกรณ์อัตโนมัติ)'
+                    : 'เพิ่มคลิปด่วน (บันทึกและซิงก์ข้ามอุปกรณ์อัตโนมัติ)'}
+                </span>
               </div>
               {extractedVideoId && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
@@ -239,22 +548,51 @@ export function YouTubeClipsModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                  ชื่อกอรี (เลือกหรือพิมพ์ใหม่)
+                  ชื่อเชค / กอรี
                 </label>
-                <input
-                  type="text"
-                  list="np-yt-reciters"
-                  value={reciterInput}
-                  onChange={(e) => setReciterInput(e.target.value)}
+                <select
+                  value={selectedReciter}
+                  onChange={(e) => {
+                    setSelectedReciter(e.target.value);
+                    setFormError(null);
+                  }}
                   className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                />
-                <datalist id="np-yt-reciters">
-                  {reciterSuggestions.map((r) => (
-                    <option key={r} value={r} />
-                  ))}
-                </datalist>
+                >
+                  <optgroup label="เชคที่มีไฟล์เสียงในแอป">
+                    {audioReciterNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {extraReciterNames.length > 0 && (
+                    <optgroup label="เชคที่เคยบันทึกเพิ่มเติม">
+                      {extraReciterNames.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value={CUSTOM_RECITER_OPTION}>
+                    + เชคท่านอื่น (พิมพ์ชื่อใหม่)...
+                  </option>
+                </select>
+                {selectedReciter === CUSTOM_RECITER_OPTION && (
+                  <input
+                    type="text"
+                    value={customReciterInput}
+                    onChange={(e) => {
+                      setCustomReciterInput(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="พิมพ์ชื่อเชค / กอรี..."
+                    autoFocus
+                    className="min-h-[38px] w-full rounded-xl border border-[var(--accent)]/60 bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                )}
               </div>
 
               <div className="space-y-1">
@@ -282,8 +620,13 @@ export function YouTubeClipsModal({
                     const nextS = Number(e.target.value);
                     const nextMax = surahMetaMap.get(nextS)?.ayahCount ?? 286;
                     setFormSurah(nextS);
-                    setAyahStart(1);
-                    setAyahEnd((prev) => Math.min(nextMax, Math.max(1, prev)));
+                    setFormError(null);
+                    if (
+                      ayahEndInput.trim() !== '' &&
+                      Number.parseInt(ayahEndInput, 10) > nextMax
+                    ) {
+                      setAyahEndInput('');
+                    }
                   }}
                   className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 >
@@ -299,38 +642,486 @@ export function YouTubeClipsModal({
                 <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
                   อายะฮ์เริ่ม
                 </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={maxFormAyah}
-                  value={ayahStart}
-                  onChange={(e) => {
-                    const val = Math.max(1, Math.min(maxFormAyah, Number(e.target.value) || 1));
-                    setAyahStart(val);
-                    if (ayahEnd < val) setAyahEnd(val);
-                  }}
-                  className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={ayahStartInput}
+                    onChange={(e) => {
+                      setAyahStartInput(e.target.value.replace(/\D/g, ''));
+                      setFormError(null);
+                    }}
+                    placeholder="1"
+                    className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-3 pr-7 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {ayahStartInput !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAyahStartInput('');
+                        setFormError(null);
+                      }}
+                      aria-label="ล้างอายะฮ์เริ่ม"
+                      title="ล้าง"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="sm:col-span-3 space-y-1">
                 <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
                   อายะฮ์สิ้นสุด
                 </label>
-                <input
-                  type="number"
-                  min={ayahStart}
-                  max={maxFormAyah}
-                  value={ayahEnd}
-                  onChange={(e) =>
-                    setAyahEnd(
-                      Math.max(ayahStart, Math.min(maxFormAyah, Number(e.target.value) || ayahStart))
-                    )
-                  }
-                  className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs tabular-nums text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={ayahEndInput}
+                    onChange={(e) => {
+                      setAyahEndInput(e.target.value.replace(/\D/g, ''));
+                      setFormError(null);
+                    }}
+                    placeholder={endPlaceholder}
+                    className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-3 pr-7 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {ayahEndInput !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAyahEndInput('');
+                        setFormError(null);
+                      }}
+                      aria-label="ล้างอายะฮ์สิ้นสุด"
+                      title="ล้าง"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
+
+            {/* Partial-Ayah Word Slicing & Trimmed Thai Translation */}
+            {parsedRange.ok && (
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={partialAyahMode}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setPartialAyahMode(checked);
+                      if (checked) {
+                        setStartWord(0);
+                        setEndWord(endAyahWords.length);
+                      } else {
+                        resetPartialState();
+                      }
+                    }}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <span>คลิปนี้ไม่เต็มอายะฮ์ (ตัดเฉพาะบางส่วนของอายะฮ์)</span>
+                </label>
+
+                {partialAyahMode && (
+                  <div className="space-y-3 border-t border-[var(--border-color)]/60 pt-2.5">
+                    {loadingFormSurah || startAyahWords.length === 0 ? (
+                      <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>กำลังโหลดคำในอายะฮ์...</span>
+                      </div>
+                    ) : isSingleAyahRange ? (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              เริ่มจากคำที่ (อาหรับ)
+                            </label>
+                            <select
+                              value={effectiveStartWord}
+                              onChange={(e) => {
+                                const nextS = Number(e.target.value);
+                                setStartWord(nextS);
+                                if (effectiveEndWord <= nextS) {
+                                  setEndWord(Math.min(startAyahWords.length, nextS + 1));
+                                }
+                              }}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {startAyahWords.slice(0, -1).map((w, idx) => (
+                                <option key={idx} value={idx}>
+                                  {idx}: {cleanPlainArabicForSelect(w)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              ถึงคำที่ (อาหรับ)
+                            </label>
+                            <select
+                              value={effectiveEndWord}
+                              onChange={(e) => setEndWord(Number(e.target.value))}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {Array.from(
+                                { length: Math.max(1, startAyahWords.length - effectiveStartWord) },
+                                (_, i) => effectiveStartWord + i + 1
+                              ).map((ew) => (
+                                <option key={ew} value={ew}>
+                                  {ew}: ถึง “{cleanPlainArabicForSelect(startAyahWords[ew - 1] ?? '')}”
+                                  {ew === startAyahWords.length ? ' (จบอายะฮ์)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div
+                          dir="rtl"
+                          lang="ar"
+                          className="quran-text rounded-xl border border-[var(--border-color)]/80 bg-[var(--bg-elevated)] px-3 py-2 text-right text-lg leading-loose text-[var(--text-primary)]"
+                        >
+                          {effectiveStartWord > 0 ? '… ' : ''}
+                          {startAyahWords.slice(effectiveStartWord, effectiveEndWord).join(' ')}
+                          {effectiveEndWord < startAyahWords.length ? ' …' : ''}
+                        </div>
+
+                        {startThaiWords.length > 1 && (
+                          <div className="space-y-2 border-t border-[var(--border-color)]/60 pt-2">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                              <input
+                                type="checkbox"
+                                checked={thaiStartPartial}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setThaiStartPartial(checked);
+                                  setCustomThaiStart(null);
+                                  if (checked) {
+                                    setThaiStartFrom(0);
+                                    setThaiStartTo(Math.min(8, startThaiWords.length));
+                                  }
+                                }}
+                                className="h-4 w-4 accent-[var(--accent)]"
+                              />
+                              <span>ทอนคำแปลภาษาไทยให้พอดีกับตัวบท</span>
+                            </label>
+
+                            {thaiStartPartial && (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div className="space-y-1">
+                                    <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                      เริ่มจากคำที่ (คำแปลไทย)
+                                    </label>
+                                    <select
+                                      value={Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1))}
+                                      onChange={(e) => {
+                                        const nextF = Number(e.target.value);
+                                        setThaiStartFrom(nextF);
+                                        setCustomThaiStart(null);
+                                        if (thaiStartTo <= nextF) {
+                                          setThaiStartTo(Math.min(startThaiWords.length, nextF + 1));
+                                        }
+                                      }}
+                                      className="min-h-[34px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
+                                    >
+                                      {startThaiWords.slice(0, -1).map((seg, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {idx}: {seg.text}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                      ถึงคำที่ (คำแปลไทย)
+                                    </label>
+                                    <select
+                                      value={Math.max(
+                                        Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1)) + 1,
+                                        Math.min(startThaiWords.length, thaiStartTo)
+                                      )}
+                                      onChange={(e) => {
+                                        setThaiStartTo(Number(e.target.value));
+                                        setCustomThaiStart(null);
+                                      }}
+                                      className="min-h-[34px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)]"
+                                    >
+                                      {Array.from(
+                                        {
+                                          length: Math.max(
+                                            1,
+                                            startThaiWords.length -
+                                              Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1))
+                                          ),
+                                        },
+                                        (_, i) =>
+                                          Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1)) +
+                                          i +
+                                          1
+                                      ).map((ew) => (
+                                        <option key={ew} value={ew}>
+                                          {ew}: ถึง “{startThaiWords[ew - 1]?.text ?? ''}”
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+
+                                <textarea
+                                  rows={2}
+                                  value={effectiveCustomThaiStart}
+                                  onChange={(e) => setCustomThaiStart(e.target.value)}
+                                  className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {/* Multi-ayah start boundary */}
+                        <div className="space-y-2">
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              อายะฮ์เริ่ม ({parsedRange.ayahStart}) — เริ่มจากคำที่
+                            </label>
+                            <select
+                              value={effectiveStartWord}
+                              onChange={(e) => setStartWord(Number(e.target.value))}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {startAyahWords.map((w, idx) => (
+                                <option key={idx} value={idx}>
+                                  {idx === 0
+                                    ? `0: ${cleanPlainArabicForSelect(w)} (ตั้งแต่ต้นอายะฮ์)`
+                                    : `${idx}: ${cleanPlainArabicForSelect(w)}`}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {effectiveStartWord > 0 && (
+                            <div
+                              dir="rtl"
+                              lang="ar"
+                              className="quran-text rounded-lg border border-[var(--border-color)]/80 bg-[var(--bg-elevated)] px-3 py-1.5 text-right text-base leading-loose text-[var(--text-primary)]"
+                            >
+                              … {startAyahWords.slice(effectiveStartWord).join(' ')}
+                            </div>
+                          )}
+
+                          {effectiveStartWord > 0 && startThaiWords.length > 1 && (
+                            <div className="space-y-1.5">
+                              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-[var(--text-primary)]">
+                                <input
+                                  type="checkbox"
+                                  checked={thaiStartPartial}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setThaiStartPartial(checked);
+                                    setCustomThaiStart(null);
+                                    if (checked) {
+                                      setThaiStartFrom(0);
+                                      setThaiStartTo(startThaiWords.length);
+                                    }
+                                  }}
+                                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                                />
+                                <span>ทอนคำแปลอายะฮ์ที่ {parsedRange.ayahStart}</span>
+                              </label>
+                              {thaiStartPartial && (
+                                <div className="space-y-1.5">
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <select
+                                      value={Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1))}
+                                      onChange={(e) => {
+                                        const nextF = Number(e.target.value);
+                                        setThaiStartFrom(nextF);
+                                        setCustomThaiStart(null);
+                                        if (thaiStartTo <= nextF) {
+                                          setThaiStartTo(Math.min(startThaiWords.length, nextF + 1));
+                                        }
+                                      }}
+                                      className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)]"
+                                    >
+                                      {startThaiWords.slice(0, -1).map((seg, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {idx}: {seg.text}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      value={Math.max(
+                                        Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1)) + 1,
+                                        Math.min(startThaiWords.length, thaiStartTo)
+                                      )}
+                                      onChange={(e) => {
+                                        setThaiStartTo(Number(e.target.value));
+                                        setCustomThaiStart(null);
+                                      }}
+                                      className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)]"
+                                    >
+                                      {Array.from(
+                                        {
+                                          length: Math.max(
+                                            1,
+                                            startThaiWords.length -
+                                              Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1))
+                                          ),
+                                        },
+                                        (_, i) =>
+                                          Math.min(thaiStartFrom, Math.max(0, startThaiWords.length - 1)) +
+                                          i +
+                                          1
+                                      ).map((ew) => (
+                                        <option key={ew} value={ew}>
+                                          {ew}: ถึง “{startThaiWords[ew - 1]?.text ?? ''}”
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <textarea
+                                    rows={2}
+                                    value={effectiveCustomThaiStart}
+                                    onChange={(e) => setCustomThaiStart(e.target.value)}
+                                    className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Multi-ayah end boundary */}
+                        <div className="space-y-2 border-t border-[var(--border-color)]/60 pt-2">
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                              อายะฮ์จบ ({parsedRange.ayahEnd}) — ถึงคำที่
+                            </label>
+                            <select
+                              value={effectiveEndWord}
+                              onChange={(e) => setEndWord(Number(e.target.value))}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)]"
+                            >
+                              {Array.from({ length: endAyahWords.length }, (_, i) => i + 1).map(
+                                (ew) => (
+                                  <option key={ew} value={ew}>
+                                    {ew === endAyahWords.length
+                                      ? `${ew}: ถึง “${cleanPlainArabicForSelect(endAyahWords[ew - 1] ?? '')}” (จนจบอายะฮ์)`
+                                      : `${ew}: ถึง “${cleanPlainArabicForSelect(endAyahWords[ew - 1] ?? '')}”`}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+
+                          {effectiveEndWord < endAyahWords.length && (
+                            <div
+                              dir="rtl"
+                              lang="ar"
+                              className="quran-text rounded-lg border border-[var(--border-color)]/80 bg-[var(--bg-elevated)] px-3 py-1.5 text-right text-base leading-loose text-[var(--text-primary)]"
+                            >
+                              {endAyahWords.slice(0, effectiveEndWord).join(' ')} …
+                            </div>
+                          )}
+
+                          {effectiveEndWord < endAyahWords.length && endThaiWords.length > 1 && (
+                            <div className="space-y-1.5">
+                              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-[var(--text-primary)]">
+                                <input
+                                  type="checkbox"
+                                  checked={thaiEndPartial}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setThaiEndPartial(checked);
+                                    setCustomThaiEnd(null);
+                                    if (checked) {
+                                      setThaiEndFrom(0);
+                                      setThaiEndTo(Math.min(8, endThaiWords.length));
+                                    }
+                                  }}
+                                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                                />
+                                <span>ทอนคำแปลอายะฮ์ที่ {parsedRange.ayahEnd}</span>
+                              </label>
+                              {thaiEndPartial && (
+                                <div className="space-y-1.5">
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <select
+                                      value={Math.min(thaiEndFrom, Math.max(0, endThaiWords.length - 1))}
+                                      onChange={(e) => {
+                                        const nextF = Number(e.target.value);
+                                        setThaiEndFrom(nextF);
+                                        setCustomThaiEnd(null);
+                                        if (thaiEndTo <= nextF) {
+                                          setThaiEndTo(Math.min(endThaiWords.length, nextF + 1));
+                                        }
+                                      }}
+                                      className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)]"
+                                    >
+                                      {endThaiWords.slice(0, -1).map((seg, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {idx}: {seg.text}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      value={Math.max(
+                                        Math.min(thaiEndFrom, Math.max(0, endThaiWords.length - 1)) + 1,
+                                        Math.min(endThaiWords.length, thaiEndTo)
+                                      )}
+                                      onChange={(e) => {
+                                        setThaiEndTo(Number(e.target.value));
+                                        setCustomThaiEnd(null);
+                                      }}
+                                      className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)]"
+                                    >
+                                      {Array.from(
+                                        {
+                                          length: Math.max(
+                                            1,
+                                            endThaiWords.length -
+                                              Math.min(thaiEndFrom, Math.max(0, endThaiWords.length - 1))
+                                          ),
+                                        },
+                                        (_, i) =>
+                                          Math.min(thaiEndFrom, Math.max(0, endThaiWords.length - 1)) +
+                                          i +
+                                          1
+                                      ).map((ew) => (
+                                        <option key={ew} value={ew}>
+                                          {ew}: ถึง “{endThaiWords[ew - 1]?.text ?? ''}”
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <textarea
+                                    rows={2}
+                                    value={effectiveCustomThaiEnd}
+                                    onChange={(e) => setCustomThaiEnd(e.target.value)}
+                                    className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1">
@@ -364,7 +1155,11 @@ export function YouTubeClipsModal({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowAddForm(false)}
+                onClick={() => {
+                  setEditingClip(null);
+                  resetPartialState();
+                  setShowAddForm(false);
+                }}
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)]"
               >
                 ยกเลิก
@@ -373,7 +1168,7 @@ export function YouTubeClipsModal({
                 type="submit"
                 className="min-h-[36px] rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
               >
-                บันทึกคลิป
+                {editingClip ? 'บันทึกการแก้ไข' : 'บันทึกคลิป'}
               </button>
             </div>
           </form>
@@ -425,9 +1220,9 @@ export function YouTubeClipsModal({
                         <span className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
                           {clip.tag}
                         </span>
-                        {clip.isCustom && (
+                        {hasClipPartialAyah(clip) && (
                           <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-                            คลิปของฉัน
+                            บางส่วนของอายะฮ์
                           </span>
                         )}
                       </div>
@@ -451,6 +1246,15 @@ export function YouTubeClipsModal({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => populateFormForEdit(clip)}
+                        aria-label="แก้ไขคลิปนี้"
+                        title="แก้ไขคลิปนี้"
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
                       {clip.isCustom && (
                         <button
                           type="button"
