@@ -1,18 +1,9 @@
+import type { YouTubeRecitationClip } from '../types/models.ts';
+
+export type { YouTubeRecitationClip };
+
 export const CUSTOM_YT_CLIPS_STORAGE_KEY = 'np_custom_yt_clips';
 export const SEED_YT_CLIPS_CACHE_KEY = 'np_seed_yt_clips_cache';
-
-export interface YouTubeRecitationClip {
-  id: string;
-  reciter_name: string;
-  tag: string;
-  surah: number;
-  ayah_start: number;
-  ayah_end: number;
-  youtube_id: string;
-  start_sec?: number;
-  end_sec?: number;
-  ayah_timestamps?: Record<string, number>;
-}
 
 export interface YouTubeRecitationClipView extends YouTubeRecitationClip {
   isCustom: boolean;
@@ -135,6 +126,15 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     }
   }
 
+  const createdAt =
+    typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
+      ? obj.createdAt
+      : undefined;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt > 0
+      ? obj.updatedAt
+      : undefined;
+
   return {
     id: rawId || `yt_${Math.floor(surah)}_${ayahStart}_${ayahEnd}_${youtubeId}`,
     reciter_name: reciterName,
@@ -146,7 +146,17 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     ...(startSec !== undefined ? { start_sec: startSec } : {}),
     ...(endSec !== undefined ? { end_sec: endSec } : {}),
     ...(ayahTimestamps ? { ayah_timestamps: ayahTimestamps } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
   };
+}
+
+export function sortCustomYouTubeClips(
+  clips: YouTubeRecitationClip[]
+): YouTubeRecitationClip[] {
+  return [...clips].sort(
+    (a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
+  );
 }
 
 export function normalizeYouTubeClipList(raw: unknown): YouTubeRecitationClip[] {
@@ -186,7 +196,13 @@ export function addCustomYouTubeClip(clip: YouTubeRecitationClip): YouTubeRecita
   const existing = loadCustomYouTubeClips();
   const normalized = normalizeYouTubeClip(clip);
   if (!normalized) return existing;
-  const next = [normalized, ...existing.filter((c) => c.id !== normalized.id)];
+  const now = Date.now();
+  const stamped: YouTubeRecitationClip = {
+    ...normalized,
+    createdAt: normalized.createdAt ?? now,
+    updatedAt: normalized.updatedAt ?? now,
+  };
+  const next = sortCustomYouTubeClips([stamped, ...existing.filter((c) => c.id !== stamped.id)]);
   saveCustomYouTubeClips(next);
   return next;
 }

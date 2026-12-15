@@ -432,7 +432,7 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
   });
 
   try {
-    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 5);
+    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 6);
 
     // Legacy v1 config (no syncSchemaVersion) with non-zero lastPulledAt
     mockStorage.setItem(
@@ -454,8 +454,8 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
     assert.equal(migrated.lastPulledAt, 0);
     assert.equal(migrated.lastSyncedAt, 900000);
 
-    // v2, v3, and v4 configs also migrate to v5 by resetting lastPulledAt once
-    for (const oldVer of [2, 3, 4]) {
+    // v2, v3, v4, and v5 configs also migrate to v6 by resetting lastPulledAt once
+    for (const oldVer of [2, 3, 4, 5]) {
       mockStorage.setItem(
         STORAGE_KEYS.SYNC_CONFIG,
         JSON.stringify({

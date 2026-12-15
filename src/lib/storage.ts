@@ -24,9 +24,16 @@ import type {
   TafsirKey,
   TranslationKey,
   UserBackupPayload,
+  YouTubeRecitationClip,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
 import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
+import {
+  loadCustomYouTubeClips,
+  normalizeYouTubeClipList,
+  saveCustomYouTubeClips,
+  sortCustomYouTubeClips,
+} from './ytRecitations.ts';
 
 export const STORAGE_KEYS = {
   SETTINGS: 'noorpath:settings:v1',
@@ -1072,7 +1079,7 @@ function detectDefaultDeviceName(): string {
   return 'อุปกรณ์ของฉัน';
 }
 
-export const CURRENT_SYNC_SCHEMA_VERSION = 5;
+export const CURRENT_SYNC_SCHEMA_VERSION = 6;
 
 export function loadSyncConfig(): SyncConfig {
   const saved = readJson<Partial<SyncConfig>>(STORAGE_KEYS.SYNC_CONFIG, {});
@@ -1143,6 +1150,7 @@ export function exportUserData(): string {
     lastRead: loadLastRead(),
     bookmarks: loadBookmarks(),
     quranNotes: loadQuranNotes(),
+    customYtClips: loadCustomYouTubeClips(),
     hifzProgress: loadHifzProgress(),
     mushafPage: loadMushafPage(),
     readingLog: loadReadingLog(),
@@ -1177,6 +1185,9 @@ export function importUserData(rawJson: string): UserBackupPayload {
   const nextQuranNotes: QuranNote[] = Array.isArray(parsed.quranNotes)
     ? normalizeQuranNotes(parsed.quranNotes)
     : loadQuranNotes();
+  const nextCustomYtClips: YouTubeRecitationClip[] = Array.isArray(parsed.customYtClips)
+    ? sortCustomYouTubeClips(normalizeYouTubeClipList(parsed.customYtClips))
+    : loadCustomYouTubeClips();
   const nextHifz = normalizeHifzProgress(parsed.hifzProgress);
   const nextMushafPage: MushafPageState = parsed.mushafPage
     ? {
@@ -1208,6 +1219,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
   saveLastRead(nextLastRead);
   saveBookmarks(nextBookmarks);
   saveQuranNotes(nextQuranNotes);
+  saveCustomYouTubeClips(nextCustomYtClips);
   saveHifzProgress(nextHifz);
   saveMushafPage(nextMushafPage);
   saveReadingLog(nextReadingLog);
@@ -1224,6 +1236,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
     lastRead: nextLastRead,
     bookmarks: nextBookmarks,
     quranNotes: nextQuranNotes,
+    customYtClips: nextCustomYtClips,
     hifzProgress: nextHifz,
     mushafPage: nextMushafPage,
     readingLog: nextReadingLog,

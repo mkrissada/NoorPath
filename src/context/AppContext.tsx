@@ -31,6 +31,12 @@ import {
   sortQuranNotes,
 } from '../lib/quranNotes';
 import {
+  loadCustomYouTubeClips,
+  normalizeYouTubeClip,
+  saveCustomYouTubeClips,
+  sortCustomYouTubeClips,
+} from '../lib/ytRecitations';
+import {
   CURRENT_SYNC_SCHEMA_VERSION,
   exportUserData,
   getLocalDateKey,
@@ -92,6 +98,7 @@ import {
   makeReadAyahRecord,
   makeReadHadithRecord,
   makeSavingsGoalRecord,
+  makeYouTubeClipRecord,
   mergeRemoteRecords,
   pingSyncEndpoint,
   syncNow as runSyncNow,
@@ -121,6 +128,7 @@ import type {
   SyncConfig,
   SyncRecord,
   SyncStateSnapshot,
+  YouTubeRecitationClip,
 } from '../types/models';
 
 interface ReaderTarget {
@@ -209,6 +217,9 @@ interface AppContextValue {
     content: string;
   }) => QuranNote | null;
   removeQuranNote: (id: string) => void;
+  customYtClips: YouTubeRecitationClip[];
+  addCustomYtClip: (clip: YouTubeRecitationClip) => YouTubeRecitationClip | null;
+  removeCustomYtClip: (id: string) => void;
   hifzProgress: Record<string, HifzProgressEntry>;
   getHifzStatus: (key: string) => HifzStatus;
   setHifzStatus: (key: string, status: HifzStatus) => void;
@@ -298,6 +309,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mushafPage, setMushafPage] = useState<MushafPageState>(() => loadMushafPage());
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => loadBookmarks());
   const [quranNotes, setQuranNotes] = useState<QuranNote[]>(() => loadQuranNotes());
+  const [customYtClips, setCustomYtClips] = useState<YouTubeRecitationClip[]>(() =>
+    loadCustomYouTubeClips()
+  );
   const [hifzProgress, setHifzProgress] = useState<Record<string, HifzProgressEntry>>(() =>
     loadHifzProgress()
   );
@@ -352,6 +366,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     hifzProgress,
     bookmarks,
     quranNotes,
+    customYtClips,
     readingLog,
     athkarStats,
     awammEntries,
@@ -365,6 +380,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     hifzProgress,
     bookmarks,
     quranNotes,
+    customYtClips,
     readingLog,
     athkarStats,
     awammEntries,
@@ -586,6 +602,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
           if (mergedState.quranNotes) {
             setQuranNotes(mergedState.quranNotes);
             saveQuranNotes(mergedState.quranNotes);
+          }
+          if (mergedState.customYtClips) {
+            setCustomYtClips(mergedState.customYtClips);
+            saveCustomYouTubeClips(mergedState.customYtClips);
           }
           setReadingLog(mergedState.readingLog);
           saveReadingLog(mergedState.readingLog);
@@ -970,6 +990,50 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       });
       if (removed) {
         queueSync([makeQuranNoteRecord(id, null, devId, now)]);
+      }
+    },
+    [queueSync]
+  );
+
+  const addCustomYtClip = useCallback(
+    (clip: YouTubeRecitationClip): YouTubeRecitationClip | null => {
+      const normalized = normalizeYouTubeClip(clip);
+      if (!normalized) return null;
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const savedClip: YouTubeRecitationClip = {
+        ...normalized,
+        createdAt: normalized.createdAt ?? now,
+        updatedAt: now,
+      };
+      setCustomYtClips((prev) => {
+        const next = sortCustomYouTubeClips([
+          savedClip,
+          ...prev.filter((c) => c.id !== savedClip.id),
+        ]);
+        saveCustomYouTubeClips(next);
+        return next;
+      });
+      queueSync([makeYouTubeClipRecord(savedClip.id, savedClip, devId, now)]);
+      return savedClip;
+    },
+    [queueSync]
+  );
+
+  const removeCustomYtClip = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      let removed = false;
+      setCustomYtClips((prev) => {
+        if (!prev.some((c) => c.id === id)) return prev;
+        removed = true;
+        const next = prev.filter((c) => c.id !== id);
+        saveCustomYouTubeClips(next);
+        return next;
+      });
+      if (removed) {
+        queueSync([makeYouTubeClipRecord(id, null, devId, now)]);
       }
     },
     [queueSync]
@@ -1688,6 +1752,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       setLastRead(restored.lastRead);
       setBookmarks(restored.bookmarks);
       if (restored.quranNotes) setQuranNotes(restored.quranNotes);
+      if (restored.customYtClips) setCustomYtClips(restored.customYtClips);
       setHifzProgress(restored.hifzProgress);
       if (restored.mushafPage) setMushafPage(restored.mushafPage);
       if (restored.readingLog) setReadingLog(restored.readingLog);
@@ -1708,6 +1773,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         hifzProgress: restored.hifzProgress,
         bookmarks: restored.bookmarks,
         quranNotes: restored.quranNotes ?? loadQuranNotes(),
+        customYtClips: restored.customYtClips ?? loadCustomYouTubeClips(),
         readingLog: restored.readingLog ?? loadReadingLog(),
         athkarStats: nextAthkar,
         awammEntries: restored.awammLogs ?? loadAwammEntries(),
@@ -1778,6 +1844,9 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         getQuranNotesForAyah,
         saveQuranNote,
         removeQuranNote,
+        customYtClips,
+        addCustomYtClip,
+        removeCustomYtClip,
         hifzProgress,
         getHifzStatus,
         setHifzStatus,

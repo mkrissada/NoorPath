@@ -205,7 +205,7 @@ export function YouTubeClipsModal({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--accent-text)]">
                 <Youtube className="h-4 w-4" />
-                <span>เพิ่มคลิปด่วน (บันทึกลงเครื่องอัตโนมัติ)</span>
+                <span>เพิ่มคลิปด่วน (บันทึกและซิงก์ข้ามอุปกรณ์อัตโนมัติ)</span>
               </div>
               {extractedVideoId && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">

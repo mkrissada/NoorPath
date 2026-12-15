@@ -571,10 +571,26 @@ export interface SavingsGoal {
   updatedAt: number;
 }
 
+export interface YouTubeRecitationClip {
+  id: string;
+  reciter_name: string;
+  tag: string;
+  surah: number;
+  ayah_start: number;
+  ayah_end: number;
+  youtube_id: string;
+  start_sec?: number;
+  end_sec?: number;
+  ayah_timestamps?: Record<string, number>;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 export type SyncRecordType =
   | 'hifz'
   | 'bookmark'
   | 'quranNote'
+  | 'ytClip'
   | 'read'
   | 'readHadith'
   | 'daily'
@@ -609,6 +625,7 @@ export interface UserBackupPayload {
   lastRead: LastReadState;
   bookmarks: BookmarkItem[];
   quranNotes?: QuranNote[];
+  customYtClips?: YouTubeRecitationClip[];
   hifzProgress: Record<string, HifzProgressEntry>;
   mushafPage?: MushafPageState;
   readingLog?: ReadingLog;

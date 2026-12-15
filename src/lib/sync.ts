@@ -13,9 +13,11 @@ import type {
   SavingsGoal,
   SyncConfig,
   SyncRecord,
+  YouTubeRecitationClip,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
 import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
+import { normalizeYouTubeClip, sortCustomYouTubeClips } from './ytRecitations.ts';
 import {
   createEmptyAthkarStats,
   loadSyncOutbox,
@@ -33,6 +35,7 @@ export interface LocalSyncState {
   hifzProgress: Record<string, HifzProgressEntry>;
   bookmarks: BookmarkItem[];
   quranNotes?: QuranNote[];
+  customYtClips?: YouTubeRecitationClip[];
   readingLog: ReadingLog;
   athkarStats?: AthkarStatsState;
   awammEntries?: AwammEntry[];
@@ -306,6 +309,23 @@ export function makeQuranNoteRecord(
   };
 }
 
+export function makeYouTubeClipRecord(
+  clipId: string,
+  clip: YouTubeRecitationClip | null,
+  deviceId: string,
+  now = Date.now()
+): SyncRecord {
+  const updatedAt = clip ? clip.updatedAt ?? clip.createdAt ?? 1 : now;
+  return {
+    key: `ytClip:${clipId}`,
+    type: 'ytClip',
+    value: clip ? { ...clip, updatedAt } : null,
+    updatedAt,
+    deviceId,
+    deleted: !clip,
+  };
+}
+
 export function enqueueSyncRecords(records: SyncRecord[]): number {
   if (records.length === 0) return Object.keys(loadSyncOutbox()).length;
   const outbox = loadSyncOutbox();
@@ -408,6 +428,10 @@ export function buildInitialOutboxFromLocalState(
     records.push(makeQuranNoteRecord(note.id, note, deviceId));
   }
 
+  for (const clip of local.customYtClips ?? []) {
+    records.push(makeYouTubeClipRecord(clip.id, clip, deviceId));
+  }
+
   if (local.athkarStats) {
     for (const [dateKey, day] of Object.entries(local.athkarStats.daily ?? {})) {
       if (!day) continue;
@@ -485,6 +509,9 @@ function makeTombstoneRecord(
   }
   if (key.startsWith('quranNote:')) {
     return makeQuranNoteRecord(key.slice('quranNote:'.length), null, deviceId, ts);
+  }
+  if (key.startsWith('ytClip:')) {
+    return makeYouTubeClipRecord(key.slice('ytClip:'.length), null, deviceId, ts);
   }
   if (key.startsWith('awamm:')) {
     return makeAwammRecord(key.slice('awamm:'.length), null, deviceId, ts);
@@ -690,6 +717,10 @@ export function mergeRemoteRecords(
   const quranNoteMap = new Map<string, QuranNote>();
   for (const note of local.quranNotes ?? []) {
     quranNoteMap.set(note.id, note);
+  }
+  const ytClipMap = new Map<string, YouTubeRecitationClip>();
+  for (const clip of local.customYtClips ?? []) {
+    ytClipMap.set(clip.id, clip);
   }
   const nextTombstones: Record<string, number> = { ...local.tombstones };
 
@@ -1047,6 +1078,32 @@ export function mergeRemoteRecords(
           changed = true;
         }
       }
+    } else if (rec.key.startsWith('ytClip:')) {
+      const clipId = rec.key.slice('ytClip:'.length);
+      const existing = ytClipMap.get(clipId);
+      const localTs = Math.max(
+        existing ? existing.updatedAt ?? existing.createdAt ?? 1 : 0,
+        nextTombstones[rec.key] ?? 0
+      );
+      if (rec.updatedAt <= localTs) continue;
+
+      if (rec.deleted || !rawVal) {
+        if (existing) changed = true;
+        ytClipMap.delete(clipId);
+        nextTombstones[rec.key] = rec.updatedAt;
+      } else {
+        const val = rawVal as Record<string, unknown>;
+        const normalized = normalizeYouTubeClip({
+          ...val,
+          id: clipId,
+          updatedAt: rec.updatedAt,
+        });
+        if (normalized) {
+          delete nextTombstones[rec.key];
+          ytClipMap.set(clipId, normalized);
+          changed = true;
+        }
+      }
     }
   }
 
@@ -1054,6 +1111,7 @@ export function mergeRemoteRecords(
     (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
   );
   const nextQuranNotes = sortQuranNotes(Array.from(quranNoteMap.values()));
+  const nextCustomYtClips = sortCustomYouTubeClips(Array.from(ytClipMap.values()));
   const nextAwammEntries = sortAwammEntries(Array.from(awammMap.values()));
   const nextDonationEntries = sortDonationEntries(Array.from(donationMap.values()));
   const nextSavingsGoals =
@@ -1066,6 +1124,7 @@ export function mergeRemoteRecords(
       hifzProgress: nextHifz,
       bookmarks: nextBookmarks,
       quranNotes: nextQuranNotes,
+      customYtClips: nextCustomYtClips,
       readingLog: nextReading,
       ...(touchedAthkar ? { athkarStats: nextAthkar } : {}),
       awammEntries: nextAwammEntries,

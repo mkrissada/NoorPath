@@ -58,10 +58,7 @@ import { loadTajweedMode, saveTajweedMode } from '../../lib/tajweed';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import {
-  addCustomYouTubeClip,
-  deleteCustomYouTubeClip,
   getClipsForSurah,
-  loadCustomYouTubeClips,
   mergeYouTubeClips,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
@@ -154,6 +151,10 @@ export function MushafView() {
     getQuranNotesForAyah,
     saveQuranNote,
     removeQuranNote,
+    customYtClips,
+    addCustomYtClip,
+    removeCustomYtClip,
+    syncConfig,
     isAyahRead,
     markAyahsRead,
     markSurahRead,
@@ -240,9 +241,6 @@ export function MushafView() {
 
   // YouTube Emotional Recitation Manager & Focused Player state
   const [seedYtClips, setSeedYtClips] = useState<YouTubeRecitationClip[]>([]);
-  const [customYtClips, setCustomYtClips] = useState<YouTubeRecitationClip[]>(() =>
-    loadCustomYouTubeClips()
-  );
   const [ytModalOpen, setYtModalOpen] = useState(false);
   const [activeYtClip, setActiveYtClip] = useState<YouTubeRecitationClipView | null>(null);
   const [ytFocusMode, setYtFocusMode] = useState<MushafYouTubeFocusMode>('focused');
@@ -2275,13 +2273,15 @@ export function MushafView() {
         activeClipId={activeYtClip?.id ?? null}
         onSelectClip={handleSelectYtClip}
         onAddClip={(newClip) => {
-          const next = addCustomYouTubeClip(newClip);
-          setCustomYtClips(next);
-          showYtToast('บันทึกคลิป YouTube ใหม่ลงในเครื่องเรียบร้อยแล้ว');
+          addCustomYtClip(newClip);
+          showYtToast(
+            syncConfig.enabled
+              ? 'บันทึกคลิป YouTube ใหม่แล้ว และจะซิงก์ข้ามอุปกรณ์อัตโนมัติ'
+              : 'บันทึกคลิป YouTube ใหม่ลงในเครื่องเรียบร้อยแล้ว'
+          );
         }}
         onDeleteClip={(id) => {
-          const next = deleteCustomYouTubeClip(id);
-          setCustomYtClips(next);
+          removeCustomYtClip(id);
           if (activeYtClip?.id === id) {
             setActiveYtClip(null);
           }
