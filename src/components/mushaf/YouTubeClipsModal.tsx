@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  Clock,
   Film,
   Loader2,
   Pencil,
@@ -23,11 +24,13 @@ import {
   filterSurahsByQuery,
   formatSecondsToClipTime,
   hasClipPartialAyah,
+  normalizeRecitationTimeline,
   normalizeReciterName,
   parseAndValidateAyahRange,
   parseClipTimeToSeconds,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
+  type YouTubeRecitationCue,
 } from '../../lib/ytRecitations';
 import type { SurahMeta, SurahPayload } from '../../types/models';
 import { ModalDialog } from '../shared/ModalDialog';
@@ -97,6 +100,10 @@ export function YouTubeClipsModal({
   const [ayahEndInput, setAyahEndInput] = useState<string>('');
   const [startTimeInput, setStartTimeInput] = useState<string>('');
   const [endTimeInput, setEndTimeInput] = useState<string>('');
+  const [timelineExpanded, setTimelineExpanded] = useState(false);
+  const [timelineRows, setTimelineRows] = useState<
+    Array<{ timeInput: string; ayah: number }>
+  >([]);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Partial-ayah word slicing & trimmed Thai translation state
@@ -153,6 +160,23 @@ export function YouTubeClipsModal({
       setStartTimeInput(clip.start_sec !== undefined ? formatSecondsToClipTime(clip.start_sec) : '');
       setEndTimeInput(clip.end_sec !== undefined ? formatSecondsToClipTime(clip.end_sec) : '');
 
+      const sourceTimeline: YouTubeRecitationCue[] =
+        clip.recitation_timeline && clip.recitation_timeline.length > 0
+          ? clip.recitation_timeline
+          : clip.ayah_timestamps
+            ? Object.entries(clip.ayah_timestamps)
+                .map(([k, v]) => ({ ayah: Number(k), sec: Number(v) }))
+                .filter((c) => Number.isInteger(c.ayah) && Number.isFinite(c.sec) && c.sec >= 0)
+                .sort((a, b) => a.sec - b.sec)
+            : [];
+      setTimelineRows(
+        sourceTimeline.map((c) => ({
+          timeInput: formatSecondsToClipTime(c.sec),
+          ayah: c.ayah,
+        }))
+      );
+      setTimelineExpanded(sourceTimeline.length > 0);
+
       const hasPartial = hasClipPartialAyah(clip);
       setPartialAyahMode(hasPartial);
       setStartWord(clip.start_word ?? 0);
@@ -195,6 +219,8 @@ export function YouTubeClipsModal({
       setAyahEndInput('');
       setStartTimeInput('');
       setEndTimeInput('');
+      setTimelineRows([]);
+      setTimelineExpanded(false);
       resetPartialState();
       setFormError(null);
       setShowAddForm(true);
@@ -392,6 +418,8 @@ export function YouTubeClipsModal({
       setAyahEndInput('');
       setStartTimeInput('');
       setEndTimeInput('');
+      setTimelineRows([]);
+      setTimelineExpanded(false);
       resetPartialState();
       setFormError(null);
       setShowAddForm(true);
@@ -404,6 +432,8 @@ export function YouTubeClipsModal({
     setAyahEndInput('');
     setStartTimeInput('');
     setEndTimeInput('');
+    setTimelineRows([]);
+    setTimelineExpanded(false);
     resetPartialState();
     setFormError(null);
     setShowAddForm((v) => !v);
@@ -452,6 +482,24 @@ export function YouTubeClipsModal({
       return;
     }
 
+    const rawTimelineCues: YouTubeRecitationCue[] = [];
+    for (let idx = 0; idx < timelineRows.length; idx++) {
+      const row = timelineRows[idx];
+      if (!row.timeInput.trim()) continue;
+      const parsedRow = parseClipTimeToSeconds(row.timeInput);
+      if (!parsedRow.ok || parsedRow.seconds === undefined) {
+        setFormError(
+          `จังหวะอายะฮ์แถวที่ ${idx + 1}: ${
+            parsedRow.ok ? 'กรุณากรอกเวลา' : parsedRow.error
+          }`
+        );
+        return;
+      }
+      const clampedAyah = Math.max(a1, Math.min(a2, Math.floor(row.ayah)));
+      rawTimelineCues.push({ sec: parsedRow.seconds, ayah: clampedAyah });
+    }
+    const normalizedTimeline = normalizeRecitationTimeline(rawTimelineCues, a1, a2);
+
     let partialStartWord: number | undefined;
     let partialEndWord: number | undefined;
     let customTranslations: Record<string, string> | undefined;
@@ -498,6 +546,7 @@ export function YouTubeClipsModal({
       ...(partialStartWord !== undefined ? { start_word: partialStartWord } : {}),
       ...(partialEndWord !== undefined ? { end_word: partialEndWord } : {}),
       ...(customTranslations ? { custom_translations: customTranslations } : {}),
+      ...(normalizedTimeline ? { recitation_timeline: normalizedTimeline } : {}),
       ...(editingClip?.ayah_timestamps ? { ayah_timestamps: editingClip.ayah_timestamps } : {}),
       ...(editingClip?.createdAt ? { createdAt: editingClip.createdAt } : {}),
     };
@@ -513,6 +562,8 @@ export function YouTubeClipsModal({
     setAyahEndInput('');
     setStartTimeInput('');
     setEndTimeInput('');
+    setTimelineRows([]);
+    setTimelineExpanded(false);
     setSurahSearch('');
     setSurahDropdownOpen(false);
     resetPartialState();
@@ -1346,6 +1397,121 @@ export function YouTubeClipsModal({
               </p>
             </div>
 
+            {parsedRange.ok && (
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTimelineExpanded((v) => !v)}
+                    className="flex items-center gap-1.5 text-left text-xs font-semibold text-[var(--text-primary)]"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>
+                      จังหวะอายะฮ์ (Timeline — รองรับอ่านทวนซ้ำ)
+                      {timelineRows.length > 0 ? ` (${timelineRows.length} จุด)` : ''}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fallbackAyah =
+                        timelineRows.length > 0
+                          ? Math.min(
+                              parsedRange.ayahEnd,
+                              timelineRows[timelineRows.length - 1].ayah + 1
+                            )
+                          : parsedRange.ayahStart;
+                      const initialTime =
+                        timelineRows.length === 0 && startTimeInput.trim() !== ''
+                          ? startTimeInput.trim()
+                          : '';
+                      setTimelineRows((prev) => [
+                        ...prev,
+                        { timeInput: initialTime, ayah: fallbackAyah },
+                      ]);
+                      setTimelineExpanded(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>เพิ่มจุดเวลา</span>
+                  </button>
+                </div>
+
+                {timelineExpanded && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      ระบุเวลาที่เชคเริ่มอ่านหรือทวนซ้ำแต่ละอายะฮ์ (หรือใช้ปุ่ม{' '}
+                      <strong>ตั้งจังหวะ</strong> ขณะฟังคลิปจริงในหน้ามุศฮัฟ)
+                    </p>
+                    {timelineRows.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[var(--border-color)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                        ยังไม่มีจุดเวลา (ระบบจะแบ่งสัดส่วนเวลาตามความยาวอายะฮ์ให้อัตโนมัติ)
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {timelineRows.map((row, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={row.timeInput}
+                              onChange={(e) => {
+                                const val = e.target.value.replace(/[^\d:]/g, '');
+                                setTimelineRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, timeInput: val } : r))
+                                );
+                                setFormError(null);
+                              }}
+                              placeholder="00:01:15 หรือ 01:15"
+                              aria-label={`เวลาเริ่มจุดที่ ${idx + 1}`}
+                              className="min-h-[34px] w-32 sm:w-36 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <select
+                              value={Math.max(
+                                parsedRange.ayahStart,
+                                Math.min(parsedRange.ayahEnd, row.ayah)
+                              )}
+                              onChange={(e) => {
+                                const nextAyah = Number(e.target.value);
+                                setTimelineRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, ayah: nextAyah } : r))
+                                );
+                              }}
+                              aria-label={`อายะฮ์จุดที่ ${idx + 1}`}
+                              className="min-h-[34px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            >
+                              {Array.from(
+                                { length: parsedRange.ayahEnd - parsedRange.ayahStart + 1 },
+                                (_, i) => parsedRange.ayahStart + i
+                              ).map((num) => (
+                                <option key={num} value={num}>
+                                  อายะฮ์ที่ {num}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTimelineRows((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label={`ลบจุดเวลาที่ ${idx + 1}`}
+                              title="ลบจุดนี้"
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -1353,6 +1519,8 @@ export function YouTubeClipsModal({
                   setEditingClip(null);
                   setSurahSearch('');
                   setSurahDropdownOpen(false);
+                  setTimelineRows([]);
+                  setTimelineExpanded(false);
                   resetPartialState();
                   setShowAddForm(false);
                 }}

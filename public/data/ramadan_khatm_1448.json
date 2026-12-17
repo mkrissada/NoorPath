@@ -1,0 +1,56 @@
+{
+  "year_hijri": 1448,
+  "base_start_date": "2027-02-08",
+  "total_pages": 604,
+  "special_holidays": {
+    "2027-02-22": "ชดเชยมาฆบูชา"
+  },
+  "session_templates": {
+    "workday": [
+      { "id": "subh", "label": "ก่อน-หลังซุบฮ์ (จบก่อน 06:00 น.)", "pages": 10, "time": "05:15", "duration_minutes": 45 }
+    ],
+    "holiday_45": [
+      { "id": "subh", "label": "หลังซุบฮ์", "pages": 15, "time": "05:30", "duration_minutes": 45 },
+      { "id": "morning", "label": "ช่วงสาย", "pages": 10, "time": "09:30", "duration_minutes": 30 },
+      { "id": "afternoon", "label": "ช่วงบ่าย", "pages": 10, "time": "14:00", "duration_minutes": 30 },
+      { "id": "evening", "label": "ช่วงค่ำ", "pages": 10, "time": "20:30", "duration_minutes": 30 }
+    ],
+    "holiday_44": [
+      { "id": "subh", "label": "หลังซุบฮ์", "pages": 15, "time": "05:30", "duration_minutes": 45 },
+      { "id": "morning", "label": "ช่วงสาย", "pages": 10, "time": "09:30", "duration_minutes": 30 },
+      { "id": "afternoon", "label": "ช่วงบ่าย", "pages": 10, "time": "14:00", "duration_minutes": 30 },
+      { "id": "evening", "label": "ช่วงค่ำ", "pages": 9, "time": "20:30", "duration_minutes": 30 }
+    ]
+  },
+  "schedule": [
+    { "day": 1, "date": "2027-02-08", "type": "workday", "target": 10, "start": 1, "end": 10, "milestone": "" },
+    { "day": 2, "date": "2027-02-09", "type": "workday", "target": 10, "start": 11, "end": 20, "milestone": "" },
+    { "day": 3, "date": "2027-02-10", "type": "workday", "target": 10, "start": 21, "end": 30, "milestone": "จบญุซอ์ 1" },
+    { "day": 4, "date": "2027-02-11", "type": "workday", "target": 10, "start": 31, "end": 40, "milestone": "" },
+    { "day": 5, "date": "2027-02-12", "type": "workday", "target": 10, "start": 41, "end": 50, "milestone": "จบญุซอ์ 2" },
+    { "day": 6, "date": "2027-02-13", "type": "holiday", "target": 45, "start": 51, "end": 95, "milestone": "จบญุซอ์ 4" },
+    { "day": 7, "date": "2027-02-14", "type": "holiday", "target": 45, "start": 96, "end": 140, "milestone": "จบญุซอ์ 6" },
+    { "day": 8, "date": "2027-02-15", "type": "workday", "target": 10, "start": 141, "end": 150, "milestone": "จบญุซอ์ 7" },
+    { "day": 9, "date": "2027-02-16", "type": "workday", "target": 10, "start": 151, "end": 160, "milestone": "" },
+    { "day": 10, "date": "2027-02-17", "type": "workday", "target": 10, "start": 161, "end": 170, "milestone": "จบญุซอ์ 8" },
+    { "day": 11, "date": "2027-02-18", "type": "workday", "target": 10, "start": 171, "end": 180, "milestone": "" },
+    { "day": 12, "date": "2027-02-19", "type": "workday", "target": 10, "start": 181, "end": 190, "milestone": "จบญุซอ์ 9" },
+    { "day": 13, "date": "2027-02-20", "type": "holiday", "target": 45, "start": 191, "end": 235, "milestone": "จบญุซอ์ 11" },
+    { "day": 14, "date": "2027-02-21", "type": "holiday", "target": 45, "start": 236, "end": 280, "milestone": "จบญุซอ์ 13" },
+    { "day": 15, "date": "2027-02-22", "type": "special_holiday", "holiday_label": "ชดเชยมาฆบูชา", "target": 45, "start": 281, "end": 325, "milestone": "จบญุซอ์ 16" },
+    { "day": 16, "date": "2027-02-23", "type": "workday", "target": 10, "start": 326, "end": 335, "milestone": "" },
+    { "day": 17, "date": "2027-02-24", "type": "workday", "target": 10, "start": 336, "end": 345, "milestone": "จบญุซอ์ 17" },
+    { "day": 18, "date": "2027-02-25", "type": "workday", "target": 10, "start": 346, "end": 355, "milestone": "" },
+    { "day": 19, "date": "2027-02-26", "type": "workday", "target": 10, "start": 356, "end": 365, "milestone": "จบญุซอ์ 18" },
+    { "day": 20, "date": "2027-02-27", "type": "holiday", "target": 45, "start": 366, "end": 410, "milestone": "จบญุซอ์ 20" },
+    { "day": 21, "date": "2027-02-28", "type": "holiday", "target": 45, "start": 411, "end": 455, "milestone": "จบญุซอ์ 22" },
+    { "day": 22, "date": "2027-03-01", "type": "workday", "target": 10, "start": 456, "end": 465, "milestone": "จบญุซอ์ 23" },
+    { "day": 23, "date": "2027-03-02", "type": "workday", "target": 10, "start": 466, "end": 475, "milestone": "" },
+    { "day": 24, "date": "2027-03-03", "type": "workday", "target": 10, "start": 476, "end": 485, "milestone": "จบญุซอ์ 24" },
+    { "day": 25, "date": "2027-03-04", "type": "workday", "target": 10, "start": 486, "end": 495, "milestone": "" },
+    { "day": 26, "date": "2027-03-05", "type": "workday", "target": 10, "start": 496, "end": 505, "milestone": "จบญุซอ์ 25" },
+    { "day": 27, "date": "2027-03-06", "type": "holiday", "target": 45, "start": 506, "end": 550, "milestone": "จบญุซอ์ 27" },
+    { "day": 28, "date": "2027-03-07", "type": "holiday", "target": 44, "start": 551, "end": 594, "milestone": "จบญุซอ์ 29" },
+    { "day": 29, "date": "2027-03-08", "type": "workday", "target": 10, "start": 595, "end": 604, "milestone": "จบเล่ม (604 หน้า)" }
+  ]
+}

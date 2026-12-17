@@ -380,3 +380,125 @@ export function computePersonalStats(input: {
     perSurah,
   };
 }
+
+export interface ApplyQuranAyahsReadOptions {
+  deviceId: string;
+  now?: number;
+  dateKey?: string;
+  countReReads?: boolean;
+  repeatCount?: number;
+}
+
+export interface ApplyQuranAyahsReadResult {
+  next: ReadingLog;
+  changed: boolean;
+  addedDailyCount: number;
+  updatedAyahKeys: string[];
+  nextDeviceDailyCount: number;
+  dateKey: string;
+  now: number;
+}
+
+/**
+ * Dual-mode Quran reading tracker:
+ * 1) Daily totals (`dailyByDevice`) count activity for the calendar (re-reads on the
+ *    same day count when `countReReads` is true, such as YouTube clips / Azkar;
+ *    viewport scrolling deduplicates within the same day).
+ * 2) Unique Khatm round progress (`readAyahs` keyed by `surah:ayah`) remains strictly
+ *    deduplicated against `khatm.resetAt`.
+ */
+export function applyQuranAyahsReadToLog(
+  prev: ReadingLog,
+  ayahKeys: string[],
+  options: ApplyQuranAyahsReadOptions
+): ApplyQuranAyahsReadResult {
+  const uniqueKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const rawKey of ayahKeys) {
+    if (typeof rawKey !== 'string') continue;
+    const k = rawKey.trim();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    uniqueKeys.push(k);
+  }
+
+  const now = options.now ?? Date.now();
+  const dateKey = options.dateKey ?? getLocalDateKey(now);
+  const devId = options.deviceId;
+  const existingDeviceDaily = prev.dailyByDevice?.[dateKey]?.[devId] ?? 0;
+
+  if (uniqueKeys.length === 0) {
+    return {
+      next: prev,
+      changed: false,
+      addedDailyCount: 0,
+      updatedAyahKeys: [],
+      nextDeviceDailyCount: existingDeviceDaily,
+      dateKey,
+      now,
+    };
+  }
+
+  const resetAt = prev.khatm?.resetAt || 0;
+  const reps = Math.max(1, Math.floor(options.repeatCount ?? 1));
+  const countReReads = Boolean(options.countReReads);
+  const nextReadAyahs = { ...prev.readAyahs };
+  const updatedAyahKeys: string[] = [];
+  let dailyUnitsToAdd = 0;
+
+  if (countReReads) {
+    dailyUnitsToAdd = uniqueKeys.length * reps;
+    for (const k of uniqueKeys) {
+      const prevTs = nextReadAyahs[k] ?? 0;
+      const alreadyToday = prevTs > resetAt && getLocalDateKey(prevTs) === dateKey;
+      if (prevTs <= resetAt || !alreadyToday) {
+        nextReadAyahs[k] = now;
+        updatedAyahKeys.push(k);
+      }
+    }
+  } else {
+    for (const k of uniqueKeys) {
+      const prevTs = nextReadAyahs[k] ?? 0;
+      const alreadyToday = prevTs > resetAt && getLocalDateKey(prevTs) === dateKey;
+      if (prevTs <= resetAt || !alreadyToday) {
+        nextReadAyahs[k] = now;
+        updatedAyahKeys.push(k);
+        dailyUnitsToAdd += 1;
+      }
+    }
+  }
+
+  if (dailyUnitsToAdd === 0 && updatedAyahKeys.length === 0) {
+    return {
+      next: prev,
+      changed: false,
+      addedDailyCount: 0,
+      updatedAyahKeys: [],
+      nextDeviceDailyCount: existingDeviceDaily,
+      dateKey,
+      now,
+    };
+  }
+
+  const nextDailyByDevice = { ...prev.dailyByDevice };
+  const dayMap = { ...(nextDailyByDevice[dateKey] ?? {}) };
+  const nextDeviceDailyCount = (dayMap[devId] ?? 0) + dailyUnitsToAdd;
+  if (dailyUnitsToAdd > 0) {
+    dayMap[devId] = nextDeviceDailyCount;
+    nextDailyByDevice[dateKey] = dayMap;
+  }
+
+  return {
+    next: {
+      ...prev,
+      readAyahs: nextReadAyahs,
+      dailyByDevice: nextDailyByDevice,
+    },
+    changed: true,
+    addedDailyCount: dailyUnitsToAdd,
+    updatedAyahKeys,
+    nextDeviceDailyCount,
+    dateKey,
+    now,
+  };
+}

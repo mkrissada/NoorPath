@@ -22,6 +22,7 @@ import {
   applyBuiltInAwammSeed,
 } from '../lib/awammSeed';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
+import { RAMADAN_1448_TOTAL_PAGES } from '../lib/ramadanKhatm';
 import {
   ensureDefaultSavingsGoals,
   validateGoalContribution,
@@ -36,6 +37,7 @@ import {
   saveCustomYouTubeClips,
   sortCustomYouTubeClips,
 } from '../lib/ytRecitations';
+import { applyQuranAyahsReadToLog } from '../lib/stats';
 import {
   CURRENT_SYNC_SCHEMA_VERSION,
   exportUserData,
@@ -49,6 +51,7 @@ import {
   loadLastRead,
   loadMushafPage,
   loadQuranNotes,
+  loadRamadanKhatm,
   loadReadingLog,
   loadAthkarStats,
   loadSavingsGoals,
@@ -68,6 +71,7 @@ import {
   saveLastRead,
   saveMushafPage,
   saveQuranNotes,
+  saveRamadanKhatm,
   saveReadingLog,
   saveAthkarStats,
   saveSavingsGoals,
@@ -95,6 +99,7 @@ import {
   makeLastReadRecord,
   makeMushafPageRecord,
   makeQuranNoteRecord,
+  makeRamadanKhatmRecord,
   makeReadAyahRecord,
   makeReadHadithRecord,
   makeSavingsGoalRecord,
@@ -122,6 +127,7 @@ import type {
   MushafPageState,
   QuranNote,
   QuranViewMode,
+  RamadanKhatmState,
   ReadingLog,
   SavingsGoal,
   SurahMeta,
@@ -241,12 +247,19 @@ interface AppContextValue {
     dataset: AthkarDataset | null
   ) => void;
   isAyahRead: (surah: number, ayah: number) => boolean;
-  markAyahsRead: (ayahKeys: string[]) => void;
+  markAyahsRead: (
+    ayahKeys: string[],
+    options?: { countReReads?: boolean; repeatCount?: number }
+  ) => void;
   recordQuranAyahsReadFromAzkar: (ayahKeys: string[], repeatCount?: number) => void;
   markSurahRead: (surahNumber: number, ayahCount: number) => void;
   isHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => boolean;
   markHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
   completeKhatmAndReset: () => void;
+  ramadanKhatm: RamadanKhatmState;
+  updateRamadanKhatm: (updater: (prev: RamadanKhatmState) => RamadanKhatmState) => void;
+  jumpToRamadanKhatm: () => void;
+  syncRamadanRoundToGlobalKhatm: () => void;
   awammEntries: AwammEntry[];
   saveAwammEntry: (
     input: Omit<AwammEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
@@ -322,6 +335,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadHifzProgress()
   );
   const [readingLog, setReadingLog] = useState<ReadingLog>(() => loadReadingLog());
+  const [ramadanKhatm, setRamadanKhatm] = useState<RamadanKhatmState>(() => loadRamadanKhatm());
   const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
   const [athkarStats, setAthkarStats] = useState<AthkarStatsState>(() => {
     const loaded = loadAthkarStats();
@@ -367,6 +381,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   quranNotesRef.current = quranNotes;
   const athkarStatsRef = useRef(athkarStats);
   athkarStatsRef.current = athkarStats;
+  const ramadanKhatmRef = useRef(ramadanKhatm);
+  ramadanKhatmRef.current = ramadanKhatm;
 
   const localStateRef = useRef<LocalSyncState>({
     hifzProgress,
@@ -380,6 +396,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     savingsGoals,
     lastRead,
     mushafPage,
+    ramadanKhatm,
     tombstones: loadSyncTombstones(),
   });
   localStateRef.current = {
@@ -394,6 +411,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     savingsGoals,
     lastRead,
     mushafPage,
+    ramadanKhatm,
     tombstones: loadSyncTombstones(),
   };
 
@@ -636,6 +654,11 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
           saveLastRead(mergedState.lastRead);
           setMushafPage(mergedState.mushafPage);
           saveMushafPage(mergedState.mushafPage);
+          if (mergedState.ramadanKhatm) {
+            ramadanKhatmRef.current = mergedState.ramadanKhatm;
+            setRamadanKhatm(mergedState.ramadanKhatm);
+            saveRamadanKhatm(mergedState.ramadanKhatm);
+          }
         }
 
         const pendingCount = Object.keys(loadSyncOutbox()).length;
@@ -1126,7 +1149,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
   );
 
   const markAyahsRead = useCallback(
-    (ayahKeys: string[]) => {
+    (
+      ayahKeys: string[],
+      options?: { countReReads?: boolean; repeatCount?: number }
+    ) => {
       if (ayahKeys.length === 0) return;
       const now = Date.now();
       const devId = syncConfigRef.current.deviceId;
@@ -1134,34 +1160,27 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       const emitted: SyncRecord[] = [];
 
       setReadingLog((prev) => {
-        const resetAt = prev.khatm?.resetAt || 0;
-        let newCount = 0;
-        const nextReadAyahs = { ...prev.readAyahs };
+        emitted.length = 0;
+        const result = applyQuranAyahsReadToLog(prev, ayahKeys, {
+          deviceId: devId,
+          now,
+          dateKey,
+          countReReads: options?.countReReads,
+          repeatCount: options?.repeatCount,
+        });
+        if (!result.changed) return prev;
 
-        for (const k of ayahKeys) {
-          if ((nextReadAyahs[k] ?? 0) <= resetAt) {
-            nextReadAyahs[k] = now;
-            newCount++;
-            emitted.push(makeReadAyahRecord(k, now, devId));
-          }
+        for (const k of result.updatedAyahKeys) {
+          emitted.push(makeReadAyahRecord(k, now, devId));
+        }
+        if (result.addedDailyCount > 0) {
+          emitted.push(
+            makeDailyRecord(dateKey, devId, result.nextDeviceDailyCount, now)
+          );
         }
 
-        if (newCount === 0) return prev;
-
-        const nextDailyByDevice = { ...prev.dailyByDevice };
-        const dayMap = { ...(nextDailyByDevice[dateKey] ?? {}) };
-        const nextDeviceCount = (dayMap[devId] ?? 0) + newCount;
-        dayMap[devId] = nextDeviceCount;
-        nextDailyByDevice[dateKey] = dayMap;
-        emitted.push(makeDailyRecord(dateKey, devId, nextDeviceCount, now));
-
-        const next: ReadingLog = {
-          ...prev,
-          readAyahs: nextReadAyahs,
-          dailyByDevice: nextDailyByDevice,
-        };
-        saveReadingLog(next);
-        return next;
+        saveReadingLog(result.next);
+        return result.next;
       });
 
       if (emitted.length > 0) queueSync(emitted);
@@ -1171,44 +1190,9 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
 
   const recordQuranAyahsReadFromAzkar = useCallback(
     (ayahKeys: string[], repeatCount = 1) => {
-      if (ayahKeys.length === 0) return;
-      const now = Date.now();
-      const devId = syncConfigRef.current.deviceId;
-      const dateKey = getLocalDateKey(now);
-      const reps = Math.max(1, Math.floor(repeatCount));
-      const addedDailyCount = ayahKeys.length * reps;
-      const emitted: SyncRecord[] = [];
-
-      setReadingLog((prev) => {
-        const resetAt = prev.khatm?.resetAt || 0;
-        const nextReadAyahs = { ...prev.readAyahs };
-
-        for (const k of ayahKeys) {
-          if ((nextReadAyahs[k] ?? 0) <= resetAt) {
-            nextReadAyahs[k] = now;
-            emitted.push(makeReadAyahRecord(k, now, devId));
-          }
-        }
-
-        const nextDailyByDevice = { ...prev.dailyByDevice };
-        const dayMap = { ...(nextDailyByDevice[dateKey] ?? {}) };
-        const nextDeviceCount = (dayMap[devId] ?? 0) + addedDailyCount;
-        dayMap[devId] = nextDeviceCount;
-        nextDailyByDevice[dateKey] = dayMap;
-        emitted.push(makeDailyRecord(dateKey, devId, nextDeviceCount, now));
-
-        const next: ReadingLog = {
-          ...prev,
-          readAyahs: nextReadAyahs,
-          dailyByDevice: nextDailyByDevice,
-        };
-        saveReadingLog(next);
-        return next;
-      });
-
-      if (emitted.length > 0) queueSync(emitted);
+      markAyahsRead(ayahKeys, { countReReads: true, repeatCount });
     },
-    [queueSync]
+    [markAyahsRead]
   );
 
   const recordAthkarTap = useCallback(
@@ -1374,6 +1358,65 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     });
 
     if (record) queueSync([record]);
+  }, [queueSync]);
+
+  const updateRamadanKhatm = useCallback(
+    (updater: (prev: RamadanKhatmState) => RamadanKhatmState) => {
+      const now = Date.now();
+      const devId = syncConfigRef.current.deviceId;
+      const prev = ramadanKhatmRef.current;
+      const rawNext = updater(prev);
+      const next: RamadanKhatmState = {
+        ...rawNext,
+        updatedAt: Math.max(now, rawNext.updatedAt || 0),
+      };
+      ramadanKhatmRef.current = next;
+      setRamadanKhatm(next);
+      saveRamadanKhatm(next);
+      localStateRef.current = { ...localStateRef.current, ramadanKhatm: next };
+      queueSync([makeRamadanKhatmRecord(next, devId)]);
+    },
+    [queueSync]
+  );
+
+  const syncRamadanRoundToGlobalKhatm = useCallback(() => {
+    const now = Date.now();
+    const devId = syncConfigRef.current.deviceId;
+    const prevRamadan = ramadanKhatmRef.current;
+    const completedRounds = Math.floor(prevRamadan.totalPagesRead / RAMADAN_1448_TOTAL_PAGES);
+    const pendingRounds = Math.max(0, completedRounds - prevRamadan.khatmSyncedRounds);
+    if (pendingRounds <= 0) return;
+
+    let khatmRecord: SyncRecord | null = null;
+    setReadingLog((prev) => {
+      const nextKhatm = {
+        count: (prev.khatm?.count ?? 0) + pendingRounds,
+        completedAt: [
+          ...(prev.khatm?.completedAt ?? []),
+          ...Array.from({ length: pendingRounds }, () => now),
+        ],
+        resetAt: prev.khatm?.resetAt ?? 0,
+        updatedAt: now,
+      };
+      const next: ReadingLog = { ...prev, khatm: nextKhatm };
+      saveReadingLog(next);
+      khatmRecord = makeKhatmRecord(nextKhatm, devId);
+      return next;
+    });
+
+    const nextRamadan: RamadanKhatmState = {
+      ...prevRamadan,
+      khatmSyncedRounds: completedRounds,
+      updatedAt: now,
+    };
+    ramadanKhatmRef.current = nextRamadan;
+    setRamadanKhatm(nextRamadan);
+    saveRamadanKhatm(nextRamadan);
+    localStateRef.current = { ...localStateRef.current, ramadanKhatm: nextRamadan };
+
+    const syncBatch: SyncRecord[] = [makeRamadanKhatmRecord(nextRamadan, devId)];
+    if (khatmRecord) syncBatch.push(khatmRecord);
+    queueSync(syncBatch);
   }, [queueSync]);
 
   const saveAwammEntry = useCallback(
@@ -1668,6 +1711,11 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
     [setActiveTab]
   );
 
+  const jumpToRamadanKhatm = useCallback(() => {
+    setQuranViewMode('ramadan');
+    setActiveTab('reader');
+  }, [setActiveTab]);
+
   const jumpToMushaf = useCallback(
     (target: { page?: number; surah?: number; ayah?: number; ytClipId?: string }) => {
       let resolvedPage = target.page;
@@ -1775,6 +1823,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
       if (restored.awammLogs) setAwammEntries(restored.awammLogs);
       if (restored.donationLogs) setDonationEntries(restored.donationLogs);
       if (restored.savingsGoals) setSavingsGoals(restored.savingsGoals);
+      if (restored.ramadanKhatm) {
+        ramadanKhatmRef.current = restored.ramadanKhatm;
+        setRamadanKhatm(restored.ramadanKhatm);
+      }
 
       const snapshot: LocalSyncState = {
         hifzProgress: restored.hifzProgress,
@@ -1788,6 +1840,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         savingsGoals: restored.savingsGoals ?? loadSavingsGoals(),
         lastRead: restored.lastRead,
         mushafPage: restored.mushafPage ?? loadMushafPage(),
+        ramadanKhatm: restored.ramadanKhatm ?? loadRamadanKhatm(),
         tombstones: loadSyncTombstones(),
       };
       const records = buildInitialOutboxFromLocalState(
@@ -1869,6 +1922,10 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         isHadithRead,
         markHadithRead,
         completeKhatmAndReset,
+        ramadanKhatm,
+        updateRamadanKhatm,
+        jumpToRamadanKhatm,
+        syncRamadanRoundToGlobalKhatm,
         awammEntries,
         saveAwammEntry,
         removeAwammEntry,

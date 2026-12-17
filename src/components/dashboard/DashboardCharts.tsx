@@ -11,6 +11,7 @@ import { useMemo, useState } from 'react';
 import type { AwammDashboardStats } from '../../lib/awammStats';
 import { formatDurationTh } from '../../lib/awammStats';
 import {
+  buildDayActivityDetail,
   buildMonthlyActivityCalendar,
   formatThaiDateFull,
   parseYearMonth,
@@ -22,10 +23,14 @@ import type { JuzStatRow } from '../../lib/stats';
 import { getLocalDateKey } from '../../lib/storage';
 import type {
   AppTab,
+  AthkarDataset,
   AthkarStatsState,
   AwammEntry,
+  HadithItem,
   ReadingLog,
+  SurahMeta,
 } from '../../types/models';
+import { DayActivityDetailModal } from './DayActivityDetailModal';
 
 export function ProgressRing({
   percent,
@@ -159,17 +164,32 @@ export function ActivityCalendarCard({
   readingLog,
   athkarStats,
   awammEntries,
+  surahsIndex = [],
+  athkarDataset = null,
+  nawawiItems = [],
   onJumpTab,
+  onJumpToReader,
+  onJumpToMushaf,
+  onJumpToAthkar,
+  onJumpToHadith,
 }: {
   readingLog: ReadingLog;
   athkarStats: AthkarStatsState;
   awammEntries: AwammEntry[];
+  surahsIndex?: SurahMeta[];
+  athkarDataset?: AthkarDataset | null;
+  nawawiItems?: HadithItem[];
   onJumpTab: (tab: AppTab) => void;
+  onJumpToReader?: (surah: number, ayah?: number) => void;
+  onJumpToMushaf?: (target: { surah?: number; ayah?: number; page?: number }) => void;
+  onJumpToAthkar?: (categoryId: string) => void;
+  onJumpToHadith?: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
 }) {
   const todayKey = getLocalDateKey();
   const currentYM = useMemo(() => parseYearMonth(todayKey), [todayKey]);
   const [viewYM, setViewYM] = useState(currentYM);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
+  const [detailModalDateKey, setDetailModalDateKey] = useState<string | null>(null);
 
   const calendar = useMemo(
     () =>
@@ -196,6 +216,38 @@ export function ActivityCalendarCard({
 
   const isViewingCurrentMonth =
     viewYM.year === currentYM.year && viewYM.month === currentYM.month;
+
+  const modalDayDetail = useMemo(() => {
+    if (!detailModalDateKey) return null;
+    return buildDayActivityDetail({
+      dateKey: detailModalDateKey,
+      readingLog,
+      athkarStats,
+      awammEntries,
+      surahsIndex,
+      athkarDataset,
+      nawawiItems,
+      todayKey,
+    });
+  }, [
+    detailModalDateKey,
+    readingLog,
+    athkarStats,
+    awammEntries,
+    surahsIndex,
+    athkarDataset,
+    nawawiItems,
+    todayKey,
+  ]);
+
+  const handleSelectDetailDateKey = (nextDateKey: string) => {
+    const ym = parseYearMonth(nextDateKey);
+    if (ym.year !== viewYM.year || ym.month !== viewYM.month) {
+      setViewYM(ym);
+    }
+    setSelectedDateKey(nextDateKey);
+    setDetailModalDateKey(nextDateKey);
+  };
 
   const handleShiftMonth = (delta: number) => {
     const next = shiftYearMonth(viewYM.year, viewYM.month, delta);
@@ -335,6 +387,7 @@ export function ActivityCalendarCard({
                     setViewYM(ym);
                   }
                   setSelectedDateKey(cell.dateKey);
+                  setDetailModalDateKey(cell.dateKey);
                 }}
                 className={`relative flex min-h-[46px] sm:min-h-[54px] flex-col items-center justify-between overflow-hidden rounded-xl border p-1.5 transition-all ${
                   !cell.inMonth ? 'opacity-35' : ''
@@ -438,7 +491,18 @@ export function ActivityCalendarCard({
 
       {/* Selected Day Visual Breakdown */}
       {selectedCell && (
-        <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setDetailModalDateKey(selectedCell.dateKey)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setDetailModalDateKey(selectedCell.dateKey);
+            }
+          }}
+          className="cursor-pointer rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-2.5 transition-colors hover:border-[var(--accent)]"
+        >
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-[var(--text-primary)]">
@@ -489,7 +553,17 @@ export function ActivityCalendarCard({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setDetailModalDateKey(selectedCell.dateKey)}
+              className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--accent-text)] hover:opacity-90"
+            >
+              ดูรายละเอียด
+            </button>
             <button
               type="button"
               onClick={() => onJumpTab('reader')}
@@ -514,6 +588,18 @@ export function ActivityCalendarCard({
           </div>
         </div>
       )}
+
+      <DayActivityDetailModal
+        open={detailModalDateKey !== null}
+        detail={modalDayDetail}
+        onClose={() => setDetailModalDateKey(null)}
+        onSelectDateKey={handleSelectDetailDateKey}
+        onJumpTab={onJumpTab}
+        onJumpToReader={onJumpToReader}
+        onJumpToMushaf={onJumpToMushaf}
+        onJumpToAthkar={onJumpToAthkar}
+        onJumpToHadith={onJumpToHadith}
+      />
     </section>
   );
 }

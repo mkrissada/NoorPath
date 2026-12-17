@@ -66,6 +66,7 @@ import {
   StackedRatioBar,
 } from './DashboardCharts';
 import { DashboardGlobalSearch } from './DashboardGlobalSearch';
+import { RamadanKhatmMiniCard } from '../quran/RamadanKhatmMiniCard';
 
 type DashboardSegment = 'overview' | 'quran' | 'hadith' | 'athkar' | 'awamm' | 'articles';
 
@@ -560,6 +561,9 @@ export function DashboardView() {
       {/* ================= OVERVIEW SEGMENT ================= */}
       {segment === 'overview' && (
         <div className="space-y-5">
+          {/* Ramadan 1448 Khatm Tracker Compact Strip */}
+          <RamadanKhatmMiniCard />
+
           {/* Top Bookmarks Visual Strip + Donations 50/50 Row */}
           <div className="grid gap-4 md:grid-cols-2">
             {/* Bookmarks Visual Card */}
@@ -905,7 +909,14 @@ export function DashboardView() {
             readingLog={readingLog}
             athkarStats={athkarStatsState}
             awammEntries={awammEntries}
+            surahsIndex={surahsIndex}
+            athkarDataset={athkarDataset}
+            nawawiItems={nawawiItems}
             onJumpTab={setActiveTab}
+            onJumpToReader={(surah, ayah) => jumpToReader(surah, ayah)}
+            onJumpToMushaf={(target) => jumpToMushaf(target)}
+            onJumpToAthkar={handleJumpToAthkarCategory}
+            onJumpToHadith={(collection, id) => jumpToHadith(collection, id)}
           />
 
           {/* Row 3: Visual Charts Grid */}

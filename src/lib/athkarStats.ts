@@ -20,6 +20,66 @@ import {
 import { getAthkarCanonicalKey } from './athkarGroups.ts';
 
 export const ATHKAR_STATS_STORAGE_KEY = STORAGE_KEYS.ATHKAR_STATS;
+export const ATHKAR_DAILY_COUNTS_STORAGE_KEY = 'noorpath:athkar-counts';
+
+function getBrowserLocalStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try {
+    return typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadDailyAthkarCounts(
+  todayKey = getLocalDateKey(),
+  storage: Pick<Storage, 'getItem'> | null = getBrowserLocalStorage()
+): Record<string, number> {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(ATHKAR_DAILY_COUNTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as {
+      dateKey?: unknown;
+      counts?: Record<string, unknown>;
+    };
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.dateKey !== todayKey ||
+      !parsed.counts ||
+      typeof parsed.counts !== 'object'
+    ) {
+      return {};
+    }
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed.counts)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveDailyAthkarCounts(
+  counts: Record<string, number>,
+  todayKey = getLocalDateKey(),
+  storage: Pick<Storage, 'setItem'> | null = getBrowserLocalStorage()
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(
+      ATHKAR_DAILY_COUNTS_STORAGE_KEY,
+      JSON.stringify({ dateKey: todayKey, counts })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export {
   createEmptyAthkarStats,

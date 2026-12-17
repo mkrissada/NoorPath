@@ -56,11 +56,19 @@ import {
   isQcfPageFontLoaded,
   isQcfV4PageFontLoaded,
 } from '../../lib/qcfFontLoader';
+import {
+  applyMushafPageToRamadan,
+  buildRamadanSchedule,
+  detectMushafSyncIntent,
+  type MushafSyncIntent,
+} from '../../lib/ramadanKhatm';
+import { getLocalDateKey } from '../../lib/storage';
 import { loadTajweedMode, saveTajweedMode } from '../../lib/tajweed';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import {
   buildClipAyahNumbers,
+  computeAyahWordWeights,
   getClipsForSurah,
   getClipAyahWordBounds,
   groupClipAyahsIntoTranslationChunks,
@@ -68,8 +76,10 @@ import {
   mergeYouTubeClips,
   parseAndValidateAyahRange,
   splitTextByHighlight,
+  upsertTimelineCue,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
+  type YouTubeRecitationCue,
 } from '../../lib/ytRecitations';
 import {
   TAFSIR_NOT_AVAILABLE_TH,
@@ -90,6 +100,7 @@ import type {
 } from '../../types/models';
 import { QuranHeaderBar } from '../quran/QuranHeaderBar';
 import { QuranNoteModal } from '../quran/QuranNoteModal';
+import { ModalDialog } from '../shared/ModalDialog';
 import { ReciterSelector } from '../shared/ReciterSelector';
 import { SurahAyahJumpCard } from '../shared/SurahAyahJumpCard';
 import { TafsirBlocksView } from '../tafsir/TafsirBlocksView';
@@ -170,6 +181,8 @@ export function MushafView() {
     jumpToReader,
     jumpToHifz,
     jumpToTafsir,
+    ramadanKhatm,
+    updateRamadanKhatm,
   } = useApp();
 
   const {
@@ -258,12 +271,18 @@ export function MushafView() {
   const [ytActiveAyah, setYtActiveAyah] = useState<number>(1);
   const [showYtClipTranslation, setShowYtClipTranslation] = useState(false);
   const [showFullPartialAyah, setShowFullPartialAyah] = useState(false);
+  const [ytSyncMode, setYtSyncMode] = useState(false);
+  const [ytSyncDraft, setYtSyncDraft] = useState<YouTubeRecitationCue[]>([]);
+  const ytGetCurrentTimeRef = useRef<() => number>(() => 0);
   const [editingYtClip, setEditingYtClip] = useState<YouTubeRecitationClipView | null>(null);
   const [pendingYtClipId, setPendingYtClipId] = useState<string | null>(
     () => mushafTarget?.ytClipId ?? null
   );
   const [ytToast, setYtToast] = useState<string | null>(null);
   const ytToastTimerRef = useRef<number | null>(null);
+  const [ramadanSyncModalIntent, setRamadanSyncModalIntent] = useState<MushafSyncIntent | null>(
+    null
+  );
 
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
   const sectionRefs = useRef<Map<number, HTMLElement>>(new Map());
@@ -417,6 +436,15 @@ export function MushafView() {
       (a) => a.number >= activeYtClip.ayah_start && a.number <= activeYtClip.ayah_end
     );
   }, [isYtClipForCurrentSurah, activeYtClip, surahData]);
+
+  const ytAyahWeights = useMemo(() => {
+    if (!activeYtClip || ytClipAyahs.length === 0) return undefined;
+    return computeAyahWordWeights(
+      ytClipAyahs,
+      activeYtClip.ayah_start,
+      activeYtClip.ayah_end
+    );
+  }, [activeYtClip, ytClipAyahs]);
 
   const isInterleavedYtTranslation = Boolean(
     isYtClipForCurrentSurah &&
@@ -668,6 +696,34 @@ export function MushafView() {
     return surahData.ayahs.every((a) => isAyahRead(surahData.number, a.number));
   }, [surahData, isAyahRead]);
 
+  const ramadanSchedule = useMemo(
+    () =>
+      buildRamadanSchedule({
+        offsetDays: ramadanKhatm.offsetDays,
+        ramadanDays: ramadanKhatm.ramadanDays,
+        customHolidays: ramadanKhatm.customHolidays,
+        juzIndex,
+      }),
+    [ramadanKhatm.offsetDays, ramadanKhatm.ramadanDays, ramadanKhatm.customHolidays, juzIndex]
+  );
+
+  const handleSavePageToRamadan = useCallback(() => {
+    const intent = detectMushafSyncIntent(ramadanKhatm, currentVisiblePage);
+    if (intent.kind === 'same') {
+      showYtToast(`แผนรอมฎอนบันทึกไว้ที่หน้า ${currentVisiblePage} อยู่แล้ว`);
+      return;
+    }
+    if (intent.kind === 'advance_current_round') {
+      const todayKey = getLocalDateKey();
+      updateRamadanKhatm((prev) =>
+        applyMushafPageToRamadan(prev, currentVisiblePage, 'current_round', todayKey, ramadanSchedule)
+      );
+      showYtToast(`🌙 บันทึกแผนรอมฎอนถึงหน้า ${currentVisiblePage} แล้ว`);
+      return;
+    }
+    setRamadanSyncModalIntent(intent);
+  }, [ramadanKhatm, currentVisiblePage, updateRamadanKhatm, ramadanSchedule]);
+
   const surahAyahLookup = useMemo(
     () => parseSurahAyahQuery(surahSearch, surahsIndex),
     [surahSearch, surahsIndex]
@@ -704,6 +760,8 @@ export function MushafView() {
       setActiveYtClip(clip);
       setYtFocusMode('focused');
       setShowFullPartialAyah(false);
+      setYtSyncMode(false);
+      setYtSyncDraft([]);
       setYtActiveAyah(clip.ayah_start);
       if (clip.surah !== selectedSurah) {
         selectSurah(clip.surah, clip.ayah_start);
@@ -737,7 +795,85 @@ export function MushafView() {
     setActiveYtClip(null);
     setShowYtClipTranslation(false);
     setShowFullPartialAyah(false);
+    setYtSyncMode(false);
+    setYtSyncDraft([]);
   }, []);
+
+  const handleToggleYtSyncMode = useCallback(() => {
+    if (!activeYtClip) return;
+    setYtSyncMode((prev) => {
+      const next = !prev;
+      if (next) {
+        if (activeYtClip.recitation_timeline && activeYtClip.recitation_timeline.length > 0) {
+          setYtSyncDraft(activeYtClip.recitation_timeline);
+        } else if (activeYtClip.ayah_timestamps) {
+          const fromAnchors: YouTubeRecitationCue[] = Object.entries(
+            activeYtClip.ayah_timestamps
+          )
+            .map(([k, v]) => ({ ayah: Number(k), sec: Number(v) }))
+            .filter(
+              (c) =>
+                Number.isInteger(c.ayah) &&
+                Number.isFinite(c.sec) &&
+                c.sec >= 0
+            )
+            .sort((a, b) => a.sec - b.sec);
+          setYtSyncDraft(fromAnchors);
+        } else {
+          setYtSyncDraft([]);
+        }
+      }
+      return next;
+    });
+  }, [activeYtClip]);
+
+  const handleCaptureSyncAyah = useCallback(
+    (ayahNum: number, explicitSec?: number) => {
+      const rawSec = explicitSec ?? ytGetCurrentTimeRef.current();
+      const safeSec = Math.max(0, Math.round(rawSec * 10) / 10);
+      setYtSyncDraft((prev) => upsertTimelineCue(prev, safeSec, ayahNum));
+      setYtActiveAyah(ayahNum);
+      const mins = Math.floor(safeSec / 60);
+      const secs = Math.floor(safeSec % 60);
+      showYtToast(
+        `จับจังหวะ อายะฮ์ ${ayahNum} (${mins}:${String(secs).padStart(2, '0')})`
+      );
+    },
+    [showYtToast]
+  );
+
+  const handleSaveYtSyncTimeline = useCallback(() => {
+    if (!activeYtClip) return;
+    const updatedClip: YouTubeRecitationClip = {
+      id: activeYtClip.id,
+      reciter_name: activeYtClip.reciter_name,
+      tag: activeYtClip.tag,
+      surah: activeYtClip.surah,
+      ayah_start: activeYtClip.ayah_start,
+      ayah_end: activeYtClip.ayah_end,
+      youtube_id: activeYtClip.youtube_id,
+      ...(activeYtClip.start_sec !== undefined ? { start_sec: activeYtClip.start_sec } : {}),
+      ...(activeYtClip.end_sec !== undefined ? { end_sec: activeYtClip.end_sec } : {}),
+      ...(activeYtClip.start_word !== undefined ? { start_word: activeYtClip.start_word } : {}),
+      ...(activeYtClip.end_word !== undefined ? { end_word: activeYtClip.end_word } : {}),
+      ...(activeYtClip.custom_translations
+        ? { custom_translations: activeYtClip.custom_translations }
+        : {}),
+      ...(ytSyncDraft.length > 0 ? { recitation_timeline: ytSyncDraft } : {}),
+      ...(activeYtClip.createdAt ? { createdAt: activeYtClip.createdAt } : {}),
+    };
+    const saved = addCustomYtClip(updatedClip);
+    setActiveYtClip({
+      ...(saved ?? updatedClip),
+      isCustom: true,
+    });
+    setYtSyncMode(false);
+    showYtToast(
+      ytSyncDraft.length > 0
+        ? `บันทึกจังหวะ ${ytSyncDraft.length} จุดเรียบร้อยแล้ว`
+        : 'ล้างจังหวะกำหนดเองแล้ว'
+    );
+  }, [activeYtClip, ytSyncDraft, addCustomYtClip, showYtToast]);
 
   const handleOpenActiveYtClipInReader = useCallback(() => {
     if (!activeYtClip) return;
@@ -809,6 +945,16 @@ export function MushafView() {
   const handleSelectAyah = useCallback(
     (ayah: AyahData) => {
       if (!surahData) return;
+      if (
+        ytSyncMode &&
+        isYtClipForCurrentSurah &&
+        activeYtClip &&
+        ayah.number >= activeYtClip.ayah_start &&
+        ayah.number <= activeYtClip.ayah_end
+      ) {
+        handleCaptureSyncAyah(ayah.number);
+        return;
+      }
       const meta = surahsByNum.get(surahData.number) ?? surahData.metadata;
       const ctx: SelectedAyahContext = {
         surah: surahData.number,
@@ -848,7 +994,17 @@ export function MushafView() {
       setBookmarkRangeError(null);
       setShowBriefThai(false);
     },
-    [surahData, surahsByNum, bookmarkPanelOpen, selectedAyah, updateLastRead]
+    [
+      surahData,
+      surahsByNum,
+      bookmarkPanelOpen,
+      selectedAyah,
+      updateLastRead,
+      ytSyncMode,
+      isYtClipForCurrentSurah,
+      activeYtClip,
+      handleCaptureSyncAyah,
+    ]
   );
 
   const handleBookmarkRangeEndInputChange = (raw: string) => {
@@ -1250,6 +1406,7 @@ export function MushafView() {
           setSurahPickerOpen((v) => !v);
         }}
         onSelectDashboard={() => setQuranViewMode('dashboard')}
+        onSelectRamadan={() => setQuranViewMode('ramadan')}
         onSelectReader={handleSwitchToReader}
         onSelectMushaf={() => undefined}
         onOpenSettings={() => {
@@ -1749,6 +1906,18 @@ export function MushafView() {
                   type="button"
                   onClick={() => {
                     setGearOpen(false);
+                    handleSavePageToRamadan();
+                  }}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 px-3 font-semibold text-[var(--text-primary)] hover:border-[var(--gold)]"
+                >
+                  <Moon className="h-4 w-4 text-[var(--gold)]" />
+                  <span>บันทึกรอมฎอน (หน้า {currentVisiblePage})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGearOpen(false);
                     toggleFullscreen();
                   }}
                   className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border px-3 font-semibold transition-colors ${
@@ -1802,6 +1971,15 @@ export function MushafView() {
                     <span className="rounded-lg bg-[var(--bg-subtle)] px-2 py-0.5 font-medium tabular-nums">
                       หน้า {currentVisiblePage} • ญุซอ์ {currentJuzInView}
                     </span>
+                    <button
+                      type="button"
+                      onClick={handleSavePageToRamadan}
+                      title="บันทึกหน้านี้ลงแผนคอตัมรอมฎอน 1448"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--gold)]/45 bg-[var(--gold-soft)]/70 px-2.5 py-0.5 font-semibold text-[var(--text-primary)] hover:border-[var(--gold)]"
+                    >
+                      <Moon className="h-3 w-3 text-[var(--gold)]" />
+                      <span>บันทึกรอมฎอน</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setYtModalOpen(true)}
@@ -1881,6 +2059,11 @@ export function MushafView() {
                     <div className="truncate text-[11px] text-[var(--text-secondary)]">
                       {activeYtClip.reciter_name}
                     </div>
+                    {ytSyncMode && (
+                      <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                        โหมดตั้งจังหวะ: กดเล่นคลิปแล้วแตะที่อายะฮ์ในมุศฮัฟตามเสียงเชค (รองรับการอ่านทวนซ้ำ)
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <button
@@ -2845,6 +3028,17 @@ export function MushafView() {
           activeAyah={ytActiveAyah}
           focusMode={ytFocusMode}
           showTranslation={showYtClipTranslation}
+          ayahWeights={ytAyahWeights}
+          syncMode={ytSyncMode}
+          syncDraft={ytSyncDraft}
+          getCurrentTimeRef={ytGetCurrentTimeRef}
+          onToggleSyncMode={handleToggleYtSyncMode}
+          onCaptureSyncAyah={handleCaptureSyncAyah}
+          onRemoveSyncCue={(idx) =>
+            setYtSyncDraft((prev) => prev.filter((_, i) => i !== idx))
+          }
+          onClearSyncDraft={() => setYtSyncDraft([])}
+          onSaveSyncTimeline={handleSaveYtSyncTimeline}
           onToggleFocusMode={() =>
             setYtFocusMode((m) => (m === 'focused' ? 'highlight-full' : 'focused'))
           }
@@ -2852,7 +3046,7 @@ export function MushafView() {
           onOpenReader={handleOpenActiveYtClipInReader}
           onEditClip={handleEditActiveYtClip}
           onActiveAyahChange={handleYtActiveAyahChange}
-          onMarkAyahsRead={markAyahsRead}
+          onMarkAyahsRead={(keys) => markAyahsRead(keys, { countReReads: true })}
           onToast={showYtToast}
           onClose={handleExitYtClip}
         />
@@ -2867,6 +3061,84 @@ export function MushafView() {
           {ytToast}
         </div>
       )}
+
+      <ModalDialog
+        open={ramadanSyncModalIntent !== null}
+        onClose={() => setRamadanSyncModalIntent(null)}
+        title="บันทึกหน้านี้ลงแผนรอมฎอน"
+        subtitle={
+          ramadanSyncModalIntent
+            ? `หน้าปัจจุบันในมุศฮัฟคือ หน้า ${ramadanSyncModalIntent.page} (น้อยกว่ายอดเดิมในรอบนี้)`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+      >
+        {ramadanSyncModalIntent && (
+          <div className="space-y-3 text-xs sm:text-sm">
+            <p className="text-[var(--text-secondary)]">
+              เลือกความหมายที่ต้องการบันทึก เพื่อไม่ให้ยอดรอบที่ผ่านมาสูญหาย:
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const todayKey = getLocalDateKey();
+                  updateRamadanKhatm((prev) =>
+                    applyMushafPageToRamadan(
+                      prev,
+                      ramadanSyncModalIntent.page,
+                      'next_round',
+                      todayKey,
+                      ramadanSchedule
+                    )
+                  );
+                  setRamadanSyncModalIntent(null);
+                  showYtToast(
+                    `🏆 บันทึกขึ้นรอบที่ ${ramadanSyncModalIntent.currentRounds + 2} (หน้า ${ramadanSyncModalIntent.page}) แล้ว`
+                  );
+                }}
+                className="flex w-full items-center justify-between rounded-xl border border-[var(--gold)]/50 bg-[var(--gold-soft)]/70 px-3.5 py-2.5 text-left font-bold text-[var(--text-primary)] hover:opacity-90"
+              >
+                <span>
+                  ขึ้นรอบที่ {ramadanSyncModalIntent.currentRounds + 2} (อ่านต่อจากรอบก่อน)
+                </span>
+                <span className="text-xs tabular-nums">
+                  รวม {ramadanSyncModalIntent.nextRoundTotal.toLocaleString()} หน้า
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const todayKey = getLocalDateKey();
+                  updateRamadanKhatm((prev) =>
+                    applyMushafPageToRamadan(
+                      prev,
+                      ramadanSyncModalIntent.page,
+                      'current_round',
+                      todayKey,
+                      ramadanSchedule
+                    )
+                  );
+                  setRamadanSyncModalIntent(null);
+                  showYtToast(
+                    `🌙 อัปเดตรอบที่ ${ramadanSyncModalIntent.currentRounds + 1} เป็นหน้า ${ramadanSyncModalIntent.page} แล้ว`
+                  );
+                }}
+                className="flex w-full items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-left font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+              >
+                <span>
+                  แก้ไขยอดในรอบที่ {ramadanSyncModalIntent.currentRounds + 1} เป็นหน้า{' '}
+                  {ramadanSyncModalIntent.page}
+                </span>
+                <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                  รวม {ramadanSyncModalIntent.currentRoundTotal.toLocaleString()} หน้า
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
     </div>
   );
 }

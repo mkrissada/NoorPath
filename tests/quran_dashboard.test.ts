@@ -238,3 +238,28 @@ test('sortQuranBookmarks sorts by surah/ayah order by default and by recent when
     ['b-112-1', 'b-2-1', 'b-2-255']
   );
 });
+
+test('QuranDashboardView includes QuranDashboardSearch and AppShell omits top-left Back button', () => {
+  const quranDashboardSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/quran/QuranDashboardView.tsx'),
+    'utf-8'
+  );
+  const quranSearchSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/quran/QuranDashboardSearch.tsx'),
+    'utf-8'
+  );
+  const appShellSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/layout/AppShell.tsx'),
+    'utf-8'
+  );
+
+  assert.match(quranDashboardSrc, /<QuranDashboardSearch/);
+  assert.match(quranSearchSrc, /parseSurahAyahQuery/);
+  assert.match(quranSearchSrc, /filterSurahsByQuery/);
+  assert.match(quranSearchSrc, /runGlobalAppSearch/);
+  assert.match(quranSearchSrc, /SurahAyahJumpCard/);
+
+  assert.equal(appShellSrc.includes('showBackButton'), false);
+  assert.equal(appShellSrc.includes('handleGoBack'), false);
+  assert.equal(appShellSrc.includes('>Back<'), false);
+});

@@ -17,6 +17,7 @@ import type {
   LastReadState,
   MushafPageState,
   QuranNote,
+  RamadanKhatmState,
   ReadingLog,
   SavingsGoal,
   SyncConfig,
@@ -27,6 +28,10 @@ import type {
   YouTubeRecitationClip,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
+import {
+  createDefaultRamadanKhatmState,
+  normalizeRamadanKhatmState,
+} from './ramadanKhatm.ts';
 import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
 import {
   loadCustomYouTubeClips,
@@ -49,6 +54,7 @@ export const STORAGE_KEYS = {
   DONATION_LOGS: 'noorpath:donationLogs:v1',
   SAVINGS_GOALS: 'noorpath:savingsGoals:v1',
   CUSTOM_SURAH_NAMES: 'noorpath:customSurahNamesTh:v1',
+  RAMADAN_KHATM: 'noorpath:ramadanKhatm:v1',
   SYNC_CONFIG: 'noorpath:sync:config:v1',
   SYNC_OUTBOX: 'noorpath:sync:outbox:v1',
   SYNC_TOMBSTONES: 'noorpath:sync:tombstones:v1',
@@ -214,6 +220,19 @@ export function loadCustomSurahNames(): Record<string, string> {
 
 export function saveCustomSurahNames(map: Record<string, string>): void {
   writeJson(STORAGE_KEYS.CUSTOM_SURAH_NAMES, normalizeCustomSurahNames(map));
+}
+
+export function normalizeRamadanKhatm(raw: unknown): RamadanKhatmState {
+  return normalizeRamadanKhatmState(raw);
+}
+
+export function loadRamadanKhatm(): RamadanKhatmState {
+  const saved = readJson<unknown>(STORAGE_KEYS.RAMADAN_KHATM, null);
+  return saved ? normalizeRamadanKhatmState(saved) : createDefaultRamadanKhatmState();
+}
+
+export function saveRamadanKhatm(state: RamadanKhatmState): void {
+  writeJson(STORAGE_KEYS.RAMADAN_KHATM, normalizeRamadanKhatmState(state));
 }
 
 export function loadLastRead(): LastReadState {
@@ -1079,7 +1098,7 @@ function detectDefaultDeviceName(): string {
   return 'อุปกรณ์ของฉัน';
 }
 
-export const CURRENT_SYNC_SCHEMA_VERSION = 6;
+export const CURRENT_SYNC_SCHEMA_VERSION = 7;
 
 export function loadSyncConfig(): SyncConfig {
   const saved = readJson<Partial<SyncConfig>>(STORAGE_KEYS.SYNC_CONFIG, {});
@@ -1159,6 +1178,7 @@ export function exportUserData(): string {
     donationLogs: loadDonationEntries(),
     savingsGoals: loadSavingsGoals(),
     customSurahNamesTh: loadCustomSurahNames(),
+    ramadanKhatm: loadRamadanKhatm(),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -1214,6 +1234,10 @@ export function importUserData(rawJson: string): UserBackupPayload {
     parsed.customSurahNamesTh && typeof parsed.customSurahNamesTh === 'object'
       ? normalizeCustomSurahNames(parsed.customSurahNamesTh)
       : loadCustomSurahNames();
+  const nextRamadanKhatm: RamadanKhatmState =
+    parsed.ramadanKhatm && typeof parsed.ramadanKhatm === 'object'
+      ? normalizeRamadanKhatmState(parsed.ramadanKhatm)
+      : loadRamadanKhatm();
 
   saveSettings(nextSettings);
   saveLastRead(nextLastRead);
@@ -1228,6 +1252,7 @@ export function importUserData(rawJson: string): UserBackupPayload {
   saveDonationEntries(nextDonationLogs);
   saveSavingsGoals(nextSavingsGoals);
   saveCustomSurahNames(nextCustomSurahNames);
+  saveRamadanKhatm(nextRamadanKhatm);
 
   return {
     version: 2,
@@ -1245,5 +1270,6 @@ export function importUserData(rawJson: string): UserBackupPayload {
     donationLogs: nextDonationLogs,
     savingsGoals: nextSavingsGoals,
     customSurahNamesTh: nextCustomSurahNames,
+    ramadanKhatm: nextRamadanKhatm,
   };
 }

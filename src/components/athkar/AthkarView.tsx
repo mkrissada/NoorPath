@@ -22,7 +22,10 @@ import {
   computeAthkarDashboardStats,
   expandQuranRefs,
   getEffectiveAthkarMemoryStatus,
+  loadDailyAthkarCounts,
+  saveDailyAthkarCounts,
 } from '../../lib/athkarStats';
+import { getLocalDateKey } from '../../lib/storage';
 import { getAthkarDataset, getMushafQcfPages } from '../../lib/dataLoader';
 import {
   ensureQcfPageFont,
@@ -40,7 +43,6 @@ import type {
 import { WordMasker } from '../shared/WordMasker';
 
 const PREFS_KEY = 'noorpath:athkar-prefs';
-const COUNTS_KEY = 'noorpath:athkar-counts';
 
 interface AthkarPrefs {
   selectedCategoryId: string;
@@ -86,17 +88,6 @@ function loadPrefs(): AthkarPrefs {
     return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
   } catch {
     return DEFAULT_PREFS;
-  }
-}
-
-function loadCounts(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(COUNTS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
   }
 }
 
@@ -146,7 +137,10 @@ export function AthkarView() {
   const [error, setError] = useState<string | null>(null);
 
   const [prefs, setPrefs] = useState<AthkarPrefs>(loadPrefs);
-  const [counts, setCounts] = useState<Record<string, number>>(loadCounts);
+  const [activeDateKey, setActiveDateKey] = useState<string>(() => getLocalDateKey());
+  const [counts, setCounts] = useState<Record<string, number>>(() =>
+    loadDailyAthkarCounts(getLocalDateKey())
+  );
   const [revealedFullCards, setRevealedFullCards] = useState<Record<string, boolean>>({});
   const [expandedPairs, setExpandedPairs] = useState<Record<string, boolean>>({});
   const didBackfillHifzRef = useRef(false);
@@ -191,12 +185,33 @@ export function AthkarView() {
   }, [prefs]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(COUNTS_KEY, JSON.stringify(counts));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [counts]);
+    saveDailyAthkarCounts(counts, activeDateKey);
+  }, [counts, activeDateKey]);
+
+  // Automatically reset all Athkar counters when a new local calendar day begins
+  useEffect(() => {
+    const checkDayRollover = () => {
+      const nextDateKey = getLocalDateKey();
+      if (nextDateKey !== activeDateKey) {
+        setActiveDateKey(nextDateKey);
+        setCounts({});
+      }
+    };
+
+    checkDayRollover();
+    const handleVisibility = () => {
+      if (!document.hidden) checkDayRollover();
+    };
+    window.addEventListener('focus', checkDayRollover);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const timer = window.setInterval(checkDayRollover, 60_000);
+
+    return () => {
+      window.removeEventListener('focus', checkDayRollover);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(timer);
+    };
+  }, [activeDateKey]);
 
   const categories = dataset?.categories ?? [];
 
@@ -459,7 +474,7 @@ export function AthkarView() {
               type="button"
               onClick={() => handleResetCategory(activeCategory)}
               className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:scale-[0.98]"
-              title="รีเซ็ตตัวนับทั้งหมดในหมวดนี้"
+              title="รีเซ็ตตัวนับทั้งหมดในหมวดนี้ (ระบบรีเซ็ตอัตโนมัติทุกวัน)"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>รีเซ็ตหมวดนี้</span>
@@ -471,7 +486,7 @@ export function AthkarView() {
         <div className="mt-3">
           <div className="mb-1 flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span>
-              ความคืบหน้า: {completedCount} จาก {totalCount} บท
+              ความคืบหน้า: {completedCount} จาก {totalCount} บท • รีเซ็ตอัตโนมัติทุกวัน
             </span>
             <span className="font-semibold tabular-nums text-[var(--accent-text)]">
               {progressPct}%

@@ -9,6 +9,7 @@ import type {
   LastReadState,
   MushafPageState,
   QuranNote,
+  RamadanKhatmState,
   ReadingLog,
   SavingsGoal,
   SyncConfig,
@@ -16,6 +17,7 @@ import type {
   YouTubeRecitationClip,
 } from '../types/models.ts';
 import { ensureDefaultSavingsGoals } from './donationStats.ts';
+import { normalizeRamadanKhatmState } from './ramadanKhatm.ts';
 import { normalizeQuranNotes, sortQuranNotes } from './quranNotes.ts';
 import { normalizeYouTubeClip, sortCustomYouTubeClips } from './ytRecitations.ts';
 import {
@@ -43,6 +45,7 @@ export interface LocalSyncState {
   savingsGoals?: SavingsGoal[];
   lastRead: LastReadState;
   mushafPage: MushafPageState;
+  ramadanKhatm?: RamadanKhatmState;
   tombstones: Record<string, number>;
 }
 
@@ -241,6 +244,20 @@ export function makeKhatmRecord(khatm: KhatmHistory, deviceId: string): SyncReco
   };
 }
 
+export function makeRamadanKhatmRecord(
+  ramadanKhatm: RamadanKhatmState,
+  deviceId: string
+): SyncRecord {
+  return {
+    key: 'singleton:ramadanKhatm:1448',
+    type: 'singleton',
+    value: ramadanKhatm,
+    updatedAt: ramadanKhatm.updatedAt,
+    deviceId,
+    deleted: false,
+  };
+}
+
 export function makeAwammRecord(
   entryId: string,
   entry: AwammEntry | null,
@@ -410,6 +427,9 @@ export function buildInitialOutboxFromLocalState(
     local.readingLog.khatm.resetAt > 0
   ) {
     records.push(makeKhatmRecord(local.readingLog.khatm, deviceId));
+  }
+  if (local.ramadanKhatm && local.ramadanKhatm.updatedAt > 0) {
+    records.push(makeRamadanKhatmRecord(local.ramadanKhatm, deviceId));
   }
 
   for (const entry of local.awammEntries ?? []) {
@@ -702,6 +722,7 @@ export function mergeRemoteRecords(
   let touchedAthkar = Boolean(local.athkarStats);
   let nextLastRead: LastReadState = { ...local.lastRead };
   let nextMushafPage: MushafPageState = { ...local.mushafPage };
+  let nextRamadanKhatm: RamadanKhatmState | undefined = local.ramadanKhatm;
   const awammMap = new Map<string, AwammEntry>();
   for (const entry of local.awammEntries ?? []) {
     awammMap.set(entry.id, entry);
@@ -981,6 +1002,17 @@ export function mergeRemoteRecords(
         };
         changed = true;
       }
+    } else if (rec.key === 'singleton:ramadanKhatm:1448') {
+      if (rec.deleted || !rawVal) continue;
+      const val = rawVal as Partial<RamadanKhatmState>;
+      const remoteTs = typeof val.updatedAt === 'number' ? val.updatedAt : rec.updatedAt;
+      if (remoteTs > (nextRamadanKhatm?.updatedAt ?? 0)) {
+        nextRamadanKhatm = normalizeRamadanKhatmState({
+          ...val,
+          updatedAt: remoteTs,
+        });
+        changed = true;
+      }
     } else if (rec.key.startsWith('awamm:')) {
       const entryId = rec.key.slice('awamm:'.length);
       const existing = awammMap.get(entryId);
@@ -1132,6 +1164,7 @@ export function mergeRemoteRecords(
       savingsGoals: nextSavingsGoals,
       lastRead: nextLastRead,
       mushafPage: nextMushafPage,
+      ...(nextRamadanKhatm ? { ramadanKhatm: nextRamadanKhatm } : {}),
       tombstones: nextTombstones,
     },
     changed,

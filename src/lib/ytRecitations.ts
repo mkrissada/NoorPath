@@ -1,6 +1,6 @@
-import type { YouTubeRecitationClip } from '../types/models.ts';
+import type { YouTubeRecitationClip, YouTubeRecitationCue } from '../types/models.ts';
 
-export type { YouTubeRecitationClip };
+export type { YouTubeRecitationClip, YouTubeRecitationCue };
 
 export const CUSTOM_YT_CLIPS_STORAGE_KEY = 'np_custom_yt_clips';
 export const SEED_YT_CLIPS_CACHE_KEY = 'np_seed_yt_clips_cache';
@@ -146,6 +146,12 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     }
   }
 
+  const recitationTimeline = normalizeRecitationTimeline(
+    obj.recitation_timeline,
+    ayahStart,
+    ayahEnd
+  );
+
   const rawStartWord =
     typeof obj.start_word === 'number' && Number.isFinite(obj.start_word) && obj.start_word >= 0
       ? Math.floor(obj.start_word)
@@ -207,6 +213,7 @@ export function normalizeYouTubeClip(raw: unknown): YouTubeRecitationClip | null
     ...(startSec !== undefined ? { start_sec: startSec } : {}),
     ...(endSec !== undefined ? { end_sec: endSec } : {}),
     ...(ayahTimestamps ? { ayah_timestamps: ayahTimestamps } : {}),
+    ...(recitationTimeline ? { recitation_timeline: recitationTimeline } : {}),
     ...(startWord !== undefined ? { start_word: startWord } : {}),
     ...(endWord !== undefined ? { end_word: endWord } : {}),
     ...(customTranslations ? { custom_translations: customTranslations } : {}),
@@ -328,6 +335,71 @@ export function buildClipAyahNumbers(
   return out;
 }
 
+export function normalizeRecitationTimeline(
+  raw: unknown,
+  ayahStart: number,
+  ayahEnd: number
+): YouTubeRecitationCue[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const low = Math.max(1, Math.floor(ayahStart));
+  const high = Math.max(low, Math.floor(ayahEnd));
+
+  const valid: YouTubeRecitationCue[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const secRaw = Number(rec.sec);
+    const ayahRaw = Number(rec.ayah);
+    if (!Number.isFinite(secRaw) || secRaw < 0) continue;
+    if (!Number.isInteger(ayahRaw) || ayahRaw < low || ayahRaw > high) continue;
+    valid.push({
+      sec: Math.round(secRaw * 10) / 10,
+      ayah: ayahRaw,
+    });
+  }
+
+  if (valid.length === 0) return undefined;
+
+  // Sort ascending by sec, deduplicating identical seconds (keep latest entry)
+  const dedupedBySec = new Map<number, YouTubeRecitationCue>();
+  for (const cue of valid) {
+    dedupedBySec.set(cue.sec, cue);
+  }
+  return Array.from(dedupedBySec.values()).sort((a, b) => a.sec - b.sec);
+}
+
+export function upsertTimelineCue(
+  timeline: YouTubeRecitationCue[],
+  sec: number,
+  ayah: number
+): YouTubeRecitationCue[] {
+  const safeSec = Math.max(0, Math.round(sec * 10) / 10);
+  const safeAyah = Math.max(1, Math.floor(ayah));
+  const filtered = timeline.filter((c) => Math.abs(c.sec - safeSec) >= 0.3);
+  filtered.push({ sec: safeSec, ayah: safeAyah });
+  filtered.sort((a, b) => a.sec - b.sec);
+  return filtered;
+}
+
+export function computeAyahWordWeights(
+  ayahs: Array<{ number: number; arabic: string }>,
+  ayahStart: number,
+  ayahEnd: number
+): Record<number, number> {
+  const low = Math.max(1, Math.floor(ayahStart));
+  const high = Math.max(low, Math.floor(ayahEnd));
+  const weights: Record<number, number> = {};
+  for (const a of ayahs) {
+    if (a.number < low || a.number > high) continue;
+    const stripped = a.arabic
+      .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    weights[a.number] = Math.max(8, stripped.length);
+  }
+  return weights;
+}
+
 export interface ResolvedClipPlaybackProgress {
   activeAyah: number;
   completedAyahs: number[];
@@ -336,13 +408,19 @@ export interface ResolvedClipPlaybackProgress {
 
 /**
  * Determine currently recited ayah and passed ayahs at `currentSec`.
- * Uses `ayah_timestamps` (interpolating intermediate ayahs between sparse anchors)
- * or falls back to dividing `(end_sec || durationSec) - start_sec` evenly.
+ * Priority:
+ * 1) `recitation_timeline` sequence (`{ sec, ayah }` supporting repeats/rewinds)
+ * 2) `ayah_timestamps` sparse anchor interpolation
+ * 3) Proportional pacing weighted by `ayahWeights` (or uniform if omitted)
  */
 export function resolveActiveAyahFromTime(
-  clip: Pick<YouTubeRecitationClip, 'ayah_start' | 'ayah_end' | 'start_sec' | 'end_sec' | 'ayah_timestamps'>,
+  clip: Pick<
+    YouTubeRecitationClip,
+    'ayah_start' | 'ayah_end' | 'start_sec' | 'end_sec' | 'ayah_timestamps' | 'recitation_timeline'
+  >,
   currentSec: number,
-  durationSec: number
+  durationSec: number,
+  ayahWeights?: Record<number, number>
 ): ResolvedClipPlaybackProgress {
   const low = Math.max(1, Math.floor(clip.ayah_start));
   const high = Math.max(low, Math.floor(clip.ayah_end));
@@ -363,7 +441,31 @@ export function resolveActiveAyahFromTime(
     };
   }
 
-  // Build sorted anchor points (ayah -> sec) within [low, high]
+  // Priority 1: Explicit sequence timeline (supports repeated & rewound ayahs)
+  const timelineCues = normalizeRecitationTimeline(clip.recitation_timeline, low, high);
+  if (timelineCues && timelineCues.length > 0) {
+    let activeIdx = 0;
+    for (let i = 0; i < timelineCues.length; i++) {
+      if (currentSec + 0.15 >= timelineCues[i].sec) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+    const activeAyah = timelineCues[activeIdx].ayah;
+    const completedSet = new Set<number>();
+    for (let i = 0; i < activeIdx; i++) {
+      const a = timelineCues[i].ayah;
+      if (a !== activeAyah) completedSet.add(a);
+    }
+    return {
+      activeAyah,
+      completedAyahs: Array.from(completedSet).sort((x, y) => x - y),
+      reachedEnd: false,
+    };
+  }
+
+  // Priority 2: Build sorted anchor points (ayah -> sec) within [low, high]
   const anchorPairs: Array<{ ayah: number; sec: number }> = [];
   if (clip.ayah_timestamps) {
     for (const [k, v] of Object.entries(clip.ayah_timestamps)) {
@@ -402,9 +504,29 @@ export function resolveActiveAyahFromTime(
     }
   } else {
     const totalSpan = Math.max(1, effectiveEnd - startSec);
-    const perAyah = totalSpan / count;
-    for (let i = 0; i < count; i++) {
-      ayahStartTimes.set(low + i, startSec + i * perAyah);
+    let totalWeight = 0;
+    if (ayahWeights) {
+      for (let a = low; a <= high; a++) {
+        const w = ayahWeights[a];
+        if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+          totalWeight += w;
+        }
+      }
+    }
+
+    if (ayahWeights && totalWeight > 0) {
+      let cursor = startSec;
+      for (let a = low; a <= high; a++) {
+        ayahStartTimes.set(a, cursor);
+        const w = ayahWeights[a];
+        const validW = typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : totalWeight / count;
+        cursor += (totalSpan * validW) / totalWeight;
+      }
+    } else {
+      const perAyah = totalSpan / count;
+      for (let i = 0; i < count; i++) {
+        ayahStartTimes.set(low + i, startSec + i * perAyah);
+      }
     }
   }
 

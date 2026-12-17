@@ -690,6 +690,7 @@ export function ReaderView() {
           setSidebarOpen((v) => !v);
         }}
         onSelectDashboard={() => setQuranViewMode('dashboard')}
+        onSelectRamadan={() => setQuranViewMode('ramadan')}
         onSelectReader={() => undefined}
         onSelectMushaf={() =>
           jumpToMushaf({ surah: selectedSurah, ayah: getVisibleAyahNumber() })

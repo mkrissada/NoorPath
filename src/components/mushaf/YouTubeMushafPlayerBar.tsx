@@ -1,28 +1,35 @@
 import {
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Eye,
   Focus,
   Languages,
   Pause,
   Pencil,
   Play,
+  Repeat,
   RotateCcw,
+  Save,
+  SkipBack,
+  SkipForward,
+  Trash2,
   WifiOff,
   X,
   Youtube,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   loadYouTubeIframeApi,
   type YTPlayer,
   YTPlayerState,
 } from '../../lib/youtubeIframeApi';
 import {
-  buildClipAyahKeys,
   resolveActiveAyahFromTime,
   type YouTubeRecitationClipView,
+  type YouTubeRecitationCue,
 } from '../../lib/ytRecitations';
 
 export type MushafYouTubeFocusMode = 'focused' | 'highlight-full';
@@ -33,6 +40,15 @@ interface YouTubeMushafPlayerBarProps {
   activeAyah: number;
   focusMode: MushafYouTubeFocusMode;
   showTranslation?: boolean;
+  ayahWeights?: Record<number, number>;
+  syncMode?: boolean;
+  syncDraft?: YouTubeRecitationCue[];
+  getCurrentTimeRef?: React.MutableRefObject<() => number>;
+  onToggleSyncMode?: () => void;
+  onCaptureSyncAyah?: (ayahNumber: number, sec: number) => void;
+  onRemoveSyncCue?: (index: number) => void;
+  onClearSyncDraft?: () => void;
+  onSaveSyncTimeline?: () => void;
   onToggleFocusMode: () => void;
   onToggleTranslation?: () => void;
   onOpenReader?: () => void;
@@ -56,6 +72,15 @@ export function YouTubeMushafPlayerBar({
   activeAyah,
   focusMode,
   showTranslation = false,
+  ayahWeights,
+  syncMode = false,
+  syncDraft = [],
+  getCurrentTimeRef,
+  onToggleSyncMode,
+  onCaptureSyncAyah,
+  onRemoveSyncCue,
+  onClearSyncDraft,
+  onSaveSyncTimeline,
   onToggleFocusMode,
   onToggleTranslation,
   onOpenReader,
@@ -74,6 +99,7 @@ export function YouTubeMushafPlayerBar({
   const [currentSec, setCurrentSec] = useState<number>(clip.start_sec ?? 0);
   const [durationSec, setDurationSec] = useState<number>(clip.end_sec ?? 0);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [rangeMarkedComplete, setRangeMarkedComplete] = useState(false);
 
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayer | null>(null);
@@ -88,11 +114,29 @@ export function YouTubeMushafPlayerBar({
   onMarkAyahsReadRef.current = onMarkAyahsRead;
   onToastRef.current = onToast;
 
+  const readPlaybackSec = useCallback((): number => {
+    const player = playerRef.current;
+    if (player && typeof player.getCurrentTime === 'function') {
+      try {
+        const t = player.getCurrentTime();
+        if (Number.isFinite(t) && t >= 0) return t;
+      } catch {
+        // Fallback to cached state
+      }
+    }
+    return currentSec;
+  }, [currentSec]);
+
+  if (getCurrentTimeRef) {
+    getCurrentTimeRef.current = readPlaybackSec;
+  }
+
   // Reset tracking when switching clip
   useEffect(() => {
     markedAyahsRef.current = new Set();
     completionReportedRef.current = false;
     lastReportedActiveRef.current = clip.ayah_start;
+    setRangeMarkedComplete(false);
     setCurrentSec(clip.start_sec ?? 0);
     setDurationSec(clip.end_sec ?? 0);
     setPlayerState(YTPlayerState.UNSTARTED);
@@ -123,16 +167,23 @@ export function YouTubeMushafPlayerBar({
   const markRangeComplete = useCallback(() => {
     if (completionReportedRef.current) return;
     completionReportedRef.current = true;
-    const allKeys = buildClipAyahKeys(clip.surah, clip.ayah_start, clip.ayah_end);
-    for (let a = clip.ayah_start; a <= clip.ayah_end; a++) {
-      markedAyahsRef.current.add(a);
+    setRangeMarkedComplete(true);
+
+    const low = Math.min(clip.ayah_start, clip.ayah_end);
+    const high = Math.max(clip.ayah_start, clip.ayah_end);
+    const remainingKeys: string[] = [];
+    for (let a = low; a <= high; a++) {
+      if (!markedAyahsRef.current.has(a)) {
+        markedAyahsRef.current.add(a);
+        remainingKeys.push(`${clip.surah}:${a}`);
+      }
     }
-    onMarkAyahsReadRef.current(allKeys);
-    onActiveAyahChangeRef.current(clip.ayah_end);
+    if (remainingKeys.length > 0) {
+      onMarkAyahsReadRef.current(remainingKeys);
+    }
+    onActiveAyahChangeRef.current(high);
     const label =
-      clip.ayah_start === clip.ayah_end
-        ? `${clip.surah}:${clip.ayah_start}`
-        : `${clip.surah}:${clip.ayah_start}–${clip.ayah_end}`;
+      low === high ? `${clip.surah}:${low}` : `${clip.surah}:${low}–${high}`;
     onToastRef.current(`บันทึกอ่านครบช่วง ${label} แล้ว`);
   }, [clip.surah, clip.ayah_start, clip.ayah_end]);
 
@@ -254,9 +305,9 @@ export function YouTubeMushafPlayerBar({
       if (!Number.isFinite(t)) return;
       setCurrentSec(t);
 
-      const resolved = resolveActiveAyahFromTime(clip, t, effectiveDur);
+      const resolved = resolveActiveAyahFromTime(clip, t, effectiveDur, ayahWeights);
 
-      if (resolved.activeAyah !== lastReportedActiveRef.current) {
+      if (!syncMode && resolved.activeAyah !== lastReportedActiveRef.current) {
         lastReportedActiveRef.current = resolved.activeAyah;
         onActiveAyahChangeRef.current(resolved.activeAyah);
       }
@@ -287,7 +338,7 @@ export function YouTubeMushafPlayerBar({
     return () => {
       window.clearInterval(timer);
     };
-  }, [playerReady, playerState, clip, durationSec, markRangeComplete]);
+  }, [playerReady, playerState, clip, durationSec, ayahWeights, syncMode, markRangeComplete]);
 
   const handleTogglePlayPause = () => {
     if (!isOnline) {
@@ -310,6 +361,10 @@ export function YouTubeMushafPlayerBar({
     }
     const player = playerRef.current;
     if (!player) return;
+    markedAyahsRef.current = new Set();
+    completionReportedRef.current = false;
+    lastReportedActiveRef.current = clip.ayah_start;
+    setRangeMarkedComplete(false);
     const startAt = clip.start_sec ?? 0;
     player.seekTo(startAt, true);
     player.playVideo();
@@ -396,6 +451,26 @@ export function YouTubeMushafPlayerBar({
 
           {/* Slim Single-Row Quick Actions Strip */}
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={markRangeComplete}
+              disabled={rangeMarkedComplete}
+              title={
+                rangeMarkedComplete
+                  ? 'บันทึกช่วงอายะฮ์นี้ว่าอ่านแล้ว'
+                  : 'บันทึกช่วงอายะฮ์ของคลิปนี้ว่าอ่านแล้ว'
+              }
+              aria-label="บันทึกอ่านช่วงอายะฮ์ในคลิปแล้ว"
+              className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                rangeMarkedComplete
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              <span>{rangeMarkedComplete ? 'บันทึกแล้ว' : 'อ่านแล้ว'}</span>
+            </button>
+
             {onToggleTranslation && (
               <button
                 type="button"
@@ -439,6 +514,30 @@ export function YouTubeMushafPlayerBar({
               </button>
             )}
 
+            {onToggleSyncMode && (
+              <button
+                type="button"
+                onClick={onToggleSyncMode}
+                title="ตั้งจังหวะอายะฮ์ตามเสียงจริง (รองรับการอ่านทวนซ้ำ)"
+                aria-label="ตั้งจังหวะอายะฮ์"
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                  syncMode
+                    ? 'border-[var(--gold)] bg-[var(--gold-soft)] text-[var(--text-primary)]'
+                    : clip.recitation_timeline && clip.recitation_timeline.length > 0
+                      ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/50 text-[var(--accent-text)]'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                <span>
+                  ตั้งจังหวะ
+                  {clip.recitation_timeline && clip.recitation_timeline.length > 0
+                    ? ` (${clip.recitation_timeline.length})`
+                    : ''}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleRestartClip}
@@ -478,6 +577,109 @@ export function YouTubeMushafPlayerBar({
               )}
             </button>
           </div>
+
+          {/* Live Tap-to-Sync Strip */}
+          {syncMode && (
+            <div className="rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/30 p-2 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevAyah = Math.max(clip.ayah_start, activeAyah - 1);
+                      onCaptureSyncAyah?.(prevAyah, readPlaybackSec());
+                    }}
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                  >
+                    <SkipBack className="h-3 w-3" />
+                    <span>ย้อน อ.{Math.max(clip.ayah_start, activeAyah - 1)}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onCaptureSyncAyah?.(activeAyah, readPlaybackSec())}
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--gold)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--gold-soft)]"
+                  >
+                    <Repeat className="h-3 w-3 text-[var(--gold)]" />
+                    <span>ทวน อ.{activeAyah}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextAyah = Math.min(clip.ayah_end, activeAyah + 1);
+                      onCaptureSyncAyah?.(nextAyah, readPlaybackSec());
+                    }}
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                  >
+                    <SkipForward className="h-3 w-3" />
+                    <span>ถัดไป อ.{Math.min(clip.ayah_end, activeAyah + 1)}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {syncDraft.length > 0 && onClearSyncDraft && (
+                    <button
+                      type="button"
+                      onClick={onClearSyncDraft}
+                      className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2 text-[11px] font-semibold text-[var(--danger)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>ล้าง</span>
+                    </button>
+                  )}
+                  {onSaveSyncTimeline && (
+                    <button
+                      type="button"
+                      onClick={onSaveSyncTimeline}
+                      className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-bold text-white hover:bg-[var(--accent-hover)]"
+                    >
+                      <Save className="h-3 w-3" />
+                      <span>บันทึก ({syncDraft.length})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+                {syncDraft.length === 0 ? (
+                  <span className="text-[var(--text-muted)]">
+                    กดเล่นคลิป แล้วแตะที่ตัวบทอายะฮ์ในมุศฮัฟ (หรือปุ่มด้านบน) ตามจังหวะที่เชคเริ่มอ่าน (แตะซ้ำได้เมื่อทวน)
+                  </span>
+                ) : (
+                  syncDraft.map((cue, idx) => (
+                    <span
+                      key={`${cue.sec}-${cue.ayah}-${idx}`}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-medium tabular-nums text-[var(--text-primary)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (playerRef.current && isOnline && playerReady) {
+                            playerRef.current.seekTo(cue.sec, true);
+                          }
+                        }}
+                        title="กดเพื่อข้ามไปเวลานี้"
+                        className="hover:text-[var(--accent-text)]"
+                      >
+                        {formatClock(cue.sec)} → อ.{cue.ayah}
+                      </button>
+                      {onRemoveSyncCue && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveSyncCue(idx)}
+                          aria-label={`ลบจุดเวลา ${formatClock(cue.sec)}`}
+                          className="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Collapsible Body: keeps 240x200 YT player mounted when collapsed so iPadOS/Android audio keeps playing */}

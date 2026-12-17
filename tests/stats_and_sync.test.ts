@@ -8,7 +8,11 @@ import {
   loadAthkarStats,
   saveAthkarStats,
 } from '../src/lib/athkarStats.ts';
-import { computeContentStats, computePersonalStats } from '../src/lib/stats.ts';
+import {
+  applyQuranAyahsReadToLog,
+  computeContentStats,
+  computePersonalStats,
+} from '../src/lib/stats.ts';
 import {
   CURRENT_SYNC_SCHEMA_VERSION,
   DEFAULT_SETTINGS,
@@ -17,7 +21,9 @@ import {
   exportUserData,
   getLocalDateKey,
   importUserData,
+  loadRamadanKhatm,
   loadSyncConfig,
+  saveRamadanKhatm,
   saveSyncConfig,
 } from '../src/lib/storage.ts';
 import {
@@ -30,6 +36,7 @@ import {
   makeBookmarkRecord,
   makeDonationRecord,
   makeHifzRecord,
+  makeRamadanKhatmRecord,
   makeSavingsGoalRecord,
   mergeRemoteRecords,
   pingSyncEndpoint,
@@ -432,7 +439,7 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
   });
 
   try {
-    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 6);
+    assert.equal(CURRENT_SYNC_SCHEMA_VERSION, 7);
 
     // Legacy v1 config (no syncSchemaVersion) with non-zero lastPulledAt
     mockStorage.setItem(
@@ -454,8 +461,8 @@ test('loadSyncConfig migrates v1/v2 to CURRENT_SYNC_SCHEMA_VERSION by resetting 
     assert.equal(migrated.lastPulledAt, 0);
     assert.equal(migrated.lastSyncedAt, 900000);
 
-    // v2, v3, v4, and v5 configs also migrate to v6 by resetting lastPulledAt once
-    for (const oldVer of [2, 3, 4, 5]) {
+    // v2..v6 configs also migrate to v7 by resetting lastPulledAt once
+    for (const oldVer of [2, 3, 4, 5, 6]) {
       mockStorage.setItem(
         STORAGE_KEYS.SYNC_CONFIG,
         JSON.stringify({
@@ -1208,4 +1215,186 @@ test('exportUserData and importUserData round-trip athkarStats', () => {
       writable: true,
     });
   }
+});
+
+test('ramadanKhatm syncs via singleton:ramadanKhatm:1448 LWW and round-trips in backup export/import', () => {
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMockLocalStorage(),
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const localRamadan = {
+      yearHijri: 1448 as const,
+      totalPagesRead: 182,
+      offsetDays: 1 as const,
+      ramadanDays: 29 as const,
+      stretchGoalRounds: 1.5 as const,
+      customHolidays: ['2027-02-19'],
+      dailyLogs: { '2027-02-15': 30 },
+      forecastActive: true,
+      khatmSyncedRounds: 0,
+      updatedAt: 5000,
+    };
+
+    saveRamadanKhatm(localRamadan);
+    const exported = exportUserData();
+    globalThis.localStorage.clear();
+    const imported = importUserData(exported);
+    assert.equal(imported.ramadanKhatm?.totalPagesRead, 182);
+    assert.equal(imported.ramadanKhatm?.offsetDays, 1);
+    assert.deepEqual(imported.ramadanKhatm?.customHolidays, ['2027-02-19']);
+    assert.equal(loadRamadanKhatm().stretchGoalRounds, 1.5);
+
+    const localState: LocalSyncState = {
+      hifzProgress: {},
+      bookmarks: [],
+      readingLog: createEmptyReadingLog(),
+      lastRead: { surah: 1, ayah: 1, timestamp: 0 },
+      mushafPage: { page: 1, updatedAt: 0 },
+      ramadanKhatm: localRamadan,
+      tombstones: {},
+    };
+
+    const outbox = buildInitialOutboxFromLocalState(localState, 'ipad-1');
+    const ramadanOut = outbox.find((r) => r.key === 'singleton:ramadanKhatm:1448');
+    assert.ok(ramadanOut);
+    assert.equal(ramadanOut.type, 'singleton');
+
+    // Older remote record is ignored
+    const olderRemote = makeRamadanKhatmRecord(
+      { ...localRamadan, totalPagesRead: 50, updatedAt: 3000 },
+      'iphone-1'
+    );
+    const mergedOlder = mergeRemoteRecords(localState, [olderRemote], 'ipad-1');
+    assert.equal(mergedOlder.changed, false);
+    assert.equal(mergedOlder.next.ramadanKhatm?.totalPagesRead, 182);
+
+    // Newer remote record overwrites via LWW
+    const newerRemote = makeRamadanKhatmRecord(
+      { ...localRamadan, totalPagesRead: 240, updatedAt: 9000 },
+      'iphone-1'
+    );
+    const mergedNewer = mergeRemoteRecords(localState, [newerRemote], 'ipad-1');
+    assert.equal(mergedNewer.changed, true);
+    assert.equal(mergedNewer.next.ramadanKhatm?.totalPagesRead, 240);
+    assert.equal(mergedNewer.next.ramadanKhatm?.updatedAt, 9000);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('applyQuranAyahsReadToLog counts daily totals (including YouTube/Azkar re-reads) independently from unique Khatm progress', () => {
+  const day1 = '2026-12-01';
+  const day2 = '2026-12-02';
+  const day1Morning = new Date(2026, 11, 1, 9, 0, 0).getTime();
+  const day1Evening = new Date(2026, 11, 1, 20, 0, 0).getTime();
+  const day2Morning = new Date(2026, 11, 2, 9, 0, 0).getTime();
+
+  const surahs: SurahMeta[] = [
+    {
+      number: 1,
+      nameAr: 'الفاتحة',
+      nameEn: 'Al-Fatihah',
+      nameTh: 'อัล-ฟาติฮะฮ์',
+      meaningTh: 'ปฐมบท',
+      revelationType: 'Meccan',
+      ayahCount: 7,
+      hasSheikhAbdallahAudio: true,
+      sheikhTrackCount: 1,
+    },
+    {
+      number: 17,
+      nameAr: 'الإسراء',
+      nameEn: 'Al-Isra',
+      nameTh: 'อัล-อิสรออ์',
+      meaningTh: 'การเดินทางกลางคืน',
+      revelationType: 'Meccan',
+      ayahCount: 111,
+      hasSheikhAbdallahAudio: true,
+      sheikhTrackCount: 1,
+    },
+  ];
+
+  // 1) Initial Day 1 read of 3 ayahs via Reader/Mushaf (countReReads: false)
+  let log = createEmptyReadingLog();
+  const step1 = applyQuranAyahsReadToLog(log, ['17:22', '17:23', '17:24'], {
+    deviceId: 'ipad',
+    now: day1Morning,
+    dateKey: day1,
+    countReReads: false,
+  });
+  assert.equal(step1.changed, true);
+  assert.equal(step1.addedDailyCount, 3);
+  assert.deepEqual(step1.updatedAyahKeys, ['17:22', '17:23', '17:24']);
+  log = step1.next;
+
+  // 2) Same-day viewport re-scroll does NOT double-count
+  const step2 = applyQuranAyahsReadToLog(log, ['17:22', '17:23', '17:24'], {
+    deviceId: 'ipad',
+    now: day1Morning + 60_000,
+    dateKey: day1,
+    countReReads: false,
+  });
+  assert.equal(step2.changed, false);
+  assert.equal(step2.addedDailyCount, 0);
+
+  // 3) Same-day YouTube clip replay of already-read ayahs DOES add to daily total, without inflating unique Khatm count
+  const step3 = applyQuranAyahsReadToLog(log, ['17:22', '17:23', '17:24'], {
+    deviceId: 'ipad',
+    now: day1Evening,
+    dateKey: day1,
+    countReReads: true,
+  });
+  assert.equal(step3.changed, true);
+  assert.equal(step3.addedDailyCount, 3);
+  assert.equal(step3.updatedAyahKeys.length, 0);
+  log = step3.next;
+
+  // 4) Same-day Azkar repeat 3x of 1:1 adds 3 to daily total and 1 unique ayah to Khatm
+  const step4 = applyQuranAyahsReadToLog(log, ['1:1'], {
+    deviceId: 'ipad',
+    now: day1Evening + 1000,
+    dateKey: day1,
+    countReReads: true,
+    repeatCount: 3,
+  });
+  assert.equal(step4.changed, true);
+  assert.equal(step4.addedDailyCount, 3);
+  assert.deepEqual(step4.updatedAyahKeys, ['1:1']);
+  log = step4.next;
+
+  assert.equal(log.dailyByDevice[day1].ipad, 9); // 3 + 3 + 3
+
+  // 5) Day 2 re-read via Reader/Mushaf adds to Day 2 daily total while leaving Day 1 intact & unique Khatm count = 4
+  const step5 = applyQuranAyahsReadToLog(log, ['17:22', '17:23', '17:24'], {
+    deviceId: 'ipad',
+    now: day2Morning,
+    dateKey: day2,
+    countReReads: false,
+  });
+  assert.equal(step5.changed, true);
+  assert.equal(step5.addedDailyCount, 3);
+  log = step5.next;
+
+  assert.equal(log.dailyByDevice[day1].ipad, 9);
+  assert.equal(log.dailyByDevice[day2].ipad, 3);
+
+  const personalDay2 = computePersonalStats({
+    readingLog: log,
+    hifzProgress: {},
+    surahsIndex: surahs,
+    mushafPages: [],
+    juzIndex: [],
+    bookmarks: [],
+    todayDateKey: day2,
+  });
+  assert.equal(personalDay2.ayahsReadCount, 4); // unique 1:1 + 17:22,23,24
+  assert.equal(personalDay2.todayCount, 3);
 });

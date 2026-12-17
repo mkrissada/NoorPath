@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  ATHKAR_DAILY_COUNTS_STORAGE_KEY,
   computeAthkarDashboardStats,
   createEmptyAthkarStats,
+  loadDailyAthkarCounts,
   recordAthkarTap,
+  saveDailyAthkarCounts,
   updateAthkarMemoryStatus,
 } from '../src/lib/athkarStats.ts';
 import type { AthkarDataset } from '../src/types/models.ts';
@@ -101,4 +104,36 @@ test('athkarStats auto-tracks taps, category completion, streaks, and memorizati
 
   const sabahMastery = dash.categoryMastery.find((c) => c.id === 'sabah');
   assert.equal(sabahMastery?.masteryPercent, 50);
+});
+
+test('loadDailyAthkarCounts and saveDailyAthkarCounts reset automatically on new day and AthkarView wires rollover checks', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  saveDailyAthkarCounts({ 'sabah:1': 0, 'masaa:2': 1 }, '2026-12-17', mockStorage);
+  assert.deepEqual(loadDailyAthkarCounts('2026-12-17', mockStorage), {
+    'sabah:1': 0,
+    'masaa:2': 1,
+  });
+
+  // Next day resets all counts to {} so every item starts at full repeat count
+  assert.deepEqual(loadDailyAthkarCounts('2026-12-18', mockStorage), {});
+
+  // Legacy flat counts without dateKey also reset safely
+  store.set(ATHKAR_DAILY_COUNTS_STORAGE_KEY, JSON.stringify({ 'sabah:1': 0 }));
+  assert.deepEqual(loadDailyAthkarCounts('2026-12-17', mockStorage), {});
+
+  const athkarViewSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/athkar/AthkarView.tsx'),
+    'utf-8'
+  );
+  assert.match(athkarViewSrc, /loadDailyAthkarCounts/);
+  assert.match(athkarViewSrc, /saveDailyAthkarCounts/);
+  assert.match(athkarViewSrc, /visibilitychange/);
+  assert.match(athkarViewSrc, /รีเซ็ตอัตโนมัติทุกวัน/);
 });

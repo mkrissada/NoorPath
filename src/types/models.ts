@@ -9,7 +9,7 @@ export type AppTab =
   | 'awamm'
   | 'settings';
 
-export type QuranViewMode = 'dashboard' | 'reader' | 'mushaf';
+export type QuranViewMode = 'dashboard' | 'ramadan' | 'reader' | 'mushaf';
 
 export type ThemeMode = 'parchment' | 'light' | 'night';
 
@@ -571,6 +571,11 @@ export interface SavingsGoal {
   updatedAt: number;
 }
 
+export interface YouTubeRecitationCue {
+  sec: number;
+  ayah: number;
+}
+
 export interface YouTubeRecitationClip {
   id: string;
   reciter_name: string;
@@ -582,6 +587,7 @@ export interface YouTubeRecitationClip {
   start_sec?: number;
   end_sec?: number;
   ayah_timestamps?: Record<string, number>;
+  recitation_timeline?: YouTubeRecitationCue[];
   start_word?: number;
   end_word?: number;
   custom_translations?: Record<string, string>;
@@ -637,6 +643,56 @@ export interface UserBackupPayload {
   donationLogs?: DonationEntry[];
   savingsGoals?: SavingsGoal[];
   customSurahNamesTh?: Record<string, string>;
+  ramadanKhatm?: RamadanKhatmState;
+}
+
+export type RamadanDayType = 'workday' | 'holiday' | 'special_holiday';
+
+export type RamadanStretchGoal = null | 1.5 | 2.0;
+
+export interface RamadanSessionTemplate {
+  id: string;
+  label: string;
+  shortLabel: string;
+  pages: number;
+  time: string;
+  durationMinutes: number;
+}
+
+export interface RamadanDaySession extends RamadanSessionTemplate {
+  startPage: number;
+  targetEndPage: number;
+}
+
+export interface RamadanScheduleDay {
+  day: number;
+  dateStr: string; // YYYY-MM-DD
+  dayOfWeek: number; // 0 = Sun .. 6 = Sat
+  type: RamadanDayType;
+  holidayLabel?: string;
+  longWeekend?: {
+    index: number;
+    total: number;
+  };
+  target: number;
+  start: number;
+  end: number;
+  completedJuzNumbers: number[];
+  milestone: string;
+  sessions: RamadanDaySession[];
+}
+
+export interface RamadanKhatmState {
+  yearHijri: 1448;
+  totalPagesRead: number;
+  offsetDays: 0 | 1;
+  ramadanDays: 29 | 30;
+  stretchGoalRounds: RamadanStretchGoal;
+  customHolidays: string[]; // YYYY-MM-DD
+  dailyLogs: Record<string, number>; // YYYY-MM-DD -> net pages logged (>= 0)
+  forecastActive: boolean;
+  khatmSyncedRounds: number;
+  updatedAt: number;
 }
 
 export interface ArticleSection {

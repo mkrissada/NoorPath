@@ -11,6 +11,7 @@ import {
   buildClipAyahNumbers,
   buildReciterFilterList,
   buildYouTubeReciterOptions,
+  computeAyahWordWeights,
   deleteCustomYouTubeClip,
   estimateArabicAyahLines,
   extractYouTubeVideoId,
@@ -23,6 +24,7 @@ import {
   hasClipPartialAyah,
   loadCustomYouTubeClips,
   mergeYouTubeClips,
+  normalizeRecitationTimeline,
   normalizeReciterName,
   normalizeYouTubeClip,
   normalizeYouTubeClipList,
@@ -31,6 +33,7 @@ import {
   resolveActiveAyahFromTime,
   saveCustomYouTubeClips,
   splitTextByHighlight,
+  upsertTimelineCue,
   type YouTubeRecitationClip,
 } from '../src/lib/ytRecitations.ts';
 import {
@@ -899,6 +902,130 @@ test('MushafView wires interleaved clip translation chunking while preserving co
   assert.match(mushafSrc, /groupClipAyahsIntoTranslationChunks/);
   assert.match(mushafSrc, /isInterleavedYtTranslation/);
   assert.match(mushafSrc, /mushafCardRef/);
+  assert.match(mushafSrc, /markAyahsRead\(keys,\s*\{\s*countReReads:\s*true\s*\}\)/);
   assert.equal(mushafSrc.includes('whitespace-nowrap'), false);
   assert.equal(mushafSrc.includes('top-1/2 -translate-y-1/2'), false);
+
+  const playerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeMushafPlayerBar.tsx'),
+    'utf-8'
+  );
+  assert.match(playerSrc, /rangeMarkedComplete/);
+  assert.match(playerSrc, /อ่านแล้ว/);
+  assert.match(playerSrc, /บันทึกแล้ว/);
+  assert.match(playerSrc, /ตั้งจังหวะ/);
+  assert.match(playerSrc, /onCaptureSyncAyah/);
+});
+
+test('recitation_timeline supports repeated/rewound ayahs, word-length weights, and sync round-trip', () => {
+  // 1) Timeline cues with single-ayah repeat and multi-ayah rewind
+  let timeline = upsertTimelineCue([], 0, 22);
+  timeline = upsertTimelineCue(timeline, 12.4, 23);
+  timeline = upsertTimelineCue(timeline, 45.0, 23); // repeated 23
+  timeline = upsertTimelineCue(timeline, 70.0, 24);
+  timeline = upsertTimelineCue(timeline, 85.0, 22); // rewound back to 22
+  timeline = upsertTimelineCue(timeline, 96.0, 23); // followed by 23 again
+
+  const clipWithTimeline = normalizeYouTubeClip({
+    id: 'yt_17_22_24_timeline',
+    reciter_name: 'เชค ยาซิร อัด-เดาซะรีย์',
+    tag: 'Tilawah',
+    surah: 17,
+    ayah_start: 22,
+    ayah_end: 24,
+    youtube_id: 'dQw4w9WgXcQ',
+    start_sec: 0,
+    end_sec: 120,
+    recitation_timeline: timeline,
+  });
+  assert.ok(clipWithTimeline);
+  assert.equal(clipWithTimeline.recitation_timeline?.length, 6);
+
+  assert.equal(resolveActiveAyahFromTime(clipWithTimeline, 5, 120).activeAyah, 22);
+  assert.equal(resolveActiveAyahFromTime(clipWithTimeline, 20, 120).activeAyah, 23);
+  assert.equal(resolveActiveAyahFromTime(clipWithTimeline, 55, 120).activeAyah, 23);
+  assert.equal(resolveActiveAyahFromTime(clipWithTimeline, 75, 120).activeAyah, 24);
+  assert.deepEqual(resolveActiveAyahFromTime(clipWithTimeline, 90, 120), {
+    activeAyah: 22,
+    completedAyahs: [23, 24],
+    reachedEnd: false,
+  });
+  assert.deepEqual(resolveActiveAyahFromTime(clipWithTimeline, 100, 120), {
+    activeAyah: 23,
+    completedAyahs: [22, 24],
+    reachedEnd: false,
+  });
+
+  // 2) Normalization filters out-of-range ayahs and sorts by sec
+  const cleaned = normalizeRecitationTimeline(
+    [
+      { sec: 30, ayah: 24 },
+      { sec: 10, ayah: 22 },
+      { sec: 20, ayah: 99 }, // out of range
+      { sec: -5, ayah: 23 }, // negative sec
+    ],
+    22,
+    24
+  );
+  assert.deepEqual(cleaned, [
+    { sec: 10, ayah: 22 },
+    { sec: 30, ayah: 24 },
+  ]);
+
+  // 3) Word-length weighted fallback gives longer ayahs proportionally more time
+  const s17 = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'public/data/quran/surah-17.json'), 'utf-8')
+  ) as { ayahs: Array<{ number: number; arabic: string }> };
+  const weights = computeAyahWordWeights(s17.ayahs, 22, 24);
+  assert.ok(weights[23] > weights[22] * 2);
+
+  const weightedClip = {
+    ayah_start: 22,
+    ayah_end: 24,
+    start_sec: 0,
+    end_sec: 100,
+  };
+  // With uniform pacing 100s / 3 = 33.3s each, at t=25s active would still be 22.
+  // With word weights, short ayah 22 finishes before 25s so active is already 23!
+  assert.equal(resolveActiveAyahFromTime(weightedClip, 25, 100).activeAyah, 22);
+  assert.equal(resolveActiveAyahFromTime(weightedClip, 25, 100, weights).activeAyah, 23);
+
+  // 4) Sync round-trip preserves recitation_timeline
+  const local: LocalSyncState = {
+    hifzProgress: {},
+    bookmarks: [],
+    customYtClips: [],
+    readingLog: createEmptyReadingLog(),
+    lastRead: { surah: 1, ayah: 1, timestamp: 1 },
+    mushafPage: { page: 1, updatedAt: 1 },
+    tombstones: {},
+  };
+  const remoteRec = makeYouTubeClipRecord(
+    clipWithTimeline.id,
+    clipWithTimeline,
+    'dev-b',
+    8000
+  );
+  const merged = mergeRemoteRecords(local, [remoteRec]);
+  assert.equal(merged.changed, true);
+  assert.deepEqual(
+    merged.next.customYtClips?.[0]?.recitation_timeline,
+    clipWithTimeline.recitation_timeline
+  );
+
+  // 5) Structural wiring across MushafView and YouTubeClipsModal
+  const mushafSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/MushafView.tsx'),
+    'utf-8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+  assert.match(mushafSrc, /computeAyahWordWeights/);
+  assert.match(mushafSrc, /upsertTimelineCue/);
+  assert.match(mushafSrc, /โหมดตั้งจังหวะ/);
+  assert.match(modalSrc, /normalizeRecitationTimeline/);
+  assert.match(modalSrc, /จังหวะอายะฮ์ \(Timeline/);
+  assert.equal(modalSrc.includes('type="number"'), false);
 });

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   LayoutDashboard,
+  Moon,
   Pause,
   Pencil,
   PieChart,
@@ -44,6 +45,7 @@ import {
 } from '../../lib/ytRecitations';
 import type { AyahData, SurahMeta, SurahPayload } from '../../types/models';
 import { YouTubeClipsModal } from '../mushaf/YouTubeClipsModal';
+import { QuranDashboardSearch } from './QuranDashboardSearch';
 
 function formatBookmarkSubtitle(surahMeta: SurahMeta | undefined, ayah?: number, ayahEnd?: number): string {
   const name = surahMeta ? `${surahMeta.number}. ${surahMeta.nameTh}` : 'อัลกุรอาน';
@@ -69,6 +71,7 @@ export function QuranDashboardView() {
     settings,
     jumpToMushaf,
     jumpToReader,
+    jumpToTafsir,
   } = useApp();
 
   const {
@@ -270,6 +273,16 @@ export function QuranDashboardView() {
               </button>
               <button
                 type="button"
+                onClick={() => setQuranViewMode('ramadan')}
+                aria-pressed={false}
+                title="แผนคอตัมรอมฎอน 1448"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                <Moon className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">รอมฎอน</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setQuranViewMode('reader')}
                 aria-pressed={false}
                 title="อัลกุรอานพร้อมคำแปล"
@@ -292,6 +305,14 @@ export function QuranDashboardView() {
           </div>,
           headerSlotEl
         )}
+
+      {/* Quran Dashboard Search */}
+      <QuranDashboardSearch
+        surahsIndex={surahsIndex}
+        onJumpToReader={(surah, ayah) => jumpToReader(surah, ayah)}
+        onJumpToMushaf={(target) => jumpToMushaf(target)}
+        onJumpToTafsir={(target) => jumpToTafsir(target)}
+      />
 
       {/* 1. Daily Ayah Card */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">

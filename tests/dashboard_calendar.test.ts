@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { createEmptyAthkarStats } from '../src/lib/athkarStats.ts';
 import { HADITH_IMAN_SERIES_SEED } from '../src/lib/awammSeed.ts';
 import {
+  buildDayActivityDetail,
   buildMonthlyActivityCalendar,
   buildUnified14DaySeries,
+  compressAyahRanges,
+  formatCompressedAyahRanges,
   formatThaiDateFull,
   parseYearMonth,
   shiftYearMonth,
@@ -263,4 +266,181 @@ test('buildMonthlyActivityCalendar credits multi-day episode sessions across day
   const dec1 = decCal.cells.find((c) => c.dateKey === '2026-12-01')!;
   assert.equal(dec1.awammMinutes, 100);
   assert.equal(decCal.totalAwammMinutes, 100);
+});
+
+test('compressAyahRanges and buildDayActivityDetail assemble Quran, Athkar, Awamm+, and Hadith details', () => {
+  const ranges = compressAyahRanges([25, 22, 23, 24, 27, 23]);
+  assert.deepEqual(ranges, [
+    { from: 22, to: 25 },
+    { from: 27, to: 27 },
+  ]);
+  assert.equal(formatCompressedAyahRanges(ranges), '22–25, 27');
+
+  const dec1MorningTs = new Date(2026, 11, 1, 9, 30, 0).getTime();
+  const dec1NightTs = new Date(2026, 11, 1, 21, 0, 0).getTime();
+  const dec2Ts = new Date(2026, 11, 2, 10, 0, 0).getTime();
+
+  const readingLog = createEmptyReadingLog();
+  readingLog.dailyByDevice = {
+    '2026-12-01': { ipad: 8 },
+  };
+  readingLog.readAyahs = {
+    '17:22': dec1MorningTs,
+    '17:23': dec1MorningTs,
+    '17:24': dec1NightTs,
+    '1:1': dec1MorningTs,
+    '2:255': dec2Ts,
+  };
+  readingLog.readHadith = {
+    'nawawi40:1': dec1MorningTs,
+    'nawawi40:2': dec2Ts,
+  };
+
+  const athkarStats = createEmptyAthkarStats();
+  athkarStats.daily = {
+    '2026-12-01': {
+      tapCount: 33,
+      tapCountByDevice: { ipad: 20, phone: 13 },
+      sabah_completed: true,
+      masaa_completed: false,
+      completedCategories: ['sabah', 'after_prayer'],
+    },
+  };
+
+  const awammEntries: AwammEntry[] = [
+    {
+      id: 'w-book',
+      date: '2026-12-01',
+      category: 'book_reading',
+      title: 'อัร-เราะฮีก อัล-มัคตูม',
+      source: 'ชัยค์ ศอฟียุรเราะฮ์มาน',
+      durationMinutes: 45,
+      pagesRead: 120,
+      totalPages: 500,
+      keyTakeaways: 'บทเรียนฮิจเราะฮ์',
+      createdAt: dec1MorningTs,
+      updatedAt: dec1MorningTs,
+    },
+    {
+      id: 'w-course',
+      date: '2026-11-01',
+      category: 'online_study',
+      title: 'ชัรฮ์อัลอะกีดะฮ์',
+      durationMinutes: 60,
+      studiedEpisodes: [
+        {
+          episodeNumber: 3,
+          title: 'เตาฮีดุลอุลูฮียะฮ์',
+          sessions: [{ date: '2026-12-01', durationMinutes: 35 }],
+        },
+      ],
+      reviews: [
+        {
+          id: 'rev1',
+          date: '2026-12-01',
+          durationMinutes: 15,
+          note: 'ทบทวนสรุป',
+        },
+      ],
+      createdAt: dec1MorningTs,
+      updatedAt: dec1MorningTs,
+    },
+  ];
+
+  const detail = buildDayActivityDetail({
+    dateKey: '2026-12-01',
+    readingLog,
+    athkarStats,
+    awammEntries,
+    surahsIndex: [
+      {
+        number: 1,
+        nameAr: 'الفاتحة',
+        nameEn: 'Al-Fatihah',
+        nameTh: 'อัล-ฟาติฮะฮ์',
+        meaningTh: 'ปฐมบท',
+        revelationType: 'Meccan',
+        ayahCount: 7,
+        hasSheikhAbdallahAudio: true,
+        sheikhTrackCount: 1,
+      },
+      {
+        number: 17,
+        nameAr: 'الإسراء',
+        nameEn: 'Al-Isra',
+        nameTh: 'อัล-อิสรออ์',
+        meaningTh: 'การเดินทางกลางคืน',
+        revelationType: 'Meccan',
+        ayahCount: 111,
+        hasSheikhAbdallahAudio: true,
+        sheikhTrackCount: 1,
+      },
+    ],
+    nawawiItems: [
+      {
+        id: '1',
+        collection: 'nawawi40',
+        number: 1,
+        titleTh: 'การงานทั้งหลายขึ้นอยู่กับเจตนา',
+        arabic: '',
+        words: [],
+        thaiText: '',
+        englishText: '',
+        explanationTh: '',
+        benefitsTh: '',
+        gradeTh: '',
+        takhrijTh: '',
+      },
+    ],
+    todayKey: '2026-12-01',
+  });
+
+  assert.equal(detail.isToday, true);
+  assert.equal(detail.hasAnyActivity, true);
+  assert.equal(detail.quran.totalAyahs, 8);
+  assert.equal(detail.quran.detailedAyahsCount, 4);
+  assert.equal(detail.quran.unattributedCount, 4);
+  assert.deepEqual(
+    detail.quran.surahGroups.map((g) => ({ surah: g.surah, rangesLabel: g.rangesLabel })),
+    [
+      { surah: 1, rangesLabel: '1' },
+      { surah: 17, rangesLabel: '22–24' },
+    ]
+  );
+
+  assert.equal(detail.athkar.tapCount, 33);
+  assert.equal(detail.athkar.sabahCompleted, true);
+  assert.equal(detail.athkar.masaaCompleted, false);
+  assert.equal(detail.athkar.deviceCount, 2);
+  assert.deepEqual(
+    detail.athkar.completedCategories.map((c) => c.titleTh),
+    ['อัซการตอนเช้า', 'อัซการหลังละหมาด']
+  );
+
+  assert.equal(detail.awamm.totalCount, 3);
+  assert.equal(detail.awamm.totalMinutes, 95); // 45 + 35 + 15
+  assert.equal(detail.hadith.items.length, 1);
+  assert.equal(detail.hadith.items[0].title, 'การงานทั้งหลายขึ้นอยู่กับเจตนา');
+});
+
+test('DashboardCharts and DashboardView wire DayActivityDetailModal popup', () => {
+  const chartsSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/dashboard/DashboardCharts.tsx'),
+    'utf-8'
+  );
+  const viewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/dashboard/DashboardView.tsx'),
+    'utf-8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/dashboard/DayActivityDetailModal.tsx'),
+    'utf-8'
+  );
+
+  assert.match(chartsSrc, /DayActivityDetailModal/);
+  assert.match(chartsSrc, /buildDayActivityDetail/);
+  assert.match(chartsSrc, /ดูรายละเอียด/);
+  assert.match(viewSrc, /surahsIndex=\{surahsIndex\}/);
+  assert.match(viewSrc, /athkarDataset=\{athkarDataset\}/);
+  assert.match(modalSrc, /รายละเอียดกิจกรรมวันนี้/);
 });

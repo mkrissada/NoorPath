@@ -1,9 +1,13 @@
 import type {
+  AthkarDataset,
   AthkarStatsState,
+  AwammCategory,
   AwammEntry,
+  HadithItem,
   ReadingLog,
+  SurahMeta,
 } from '../types/models.ts';
-import { getEffectiveAwammMinutes } from './awammStats.ts';
+import { AWAMM_CATEGORY_META, getEffectiveAwammMinutes } from './awammStats.ts';
 import { shiftDateKey } from './stats.ts';
 import { getLocalDateKey } from './storage.ts';
 
@@ -354,4 +358,376 @@ export function buildUnified14DaySeries(input: {
   }
 
   return series;
+}
+
+export function compressAyahRanges(
+  ayahNumbers: number[]
+): Array<{ from: number; to: number }> {
+  const unique = Array.from(
+    new Set(
+      ayahNumbers
+        .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 1)
+        .map((n) => Math.floor(n))
+    )
+  ).sort((a, b) => a - b);
+
+  if (unique.length === 0) return [];
+
+  const ranges: Array<{ from: number; to: number }> = [];
+  let start = unique[0];
+  let end = unique[0];
+
+  for (let i = 1; i < unique.length; i++) {
+    const n = unique[i];
+    if (n === end + 1) {
+      end = n;
+    } else {
+      ranges.push({ from: start, to: end });
+      start = n;
+      end = n;
+    }
+  }
+  ranges.push({ from: start, to: end });
+  return ranges;
+}
+
+export function formatCompressedAyahRanges(
+  ranges: Array<{ from: number; to: number }>
+): string {
+  return ranges
+    .map((r) => (r.from === r.to ? String(r.from) : `${r.from}–${r.to}`))
+    .join(', ');
+}
+
+export interface DayQuranSurahGroup {
+  surah: number;
+  nameTh: string;
+  nameEn: string;
+  ayahNumbers: number[];
+  rangesLabel: string;
+  count: number;
+  firstAyah: number;
+}
+
+export interface DayAthkarCategoryBadge {
+  id: string;
+  titleTh: string;
+}
+
+export interface DayAwammDetailItem {
+  id: string;
+  entryId: string;
+  category: AwammCategory;
+  categoryLabel: string;
+  title: string;
+  subtitle?: string;
+  source?: string;
+  durationMinutes: number;
+  pagesRead?: number;
+  totalPages?: number;
+  note?: string;
+  isReview?: boolean;
+}
+
+export interface DayHadithDetailItem {
+  collection: 'nawawi40' | 'hadeethenc';
+  hadithId: string;
+  title: string;
+}
+
+export interface DayActivityDetail {
+  dateKey: string;
+  dateLabelTh: string;
+  isToday: boolean;
+  hasAnyActivity: boolean;
+  quran: {
+    totalAyahs: number;
+    detailedAyahsCount: number;
+    unattributedCount: number;
+    deviceCount: number;
+    surahGroups: DayQuranSurahGroup[];
+  };
+  athkar: {
+    tapCount: number;
+    sabahCompleted: boolean;
+    masaaCompleted: boolean;
+    deviceCount: number;
+    completedCategories: DayAthkarCategoryBadge[];
+  };
+  awamm: {
+    totalCount: number;
+    totalMinutes: number;
+    items: DayAwammDetailItem[];
+  };
+  hadith: {
+    items: DayHadithDetailItem[];
+  };
+}
+
+const ATHKAR_CATEGORY_FALLBACK_LABELS: Record<string, string> = {
+  sabah: 'อัซการตอนเช้า',
+  masaa: 'อัซการตอนเย็น',
+  after_prayer: 'อัซการหลังละหมาด',
+  sleep: 'อัซการก่อนนอน',
+  waking: 'อัซการตื่นนอน',
+};
+
+function getAwammCategoryLabel(cat: AwammCategory): string {
+  return (
+    AWAMM_CATEGORY_META.find((m) => m.id === cat)?.shortLabel ??
+    AWAMM_CATEGORY_META.find((m) => m.id === cat)?.label ??
+    cat
+  );
+}
+
+export function buildDayActivityDetail(input: {
+  dateKey: string;
+  readingLog: ReadingLog;
+  athkarStats: AthkarStatsState;
+  awammEntries: AwammEntry[];
+  surahsIndex?: SurahMeta[];
+  athkarDataset?: AthkarDataset | null;
+  nawawiItems?: HadithItem[];
+  todayKey?: string;
+}): DayActivityDetail {
+  const {
+    dateKey,
+    readingLog,
+    athkarStats,
+    awammEntries,
+    surahsIndex = [],
+    athkarDataset = null,
+    nawawiItems = [],
+  } = input;
+  const todayKey = input.todayKey ?? getLocalDateKey();
+
+  const surahMap = new Map<number, SurahMeta>();
+  for (const s of surahsIndex) surahMap.set(s.number, s);
+
+  // 1. Quran breakdown
+  const devQuranMap = readingLog.dailyByDevice?.[dateKey] ?? {};
+  let totalAyahs = 0;
+  let deviceCount = 0;
+  for (const val of Object.values(devQuranMap)) {
+    if (typeof val === 'number' && val > 0) {
+      totalAyahs += val;
+      deviceCount += 1;
+    }
+  }
+
+  const ayahsBySurah = new Map<number, number[]>();
+  let detailedAyahsCount = 0;
+  for (const [key, ts] of Object.entries(readingLog.readAyahs ?? {})) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+    if (getLocalDateKey(ts) !== dateKey) continue;
+    const [sStr, aStr] = key.split(':');
+    const surahNum = Number(sStr);
+    const ayahNum = Number(aStr);
+    if (!Number.isInteger(surahNum) || !Number.isInteger(ayahNum)) continue;
+    let arr = ayahsBySurah.get(surahNum);
+    if (!arr) {
+      arr = [];
+      ayahsBySurah.set(surahNum, arr);
+    }
+    arr.push(ayahNum);
+    detailedAyahsCount += 1;
+  }
+
+  const surahGroups: DayQuranSurahGroup[] = Array.from(ayahsBySurah.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([surahNum, nums]) => {
+      const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
+      const ranges = compressAyahRanges(sorted);
+      const meta = surahMap.get(surahNum);
+      return {
+        surah: surahNum,
+        nameTh: meta?.nameTh ?? `ซูเราะฮ์ที่ ${surahNum}`,
+        nameEn: meta?.nameEn ?? '',
+        ayahNumbers: sorted,
+        rangesLabel: formatCompressedAyahRanges(ranges),
+        count: sorted.length,
+        firstAyah: sorted[0] ?? 1,
+      };
+    });
+
+  const effectiveTotalAyahs = Math.max(totalAyahs, detailedAyahsCount);
+  const unattributedCount = Math.max(0, totalAyahs - detailedAyahsCount);
+
+  // 2. Athkar breakdown
+  const athkarDay = athkarStats.daily?.[dateKey];
+  const tapCount = athkarDay?.tapCount ?? 0;
+  const sabahCompleted = Boolean(athkarDay?.sabah_completed);
+  const masaaCompleted = Boolean(athkarDay?.masaa_completed);
+  const athkarDeviceCount = athkarDay?.tapCountByDevice
+    ? Object.values(athkarDay.tapCountByDevice).filter((v) => v > 0).length
+    : tapCount > 0
+      ? 1
+      : 0;
+
+  const catNameMap = new Map<string, string>();
+  for (const cat of athkarDataset?.categories ?? []) {
+    catNameMap.set(cat.id, cat.title_th);
+  }
+  const catIds = new Set<string>(athkarDay?.completedCategories ?? []);
+  if (sabahCompleted) catIds.add('sabah');
+  if (masaaCompleted) catIds.add('masaa');
+
+  const completedCategories: DayAthkarCategoryBadge[] = Array.from(catIds).map((id) => ({
+    id,
+    titleTh: catNameMap.get(id) ?? ATHKAR_CATEGORY_FALLBACK_LABELS[id] ?? id,
+  }));
+
+  // 3. Awamm+ breakdown
+  const awammItems: DayAwammDetailItem[] = [];
+  for (const entry of awammEntries) {
+    const categoryLabel = getAwammCategoryLabel(entry.category);
+    let usedDatedEpisode = false;
+
+    for (const ep of entry.studiedEpisodes ?? []) {
+      const epSubtitle = ep.title
+        ? `ตอนที่ ${ep.episodeNumber}: ${ep.title}`
+        : `ตอนที่ ${ep.episodeNumber}`;
+      const validSessions = (ep.sessions ?? []).filter(
+        (s) =>
+          typeof s.date === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(s.date) &&
+          typeof s.durationMinutes === 'number' &&
+          s.durationMinutes > 0
+      );
+
+      if (validSessions.length > 0) {
+        usedDatedEpisode = true;
+        validSessions.forEach((s, idx) => {
+          if (s.date === dateKey) {
+            awammItems.push({
+              id: `${entry.id}-ep-${ep.episodeNumber}-s-${idx}`,
+              entryId: entry.id,
+              category: entry.category,
+              categoryLabel,
+              title: entry.title,
+              subtitle: epSubtitle,
+              source: entry.source,
+              durationMinutes: s.durationMinutes,
+              note: ep.note || entry.keyTakeaways || undefined,
+            });
+          }
+        });
+      } else if (
+        typeof ep.studiedDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(ep.studiedDate)
+      ) {
+        usedDatedEpisode = true;
+        if (ep.studiedDate === dateKey) {
+          awammItems.push({
+            id: `${entry.id}-ep-${ep.episodeNumber}`,
+            entryId: entry.id,
+            category: entry.category,
+            categoryLabel,
+            title: entry.title,
+            subtitle: epSubtitle,
+            source: entry.source,
+            durationMinutes:
+              typeof ep.durationMinutes === 'number' && ep.durationMinutes > 0
+                ? ep.durationMinutes
+                : 0,
+            note: ep.note || entry.keyTakeaways || undefined,
+          });
+        }
+      }
+    }
+
+    for (const rev of entry.reviews ?? []) {
+      if (rev.date === dateKey) {
+        awammItems.push({
+          id: `${entry.id}-rev-${rev.id}`,
+          entryId: entry.id,
+          category: entry.category,
+          categoryLabel,
+          title: entry.title,
+          subtitle: 'ทบทวน',
+          source: entry.source,
+          durationMinutes: rev.durationMinutes,
+          note: rev.note || undefined,
+          isReview: true,
+        });
+      }
+    }
+
+    if (!usedDatedEpisode && entry.date === dateKey) {
+      awammItems.push({
+        id: entry.id,
+        entryId: entry.id,
+        category: entry.category,
+        categoryLabel,
+        title: entry.title,
+        source: entry.source,
+        durationMinutes: getEffectiveAwammMinutes(entry),
+        pagesRead: entry.pagesRead,
+        totalPages: entry.totalPages,
+        note: entry.keyTakeaways || undefined,
+      });
+    }
+  }
+
+  const awammTotalMinutes = awammItems.reduce((sum, item) => sum + item.durationMinutes, 0);
+
+  // 4. Hadith read breakdown
+  const nawawiMap = new Map<string, HadithItem>();
+  for (const h of nawawiItems) nawawiMap.set(h.id, h);
+
+  const hadithItems: DayHadithDetailItem[] = [];
+  for (const [hKey, ts] of Object.entries(readingLog.readHadith ?? {})) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+    if (getLocalDateKey(ts) !== dateKey) continue;
+    const colonIdx = hKey.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const collectionRaw = hKey.slice(0, colonIdx);
+    const hadithId = hKey.slice(colonIdx + 1);
+    if (collectionRaw !== 'nawawi40' && collectionRaw !== 'hadeethenc') continue;
+    const nawawiMatch = collectionRaw === 'nawawi40' ? nawawiMap.get(hadithId) : undefined;
+    hadithItems.push({
+      collection: collectionRaw,
+      hadithId,
+      title:
+        nawawiMatch?.titleTh ??
+        (collectionRaw === 'nawawi40'
+          ? `หะดีษนะวาวีย์ #${hadithId}`
+          : `หะดีษสารานุกรม #${hadithId}`),
+    });
+  }
+
+  const hasAnyActivity =
+    effectiveTotalAyahs > 0 ||
+    tapCount > 0 ||
+    awammItems.length > 0 ||
+    hadithItems.length > 0;
+
+  return {
+    dateKey,
+    dateLabelTh: formatThaiDateFull(dateKey),
+    isToday: dateKey === todayKey,
+    hasAnyActivity,
+    quran: {
+      totalAyahs: effectiveTotalAyahs,
+      detailedAyahsCount,
+      unattributedCount,
+      deviceCount,
+      surahGroups,
+    },
+    athkar: {
+      tapCount,
+      sabahCompleted,
+      masaaCompleted,
+      deviceCount: athkarDeviceCount,
+      completedCategories,
+    },
+    awamm: {
+      totalCount: awammItems.length,
+      totalMinutes: awammTotalMinutes,
+      items: awammItems,
+    },
+    hadith: {
+      items: hadithItems,
+    },
+  };
 }

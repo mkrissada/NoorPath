@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Maximize2,
   Minimize2,
+  Moon,
   Settings,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -24,6 +25,7 @@ interface QuranHeaderBarProps {
   onNext: () => void;
   onOpenSurahPicker: () => void;
   onSelectDashboard: () => void;
+  onSelectRamadan?: () => void;
   onSelectReader: () => void;
   onSelectMushaf: () => void;
   onOpenSettings: () => void;
@@ -48,6 +50,7 @@ export function QuranHeaderBar({
   onNext,
   onOpenSurahPicker,
   onSelectDashboard,
+  onSelectRamadan,
   onSelectReader,
   onSelectMushaf,
   onOpenSettings,
@@ -135,6 +138,22 @@ export function QuranHeaderBar({
           >
             <LayoutDashboard className="h-4 w-4" />
           </button>
+          {onSelectRamadan && (
+            <button
+              type="button"
+              onClick={onSelectRamadan}
+              aria-pressed={mode === 'ramadan'}
+              aria-label="แผนคอตัมรอมฎอน 1448"
+              title="แผนคอตัมรอมฎอน 1448"
+              className={`flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${
+                mode === 'ramadan'
+                  ? 'bg-[var(--accent)] text-white shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Moon className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onSelectReader}
