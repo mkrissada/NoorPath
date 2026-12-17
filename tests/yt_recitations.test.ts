@@ -12,10 +12,14 @@ import {
   buildReciterFilterList,
   buildYouTubeReciterOptions,
   deleteCustomYouTubeClip,
+  estimateArabicAyahLines,
   extractYouTubeVideoId,
+  filterSurahsByQuery,
   filterYouTubeClips,
+  formatSecondsToClipTime,
   getClipAyahWordBounds,
   getClipsForSurah,
+  groupClipAyahsIntoTranslationChunks,
   hasClipPartialAyah,
   loadCustomYouTubeClips,
   mergeYouTubeClips,
@@ -23,6 +27,7 @@ import {
   normalizeYouTubeClip,
   normalizeYouTubeClipList,
   parseAndValidateAyahRange,
+  parseClipTimeToSeconds,
   resolveActiveAyahFromTime,
   saveCustomYouTubeClips,
   splitTextByHighlight,
@@ -653,4 +658,247 @@ test('YouTubeClipsModal and MushafView wire partial-ayah slicing and full-ayah p
   assert.match(mushafSrc, /เปิดเต็มอายะฮ์ \(ไฮไลต์ส่วนคลิป\)/);
   assert.match(mushafSrc, /getClipAyahWordBounds/);
   assert.match(mushafSrc, /splitTextByHighlight/);
+});
+
+test('multi-ayah bookmark range inputs are iPad-friendly and YouTube clip rows are compact single-line without tag badges', () => {
+  const mushafSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/MushafView.tsx'),
+    'utf-8'
+  );
+  const readerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/reader/ReaderView.tsx'),
+    'utf-8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+  const playerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeMushafPlayerBar.tsx'),
+    'utf-8'
+  );
+
+  assert.match(mushafSrc, /handleBookmarkRangeEndInputChange/);
+  assert.match(mushafSrc, /parseAndValidateAyahRange/);
+  assert.match(mushafSrc, /inputMode="numeric"/);
+  assert.equal(mushafSrc.includes('handleRangeEndChange(Number('), false);
+
+  assert.match(readerSrc, /parseAndValidateAyahRange/);
+  assert.match(readerSrc, /inputMode="numeric"/);
+
+  assert.equal(modalSrc.includes('{clip.tag}'), false);
+  assert.match(modalSrc, /whitespace-nowrap/);
+  assert.equal(playerSrc.includes('{clip.tag}'), false);
+  assert.match(playerSrc, /whitespace-nowrap/);
+});
+
+test('parseClipTimeToSeconds and formatSecondsToClipTime handle hh:mm:ss, mm:ss, plain seconds, and validation', () => {
+  assert.deepEqual(parseClipTimeToSeconds(''), { ok: true, seconds: undefined });
+  assert.deepEqual(parseClipTimeToSeconds('   '), { ok: true, seconds: undefined });
+
+  // hh:mm:ss
+  assert.deepEqual(parseClipTimeToSeconds('00:00:00'), { ok: true, seconds: 0 });
+  assert.deepEqual(parseClipTimeToSeconds('00:01:30'), { ok: true, seconds: 90 });
+  assert.deepEqual(parseClipTimeToSeconds('01:02:03'), { ok: true, seconds: 3723 });
+  assert.deepEqual(parseClipTimeToSeconds('2:5:9'), { ok: true, seconds: 7509 });
+
+  // mm:ss (xx:yy -> mm:ss)
+  assert.deepEqual(parseClipTimeToSeconds('01:30'), { ok: true, seconds: 90 });
+  assert.deepEqual(parseClipTimeToSeconds('00:45'), { ok: true, seconds: 45 });
+  assert.deepEqual(parseClipTimeToSeconds('12:05'), { ok: true, seconds: 725 });
+
+  // Plain integer seconds fallback
+  assert.deepEqual(parseClipTimeToSeconds('45'), { ok: true, seconds: 45 });
+  assert.deepEqual(parseClipTimeToSeconds('0'), { ok: true, seconds: 0 });
+
+  // Invalid inputs
+  assert.equal(parseClipTimeToSeconds('01:60').ok, false);
+  assert.equal(parseClipTimeToSeconds('00:60:00').ok, false);
+  assert.equal(parseClipTimeToSeconds('00:01:60').ok, false);
+  assert.equal(parseClipTimeToSeconds('1:2:3:4').ok, false);
+  assert.equal(parseClipTimeToSeconds('abc').ok, false);
+  assert.equal(parseClipTimeToSeconds('-5').ok, false);
+
+  // formatSecondsToClipTime
+  assert.equal(formatSecondsToClipTime(undefined), '');
+  assert.equal(formatSecondsToClipTime(-1), '');
+  assert.equal(formatSecondsToClipTime(0), '00:00:00');
+  assert.equal(formatSecondsToClipTime(8), '00:00:08');
+  assert.equal(formatSecondsToClipTime(90), '00:01:30');
+  assert.equal(formatSecondsToClipTime(3723), '01:02:03');
+});
+
+test('filterSurahsByQuery matches Thai name, English name, Arabic name, and number with exact match first', () => {
+  const sampleSurahs = [
+    {
+      number: 1,
+      nameTh: 'อัล-ฟาติฮะฮ์',
+      nameEn: 'Al-Fatihah',
+      nameAr: 'الفاتحة',
+      meaningTh: 'ปฐมบท',
+    },
+    {
+      number: 2,
+      nameTh: 'อัล-บะเกาะเราะฮ์',
+      nameEn: 'Al-Baqarah',
+      nameAr: 'البقرة',
+      meaningTh: 'วัวตัวเมีย',
+    },
+    {
+      number: 17,
+      nameTh: 'อัล-อิสรออ์',
+      nameEn: 'Al-Isra',
+      nameAr: 'الإسراء',
+      meaningTh: 'การเดินทางกลางคืน',
+    },
+    {
+      number: 21,
+      nameTh: 'อัล-อัมบิยาอ์',
+      nameEn: 'Al-Anbiya',
+      nameAr: 'الأنبياء',
+      meaningTh: 'บรรดานบี',
+    },
+    {
+      number: 114,
+      nameTh: 'อัน-นาส',
+      nameEn: 'An-Nas',
+      nameAr: 'الناس',
+      meaningTh: 'มนุษยชาติ',
+    },
+  ];
+
+  assert.equal(filterSurahsByQuery(sampleSurahs, '').length, 5);
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'อิสรออ์').map((s) => s.number),
+    [17]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'อัลอิสรออ์').map((s) => s.number),
+    [17]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'isra').map((s) => s.number),
+    [17]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'Al-Baqarah').map((s) => s.number),
+    [2]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'baqarah').map((s) => s.number),
+    [2]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, '17').map((s) => s.number),
+    [17]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, '1').map((s) => s.number),
+    [1, 17, 114, 21]
+  );
+  assert.deepEqual(
+    filterSurahsByQuery(sampleSurahs, 'الإسراء').map((s) => s.number),
+    [17]
+  );
+});
+
+test('YouTubeClipsModal uses hh:mm:ss/mm:ss time textboxes and searchable Surah picker', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeClipsModal.tsx'),
+    'utf-8'
+  );
+
+  assert.match(modalSrc, /parseClipTimeToSeconds/);
+  assert.match(modalSrc, /formatSecondsToClipTime/);
+  assert.match(modalSrc, /filterSurahsByQuery/);
+  assert.match(modalSrc, /hh:mm:ss/);
+  assert.match(modalSrc, /ค้นหาหรือเลือกซูเราะฮ์/);
+  assert.equal(modalSrc.includes('type="number"'), false);
+});
+
+test('groupClipAyahsIntoTranslationChunks interleaves Thai translations whenever Arabic exceeds 2 lines (e.g. Surah 17:22-27)', () => {
+  const s17 = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'public/data/quran/surah-17.json'), 'utf-8')
+  ) as { ayahs: Array<{ number: number; arabic: string }> };
+  const s1 = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'public/data/quran/surah-1.json'), 'utf-8')
+  ) as { ayahs: Array<{ number: number; arabic: string }> };
+  const s2 = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'public/data/quran/surah-2.json'), 'utf-8')
+  ) as { ayahs: Array<{ number: number; arabic: string }> };
+
+  const ayahs17 = s17.ayahs.filter((a) => a.number >= 22 && a.number <= 27);
+  const ayah22 = ayahs17[0];
+  assert.ok(estimateArabicAyahLines(ayah22.arabic, { containerWidth: 700, fontSize: 28 }) < 1);
+
+  const items17 = ayahs17.map((a) => ({
+    ayahNumber: a.number,
+    visibleArabicText: a.arabic,
+    data: a,
+  }));
+
+  // Desktop / iPad width: 22+23 > 2 lines, 24+25 > 2 lines, 26+27 > 2 lines
+  const desktopChunks = groupClipAyahsIntoTranslationChunks(items17, {
+    containerWidth: 700,
+    fontSize: 28,
+    maxLines: 2,
+  });
+  assert.deepEqual(
+    desktopChunks.map((c) => c.ayahNumbers),
+    [
+      [22, 23],
+      [24, 25],
+      [26, 27],
+    ]
+  );
+
+  // Narrow mobile width: 22+23 flushes together, while 24, 25, 26, 27 each exceed 2 lines
+  const mobileChunks = groupClipAyahsIntoTranslationChunks(items17, {
+    containerWidth: 330,
+    fontSize: 26,
+    maxLines: 2,
+  });
+  assert.deepEqual(
+    mobileChunks.map((c) => c.ayahNumbers),
+    [[22, 23], [24], [25], [26], [27]]
+  );
+
+  // Short clip <= 2 lines stays in one chunk
+  const shortItems = s1.ayahs
+    .filter((a) => a.number >= 1 && a.number <= 3)
+    .map((a) => ({ ayahNumber: a.number, visibleArabicText: a.arabic, data: a }));
+  const shortChunks = groupClipAyahsIntoTranslationChunks(shortItems, {
+    containerWidth: 700,
+    fontSize: 28,
+    maxLines: 2,
+  });
+  assert.deepEqual(
+    shortChunks.map((c) => c.ayahNumbers),
+    [[1, 2, 3]]
+  );
+
+  // Single long ayah (2:255) flushes cleanly as one chunk > 2 lines
+  const ayah255 = s2.ayahs.find((a) => a.number === 255)!;
+  const singleLongChunks = groupClipAyahsIntoTranslationChunks(
+    [{ ayahNumber: 255, visibleArabicText: ayah255.arabic, data: ayah255 }],
+    { containerWidth: 700, fontSize: 28, maxLines: 2 }
+  );
+  assert.deepEqual(
+    singleLongChunks.map((c) => c.ayahNumbers),
+    [[255]]
+  );
+  assert.ok(singleLongChunks[0].estimatedLines > 2);
+});
+
+test('MushafView wires interleaved clip translation chunking while preserving continuous Mushaf invariants', () => {
+  const mushafSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/MushafView.tsx'),
+    'utf-8'
+  );
+
+  assert.match(mushafSrc, /groupClipAyahsIntoTranslationChunks/);
+  assert.match(mushafSrc, /isInterleavedYtTranslation/);
+  assert.match(mushafSrc, /mushafCardRef/);
+  assert.equal(mushafSrc.includes('whitespace-nowrap'), false);
+  assert.equal(mushafSrc.includes('top-1/2 -translate-y-1/2'), false);
 });

@@ -52,6 +52,7 @@ import {
 } from '../../lib/readingScroll';
 import { useAyahViewportTracker } from '../../lib/readingTracker';
 import { parseSurahAyahQuery } from '../../lib/surahSearch';
+import { parseAndValidateAyahRange } from '../../lib/ytRecitations';
 import {
   TAFSIR_NOT_AVAILABLE_TH,
   findIbnKathirAyahEntry,
@@ -211,8 +212,9 @@ export function ReaderView() {
 
   const [bookmarkComposerOpen, setBookmarkComposerOpen] = useState(false);
   const [selectedBookmarkAyahs, setSelectedBookmarkAyahs] = useState<number[]>([]);
-  const [rangeStartInput, setRangeStartInput] = useState(1);
-  const [rangeEndInput, setRangeEndInput] = useState(1);
+  const [rangeStartInput, setRangeStartInput] = useState('');
+  const [rangeEndInput, setRangeEndInput] = useState('');
+  const [bookmarkRangeError, setBookmarkRangeError] = useState<string | null>(null);
   const [multiBookmarkNote, setMultiBookmarkNote] = useState('');
   const [highlightedAyahs, setHighlightedAyahs] = useState<Set<number>>(() =>
     readerTarget?.highlightAyahs && readerTarget.highlightAyahs.length > 0
@@ -414,8 +416,9 @@ export function ReaderView() {
     setSelectedBookmarkAyahs([]);
     setMultiBookmarkNote('');
     setBookmarkComposerOpen(false);
-    setRangeStartInput(1);
-    setRangeEndInput(1);
+    setRangeStartInput('');
+    setRangeEndInput('');
+    setBookmarkRangeError(null);
     if (pinnedTargetRef.current?.surah !== selectedSurah) {
       pinnedTargetRef.current = null;
       activeJumpRef.current = null;
@@ -566,8 +569,9 @@ export function ReaderView() {
       (b) => b.id === `quran:${surahData.number}:${ayah.number}`
     );
     setSelectedBookmarkAyahs([ayah.number]);
-    setRangeStartInput(ayah.number);
-    setRangeEndInput(ayah.number);
+    setRangeStartInput(String(ayah.number));
+    setRangeEndInput('');
+    setBookmarkRangeError(null);
     setMultiBookmarkNote(existing?.note ?? '');
     setBookmarkComposerOpen(true);
     updateLastRead(surahData.number, ayah.number);
@@ -587,18 +591,32 @@ export function ReaderView() {
 
   const applyRangeSelection = () => {
     const maxCount = currentMeta?.ayahCount ?? surahData?.ayahs.length ?? 1;
-    const s = Math.max(1, Math.min(maxCount, Math.floor(rangeStartInput) || 1));
-    const e = Math.max(1, Math.min(maxCount, Math.floor(rangeEndInput) || 1));
-    const from = Math.min(s, e);
-    const to = Math.max(s, e);
+    const validated = parseAndValidateAyahRange(rangeStartInput, rangeEndInput, maxCount);
+    if (!validated.ok) {
+      setBookmarkRangeError(validated.error);
+      return;
+    }
+    setBookmarkRangeError(null);
     const range: number[] = [];
-    for (let a = from; a <= to; a++) range.push(a);
+    for (let a = validated.ayahStart; a <= validated.ayahEnd; a++) range.push(a);
     setSelectedBookmarkAyahs((prev) => normalizeAyahNumbers([...prev, ...range]));
   };
 
   const handleSaveMultiBookmark = () => {
     if (!surahData || selectedBookmarkAyahs.length === 0) return;
-    const norm = normalizeAyahNumbers(selectedBookmarkAyahs);
+    const maxCount = currentMeta?.ayahCount ?? surahData.ayahs.length ?? 1;
+    let targetAyahs = selectedBookmarkAyahs;
+    if (rangeEndInput.trim() !== '') {
+      const validated = parseAndValidateAyahRange(rangeStartInput, rangeEndInput, maxCount);
+      if (!validated.ok) {
+        setBookmarkRangeError(validated.error);
+        return;
+      }
+      const range: number[] = [];
+      for (let a = validated.ayahStart; a <= validated.ayahEnd; a++) range.push(a);
+      targetAyahs = normalizeAyahNumbers([...selectedBookmarkAyahs, ...range]);
+    }
+    const norm = normalizeAyahNumbers(targetAyahs);
     const displayNameTh = currentMeta?.nameTh ?? surahData.metadata.nameTh;
     const firstAyah = surahData.ayahs.find((a) => a.number === norm[0]);
     const payload = buildQuranBookmarkItem({
@@ -611,6 +629,9 @@ export function ReaderView() {
     saveBookmark(payload);
     updateLastRead(surahData.number, norm[0]);
     setSelectedBookmarkAyahs([]);
+    setRangeStartInput('');
+    setRangeEndInput('');
+    setBookmarkRangeError(null);
     setMultiBookmarkNote('');
     setBookmarkComposerOpen(false);
   };
@@ -2059,36 +2080,96 @@ export function ReaderView() {
                 </div>
 
                 {/* Quick Range Picker */}
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-[var(--text-muted)]">เลือกช่วง:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={currentMeta?.ayahCount ?? 286}
-                    value={rangeStartInput}
-                    onChange={(e) => setRangeStartInput(Number(e.target.value))}
-                    aria-label="อายะฮ์เริ่มต้น"
-                    className="min-h-[32px] w-16 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-center font-semibold tabular-nums"
-                  />
-                  <span className="text-[var(--text-muted)]">–</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={currentMeta?.ayahCount ?? 286}
-                    value={rangeEndInput}
-                    onChange={(e) => setRangeEndInput(Number(e.target.value))}
-                    aria-label="อายะฮ์สุดท้าย"
-                    className="min-h-[32px] w-16 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-center font-semibold tabular-nums"
-                  />
-                  <button
-                    type="button"
-                    onClick={applyRangeSelection}
-                    className="min-h-[32px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
-                  >
-                    เพิ่มช่วง
-                  </button>
-                </div>
+                {(() => {
+                  const maxAyah = currentMeta?.ayahCount ?? 286;
+                  const parsedS = rangeStartInput.trim()
+                    ? Number.parseInt(rangeStartInput.trim(), 10)
+                    : 1;
+                  const validS =
+                    Number.isFinite(parsedS) && parsedS >= 1
+                      ? Math.min(maxAyah, parsedS)
+                      : 1;
+                  const endHint =
+                    validS < maxAyah ? `${validS}–${maxAyah}` : String(maxAyah);
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-[var(--text-muted)]">เลือกช่วง:</span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={rangeStartInput}
+                          onChange={(e) => {
+                            setRangeStartInput(e.target.value.replace(/\D/g, ''));
+                            setBookmarkRangeError(null);
+                          }}
+                          placeholder="1"
+                          aria-label="อายะฮ์เริ่มต้น"
+                          className="min-h-[32px] w-20 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-2 pr-6 text-center font-semibold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        {rangeStartInput !== '' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRangeStartInput('');
+                              setBookmarkRangeError(null);
+                            }}
+                            aria-label="ล้างอายะฮ์เริ่มต้น"
+                            title="ล้าง"
+                            className="absolute right-1 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-[var(--text-muted)]">–</span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={rangeEndInput}
+                          onChange={(e) => {
+                            setRangeEndInput(e.target.value.replace(/\D/g, ''));
+                            setBookmarkRangeError(null);
+                          }}
+                          placeholder={endHint}
+                          aria-label="อายะฮ์สุดท้าย"
+                          className="min-h-[32px] w-24 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-2 pr-6 text-center font-semibold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        {rangeEndInput !== '' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRangeEndInput('');
+                              setBookmarkRangeError(null);
+                            }}
+                            aria-label="ล้างอายะฮ์สุดท้าย"
+                            title="ล้าง"
+                            className="absolute right-1 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={applyRangeSelection}
+                        className="min-h-[32px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                      >
+                        เพิ่มช่วง
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
+
+              {bookmarkRangeError && (
+                <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)]">
+                  {bookmarkRangeError}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <input

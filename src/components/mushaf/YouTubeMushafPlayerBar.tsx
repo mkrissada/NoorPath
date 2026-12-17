@@ -329,58 +329,87 @@ export function YouTubeMushafPlayerBar({
       aria-label="ตัวเล่นคลิปอ่านพิเศษ YouTube"
     >
       <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)]/95 shadow-2xl backdrop-blur-md">
-        {/* Top Slim Control Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleTogglePlayPause}
-              disabled={!isOnline || (!playerReady && !loadError)}
-              aria-label={isPlayingNow ? 'พักคลิปชั่วคราว' : 'เล่นคลิป'}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {isPlayingNow ? (
-                <Pause className="h-4 w-4" />
-              ) : (
-                <Play className="h-4 w-4 ml-0.5" />
-              )}
-            </button>
+        {/* Top Compact Single-Line Control Row */}
+        <div className="px-3 pt-2.5 pb-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTogglePlayPause}
+                disabled={!isOnline || (!playerReady && !loadError)}
+                aria-label={isPlayingNow ? 'พักคลิปชั่วคราว' : 'เล่นคลิป'}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {isPlayingNow ? (
+                  <Pause className="h-4 w-4" />
+                ) : (
+                  <Play className="h-4 w-4 ml-0.5" />
+                )}
+              </button>
 
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <Youtube className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
-                <span className="truncate text-xs sm:text-sm font-bold text-[var(--text-primary)]">
-                  {clip.reciter_name}
-                </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Youtube className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+                  <span className="truncate whitespace-nowrap text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                    {clip.surah}. {surahNameTh} • {rangeLabel}
+                  </span>
+                </div>
+                <div className="truncate whitespace-nowrap text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {clip.reciter_name} • อายะฮ์ {activeAyah} • {formatClock(currentSec)}
+                  {durationSec > 0 ? `/${formatClock(durationSec)}` : ''}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular-nums">
-                <span className="font-semibold text-[var(--accent-text)]">
-                  {surahNameTh} ({rangeLabel})
-                </span>
-                <span>• กำลังซิงก์: อายะฮ์ {activeAyah}</span>
-                <span>
-                  • {formatClock(currentSec)}
-                  {durationSec > 0 ? ` / ${formatClock(durationSec)}` : ''}
-                </span>
-              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setCollapsed((v) => !v)}
+                aria-label={collapsed ? 'ขยายกล่องวิดีโอ' : 'พับกล่องวิดีโอ'}
+                title={collapsed ? 'ขยายกล่องวิดีโอ' : 'พับเก็บกล่องวิดีโอ (ยังเล่นเสียงต่อ)'}
+                className="flex h-8 items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {collapsed ? (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">แสดงวิดีโอ</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">พับเก็บ</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="ออกจากโหมดคลิปพิเศษ"
+                title="ปิดตัวเล่นและออกจากโหมดคลิปพิเศษ"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          {/* Slim Single-Row Quick Actions Strip */}
+          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
             {onToggleTranslation && (
               <button
                 type="button"
                 onClick={onToggleTranslation}
                 title={showTranslation ? 'ซ่อนคำแปลช่วงคลิป' : 'แสดงคำแปลช่วงคลิป'}
                 aria-label={showTranslation ? 'ซ่อนคำแปลช่วงคลิป' : 'แสดงคำแปลช่วงคลิป'}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
                   showTranslation
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Languages className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">คำแปล</span>
+                <Languages className="h-3 w-3" />
+                <span>คำแปล</span>
               </button>
             )}
 
@@ -390,10 +419,10 @@ export function YouTubeMushafPlayerBar({
                 onClick={onOpenReader}
                 title="ไปหน้าคำแปลและตัฟซีร"
                 aria-label="ไปหน้าคำแปลและตัฟซีร"
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
               >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">ตัฟซีร</span>
+                <BookOpen className="h-3 w-3" />
+                <span>ตัฟซีร</span>
               </button>
             )}
 
@@ -403,9 +432,10 @@ export function YouTubeMushafPlayerBar({
                 onClick={onEditClip}
                 title="แก้ไขคลิปนี้"
                 aria-label="แก้ไขคลิปนี้"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
               >
-                <Pencil className="h-3.5 w-3.5" />
+                <Pencil className="h-3 w-3" />
+                <span>แก้ไข</span>
               </button>
             )}
 
@@ -415,9 +445,10 @@ export function YouTubeMushafPlayerBar({
               disabled={!isOnline || !playerReady}
               title="เริ่มจากต้นคลิป"
               aria-label="เริ่มจากต้นคลิป"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3 w-3" />
+              <span>เริ่มใหม่</span>
             </button>
 
             <button
@@ -428,7 +459,7 @@ export function YouTubeMushafPlayerBar({
                   ? 'สลับเป็นแสดงเต็มซูเราะฮ์ (ไฮไลต์ช่วง)'
                   : 'สลับเป็นแสดงเฉพาะช่วงอายะฮ์ในคลิป'
               }
-              className={`hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+              className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
                 focusMode === 'focused'
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                   : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -436,45 +467,15 @@ export function YouTubeMushafPlayerBar({
             >
               {focusMode === 'focused' ? (
                 <>
-                  <Focus className="h-3.5 w-3.5" />
+                  <Focus className="h-3 w-3" />
                   <span>เฉพาะช่วง</span>
                 </>
               ) : (
                 <>
-                  <Eye className="h-3.5 w-3.5" />
+                  <Eye className="h-3 w-3" />
                   <span>เต็มซูเราะฮ์</span>
                 </>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              aria-label={collapsed ? 'ขยายกล่องวิดีโอ' : 'พับกล่องวิดีโอ'}
-              title={collapsed ? 'ขยายกล่องวิดีโอ' : 'พับเก็บกล่องวิดีโอ (ยังเล่นเสียงต่อ)'}
-              className="flex h-8 items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              {collapsed ? (
-                <>
-                  <ChevronUp className="h-3.5 w-3.5" />
-                  <span className="hidden xs:inline">แสดงวิดีโอ</span>
-                </>
-              ) : (
-                <>
-                  <ChevronDown className="h-3.5 w-3.5" />
-                  <span className="hidden xs:inline">พับเก็บ</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="ออกจากโหมดคลิปพิเศษ"
-              title="ปิดตัวเล่นและออกจากโหมดคลิปพิเศษ"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
-            >
-              <X className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -484,7 +485,7 @@ export function YouTubeMushafPlayerBar({
           className={
             collapsed
               ? 'pointer-events-none fixed bottom-0 right-0 -z-10 h-[200px] w-[240px] opacity-0'
-              : 'border-t border-[var(--border-color)] px-3 py-3'
+              : 'border-t border-[var(--border-color)] px-3 py-2.5'
           }
         >
           {!isOnline ? (
@@ -498,29 +499,22 @@ export function YouTubeMushafPlayerBar({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="flex flex-col sm:flex-row items-center gap-2.5">
               {/* Strictly >= 220px x 200px per YouTube IFrame policy */}
               <div
                 ref={playerHostRef}
                 className="h-[200px] w-[240px] min-h-[200px] min-w-[220px] shrink-0 overflow-hidden rounded-xl border border-[var(--border-color)] bg-black"
               />
 
-              <div className="min-w-0 flex-1 space-y-2 text-xs text-[var(--text-secondary)]">
-                {loadError ? (
-                  <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 font-medium text-[var(--danger)]">
-                    {loadError}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2.5 space-y-1">
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {clip.tag}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      ระบบจะเลื่อนไฮไลต์และบันทึกสถิติการอ่านให้อัตโนมัติตามอายะฮ์ที่ฟังถึง
-                    </div>
-                  </div>
-                )}
-              </div>
+              {loadError ? (
+                <div className="min-w-0 flex-1 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
+                  {loadError}
+                </div>
+              ) : (
+                <div className="hidden sm:block min-w-0 flex-1 text-[11px] text-[var(--text-muted)]">
+                  ระบบจะเลื่อนไฮไลต์และบันทึกสถิติการอ่านให้อัตโนมัติตามอายะฮ์ที่ฟังถึง
+                </div>
+              )}
             </div>
           )}
         </div>

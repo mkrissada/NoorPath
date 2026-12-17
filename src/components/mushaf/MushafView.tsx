@@ -44,6 +44,7 @@ import {
 import {
   buildSurahMushafSections,
   resolveSurahFromMushafTarget,
+  type SurahMushafSection,
 } from '../../lib/mushafSurah';
 import {
   ensureQcfPageFont,
@@ -62,8 +63,10 @@ import {
   buildClipAyahNumbers,
   getClipsForSurah,
   getClipAyahWordBounds,
+  groupClipAyahsIntoTranslationChunks,
   hasClipPartialAyah,
   mergeYouTubeClips,
+  parseAndValidateAyahRange,
   splitTextByHighlight,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
@@ -232,6 +235,8 @@ export function MushafView() {
   const [selectedAyah, setSelectedAyah] = useState<SelectedAyahContext | null>(null);
   const [bookmarkPanelOpen, setBookmarkPanelOpen] = useState(false);
   const [selectedAyahNums, setSelectedAyahNums] = useState<number[]>([]);
+  const [bookmarkRangeEndInput, setBookmarkRangeEndInput] = useState('');
+  const [bookmarkRangeError, setBookmarkRangeError] = useState<string | null>(null);
   const [multiBookmarkNote, setMultiBookmarkNote] = useState('');
   const [showBriefThai, setShowBriefThai] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -263,6 +268,8 @@ export function MushafView() {
   const ayahRefs = useRef<Map<number, HTMLElement>>(new Map());
   const sectionRefs = useRef<Map<number, HTMLElement>>(new Map());
   const tafsirSectionRef = useRef<HTMLElement | null>(null);
+  const mushafCardRef = useRef<HTMLDivElement | null>(null);
+  const [mushafContentWidth, setMushafContentWidth] = useState<number>(0);
 
   const surahsByNum = useMemo(() => {
     const map = new Map<number, SurahMeta>();
@@ -411,6 +418,48 @@ export function MushafView() {
     );
   }, [isYtClipForCurrentSurah, activeYtClip, surahData]);
 
+  const isInterleavedYtTranslation = Boolean(
+    isYtClipForCurrentSurah &&
+      activeYtClip &&
+      ytFocusMode === 'focused' &&
+      showYtClipTranslation
+  );
+
+  // Track inner content width of Mushaf card for accurate 2-line Arabic chunking
+  useEffect(() => {
+    const el = mushafCardRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    const measure = () => {
+      const cs = window.getComputedStyle(el);
+      const padX =
+        (Number.parseFloat(cs.paddingLeft) || 0) +
+        (Number.parseFloat(cs.paddingRight) || 0);
+      const next = Math.max(0, Math.round(el.clientWidth - padX));
+      if (next > 0) {
+        setMushafContentWidth((prev) => (Math.abs(next - prev) >= 4 ? next : prev));
+      }
+    };
+
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const next = Math.max(0, Math.round(entry.contentRect.width));
+        if (next > 0) {
+          setMushafContentWidth((prev) => (Math.abs(next - prev) >= 4 ? next : prev));
+        }
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loading, surahData?.number, isFullscreen, isFullWidth]);
+
   // Progressive QCF V2 font loading for all pages of the current Surah (both Mobile & PC)
   useEffect(() => {
     if (renderMode !== 'qcf-v2' || pageNumbers.length === 0) return;
@@ -528,6 +577,8 @@ export function MushafView() {
       setSelectedAyah(null);
       setSelectedAyahNums([]);
       setBookmarkPanelOpen(false);
+      setBookmarkRangeEndInput('');
+      setBookmarkRangeError(null);
       setMultiBookmarkNote('');
       setShowBriefThai(false);
       setNoteModalOpen(false);
@@ -778,9 +829,13 @@ export function MushafView() {
           if (next.length === 0) {
             setSelectedAyah(null);
             setBookmarkPanelOpen(false);
+            setBookmarkRangeEndInput('');
+            setBookmarkRangeError(null);
             return [];
           }
           setSelectedAyah(ctx);
+          setBookmarkRangeEndInput(next.length > 1 ? String(next[next.length - 1]) : '');
+          setBookmarkRangeError(null);
           return next;
         });
         setShowBriefThai(false);
@@ -789,34 +844,60 @@ export function MushafView() {
 
       setSelectedAyah(ctx);
       setSelectedAyahNums([ctx.ayah.number]);
+      setBookmarkRangeEndInput('');
+      setBookmarkRangeError(null);
       setShowBriefThai(false);
     },
     [surahData, surahsByNum, bookmarkPanelOpen, selectedAyah, updateLastRead]
   );
 
-  const handleRangeEndChange = (targetEnd: number) => {
+  const handleBookmarkRangeEndInputChange = (raw: string) => {
     if (!selectedAyah) return;
+    const digits = raw.replace(/\D/g, '');
+    setBookmarkRangeEndInput(digits);
+    setBookmarkRangeError(null);
     const minNum = effectiveSelectedNums[0] ?? selectedAyah.ayah.number;
-    const clampedEnd = Math.max(
-      minNum,
-      Math.min(selectedSurahMaxAyah, Math.floor(targetEnd) || minNum)
-    );
-    const range: number[] = [];
-    for (let a = minNum; a <= clampedEnd; a++) range.push(a);
-    setSelectedAyahNums(range);
+    if (digits === '') {
+      setSelectedAyahNums([minNum]);
+      return;
+    }
+    const parsed = Number.parseInt(digits, 10);
+    if (Number.isFinite(parsed) && parsed >= minNum && parsed <= selectedSurahMaxAyah) {
+      const range: number[] = [];
+      for (let a = minNum; a <= parsed; a++) range.push(a);
+      setSelectedAyahNums(range);
+    }
   };
 
   const handleSaveMultiBookmark = () => {
     if (!selectedAyah || effectiveSelectedNums.length === 0) return;
+    const minNum = effectiveSelectedNums[0] ?? selectedAyah.ayah.number;
+    let finalAyahs = effectiveSelectedNums;
+    if (bookmarkRangeEndInput.trim() !== '') {
+      const validated = parseAndValidateAyahRange(
+        String(minNum),
+        bookmarkRangeEndInput,
+        selectedSurahMaxAyah
+      );
+      if (!validated.ok) {
+        setBookmarkRangeError(validated.error);
+        return;
+      }
+      const range: number[] = [];
+      for (let a = validated.ayahStart; a <= validated.ayahEnd; a++) range.push(a);
+      finalAyahs = range;
+    }
     const payload = buildQuranBookmarkItem({
       surah: selectedAyah.surah,
       surahNameTh: selectedAyah.surahNameTh,
-      ayahs: effectiveSelectedNums,
+      ayahs: finalAyahs,
       subtitle: selectedAyah.ayah.translations.th_kfgqpc.slice(0, 80),
       note: multiBookmarkNote.trim(),
     });
     saveBookmark(payload);
     setBookmarkPanelOpen(false);
+    setBookmarkRangeEndInput('');
+    setBookmarkRangeError(null);
     setMultiBookmarkNote('');
   };
 
@@ -837,6 +918,317 @@ export function MushafView() {
 
   const showBismillah =
     Boolean(surahData) && selectedSurah !== 1 && selectedSurah !== 9;
+
+  const renderAyahSpan = (sec: SurahMushafSection, ayah: AyahData) => {
+    if (!surahData) return null;
+    const key = `${surahData.number}:${ayah.number}`;
+    const isSelected = selectedKeys.has(key);
+    const isPlayingAyah =
+      currentSurah === surahData.number && currentAyah === ayah.number;
+    const isYtActiveAyah =
+      isYtClipForCurrentSurah && ytActiveAyah === ayah.number;
+    const isYtRangeHighlight =
+      isYtClipForCurrentSurah &&
+      activeYtClip !== null &&
+      ytFocusMode === 'highlight-full' &&
+      ayah.number >= activeYtClip.ayah_start &&
+      ayah.number <= activeYtClip.ayah_end;
+    const hifzStatus = getHifzStatus(key);
+    const bookmarked = isQuranAyahBookmarked(surahData.number, ayah.number);
+    const qcfTokens = sec.qcfWordsByAyah.get(ayah.number);
+    const useQcfV4Tajweed =
+      tajweedMode &&
+      qcfV4FontTick >= 0 &&
+      Boolean(qcfTokens && qcfTokens.length > 0) &&
+      qcfTokens!.every((t) => isQcfV4PageFontLoaded(t.page));
+    const useQcfAyah =
+      !useQcfV4Tajweed &&
+      renderMode === 'qcf-v2' &&
+      qcfFontTick >= 0 &&
+      Boolean(qcfTokens && qcfTokens.length > 0) &&
+      qcfTokens!.every((t) => isQcfPageFontLoaded(t.page));
+
+    const qcfNonEndCount = qcfTokens
+      ? qcfTokens.filter((w) => !w.isEnd).length
+      : 0;
+    const plainWords =
+      ayah.words && ayah.words.length > 0
+        ? ayah.words
+        : ayah.arabic.trim().split(/\s+/).filter(Boolean);
+    const isWithinActiveYtClip =
+      isYtClipForCurrentSurah &&
+      activeYtClip !== null &&
+      ayah.number >= activeYtClip.ayah_start &&
+      ayah.number <= activeYtClip.ayah_end;
+    const clipWordCount =
+      (useQcfV4Tajweed || useQcfAyah) && qcfTokens
+        ? qcfNonEndCount
+        : plainWords.length;
+    const clipBounds =
+      isWithinActiveYtClip && activeYtClip
+        ? getClipAyahWordBounds(activeYtClip, ayah.number, clipWordCount)
+        : null;
+    const isSlicedView = Boolean(
+      clipBounds?.isPartial &&
+        ytFocusMode === 'focused' &&
+        !showFullPartialAyah
+    );
+    const isPartialFullHighlight = Boolean(
+      clipBounds?.isPartial &&
+        (showFullPartialAyah || ytFocusMode === 'highlight-full')
+    );
+
+    let qcfNonEndCursor = -1;
+
+    return (
+      <span
+        key={key}
+        data-ayah-num={ayah.number}
+        ref={(el) => {
+          if (el) ayahRefs.current.set(ayah.number, el);
+          else ayahRefs.current.delete(ayah.number);
+        }}
+        role="button"
+        tabIndex={0}
+        onClick={() => handleSelectAyah(ayah)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleSelectAyah(ayah);
+          }
+        }}
+        className={`cursor-pointer rounded-md px-0.5 transition-colors ${
+          isPartialFullHighlight
+            ? 'hover:bg-[var(--bg-subtle)]/40'
+            : isPlayingAyah || isYtActiveAyah
+              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent)]'
+              : isSelected
+                ? 'bg-[var(--gold-soft)] ring-1 ring-[var(--gold)]'
+                : isYtRangeHighlight
+                  ? 'bg-[var(--gold-soft)]/50 ring-1 ring-[var(--gold)]/45'
+                  : 'hover:bg-[var(--bg-subtle)]/70'
+        }`}
+      >
+        {(useQcfV4Tajweed || useQcfAyah) && qcfTokens ? (
+          <>
+            {isSlicedView && clipBounds && clipBounds.startWord > 0 && (
+              <span className="text-[var(--text-muted)]">… </span>
+            )}
+            {qcfTokens.map((w, wIdx) => {
+              const wordIdx = !w.isEnd ? ++qcfNonEndCursor : -1;
+              if (isSlicedView && clipBounds) {
+                if (
+                  !w.isEnd &&
+                  (wordIdx < clipBounds.startWord || wordIdx >= clipBounds.endWord)
+                ) {
+                  return null;
+                }
+                if (w.isEnd && !clipBounds.includeEndMarker) {
+                  return null;
+                }
+              }
+
+              const isWordHighlighted =
+                isPartialFullHighlight &&
+                clipBounds !== null &&
+                !w.isEnd &&
+                wordIdx >= clipBounds.startWord &&
+                wordIdx < clipBounds.endWord;
+              const isWordMuted =
+                isPartialFullHighlight &&
+                showFullPartialAyah &&
+                clipBounds !== null &&
+                !isWordHighlighted &&
+                !w.isEnd;
+
+              const tokenStyle: React.CSSProperties & { fontPalette?: string } =
+                useQcfV4Tajweed
+                  ? {
+                      fontFamily: `"${getQcfV4FontFamily(w.page)}", "${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                      fontPalette: getQcfV4FontPalette(w.page, settings.theme),
+                    }
+                  : {
+                      fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
+                    };
+              return (
+                <Fragment key={wIdx}>
+                  {wIdx > 0 ? ' ' : ''}
+                  <span
+                    className={
+                      w.isEnd
+                        ? hifzStatus === 'memorized'
+                          ? 'text-[var(--accent)]'
+                          : bookmarked
+                            ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                            : 'text-[var(--ayah-marker)]'
+                        : isWordHighlighted
+                          ? 'rounded bg-[var(--gold-soft)] px-0.5 text-[var(--text-primary)]'
+                          : isWordMuted
+                            ? 'opacity-50'
+                            : undefined
+                    }
+                    style={tokenStyle}
+                  >
+                    {w.code}
+                  </span>
+                </Fragment>
+              );
+            })}
+            {isSlicedView && clipBounds && !clipBounds.includeEndMarker && (
+              <span className="text-[var(--text-muted)]"> …</span>
+            )}
+          </>
+        ) : isSlicedView && clipBounds ? (
+          <span className="font-arabic">
+            {clipBounds.startWord > 0 ? '… ' : ''}
+            {plainWords.slice(clipBounds.startWord, clipBounds.endWord).join(' ')}{' '}
+            {clipBounds.includeEndMarker ? (
+              <span
+                className={`mx-0.5 inline-block text-[0.75em] ${
+                  hifzStatus === 'memorized'
+                    ? 'text-[var(--accent)]'
+                    : bookmarked
+                      ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                      : 'text-[var(--ayah-marker)]'
+                }`}
+              >
+                ﴿{toArabicDigits(ayah.number)}﴾
+              </span>
+            ) : (
+              <span className="text-[var(--text-muted)]">…</span>
+            )}
+          </span>
+        ) : isPartialFullHighlight && clipBounds ? (
+          <span className="font-arabic">
+            {plainWords.map((pw, pIdx) => {
+              const inSlice =
+                pIdx >= clipBounds.startWord && pIdx < clipBounds.endWord;
+              return (
+                <Fragment key={pIdx}>
+                  {pIdx > 0 ? ' ' : ''}
+                  <span
+                    className={
+                      inSlice
+                        ? 'rounded bg-[var(--gold-soft)] px-0.5 text-[var(--text-primary)]'
+                        : showFullPartialAyah
+                          ? 'opacity-50'
+                          : undefined
+                    }
+                  >
+                    {pw}
+                  </span>
+                </Fragment>
+              );
+            })}{' '}
+            <span
+              className={`mx-0.5 inline-block text-[0.75em] ${
+                hifzStatus === 'memorized'
+                  ? 'text-[var(--accent)]'
+                  : bookmarked
+                    ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                    : 'text-[var(--ayah-marker)]'
+              }`}
+            >
+              ﴿{toArabicDigits(ayah.number)}﴾
+            </span>
+          </span>
+        ) : (
+          <span className="font-arabic">
+            {ayah.arabic}{' '}
+            <span
+              className={`mx-0.5 inline-block text-[0.75em] ${
+                hifzStatus === 'memorized'
+                  ? 'text-[var(--accent)]'
+                  : bookmarked
+                    ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
+                    : 'text-[var(--ayah-marker)]'
+              }`}
+            >
+              ﴿{toArabicDigits(ayah.number)}﴾
+            </span>
+          </span>
+        )}{' '}
+      </span>
+    );
+  };
+
+  const renderClipAyahTranslationCard = (
+    ayah: AyahData,
+    variant: 'inline' | 'panel' = 'inline'
+  ) => {
+    if (!activeYtClip) return null;
+    const activeKey = settings.activeTranslations[0] ?? 'th_kfgqpc';
+    const fullTrans = ayah.translations[activeKey] || ayah.translations.th_kfgqpc;
+    const customExcerpt = activeYtClip.custom_translations?.[String(ayah.number)];
+    const highlightedSplit =
+      customExcerpt && showFullPartialAyah
+        ? splitTextByHighlight(fullTrans, customExcerpt)
+        : null;
+    const isActiveLine = ytActiveAyah === ayah.number;
+    return (
+      <div
+        key={`trans-${ayah.number}`}
+        className={`rounded-xl border p-3 transition-colors ${
+          isActiveLine
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/35'
+            : variant === 'inline'
+              ? 'border-[var(--border-color)] bg-[var(--bg-surface)]'
+              : 'border-[var(--border-color)] bg-[var(--bg-elevated)]'
+        }`}
+      >
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)] tabular-nums">
+              {activeYtClip.surah}:{ayah.number}
+            </span>
+            {customExcerpt && !showFullPartialAyah && (
+              <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                คำแปลส่วนที่ทอน
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              jumpToReader(
+                activeYtClip.surah,
+                ayah.number,
+                buildClipAyahNumbers(activeYtClip.ayah_start, activeYtClip.ayah_end)
+              )
+            }
+            className="text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
+          >
+            ดูตัฟซีร →
+          </button>
+        </div>
+        {customExcerpt && !showFullPartialAyah ? (
+          <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+            {customExcerpt}
+          </p>
+        ) : highlightedSplit ? (
+          <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
+            {highlightedSplit.before}
+            <mark className="rounded bg-[var(--gold-soft)] px-1 py-0.5 font-medium text-[var(--text-primary)]">
+              {highlightedSplit.match}
+            </mark>
+            {highlightedSplit.after}
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+              {fullTrans}
+            </p>
+            {customExcerpt && showFullPartialAyah && (
+              <div className="rounded-lg border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-2.5 py-1.5 text-xs text-[var(--text-primary)]">
+                <span className="font-semibold">ส่วนที่ตัดในคลิป: </span>
+                {customExcerpt}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -1478,16 +1870,16 @@ export function MushafView() {
 
               {/* Focused Ayah Range Banner (when a YouTube clip is active on this Surah) */}
               {isYtClipForCurrentSurah && activeYtClip && (
-                <div className="rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs sm:text-sm font-bold text-[var(--accent-text)]">
-                      🎬 {activeYtClip.reciter_name} • อายะฮ์ {activeYtClip.ayah_start}–
-                      {activeYtClip.ayah_end}
+                <div className="rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="truncate text-xs sm:text-sm font-bold text-[var(--accent-text)]">
+                      🎬 {activeYtClip.surah}. {surahData.metadata.nameTh} • อายะฮ์{' '}
+                      {activeYtClip.ayah_start === activeYtClip.ayah_end
+                        ? activeYtClip.ayah_start
+                        : `${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`}
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      {ytFocusMode === 'focused'
-                        ? `กำลังแสดงเฉพาะช่วงอายะฮ์ที่ ${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`
-                        : `กำลังแสดงเต็มซูเราะฮ์พร้อมไฮไลต์ช่วงอายะฮ์ที่ ${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`}
+                    <div className="truncate text-[11px] text-[var(--text-secondary)]">
+                      {activeYtClip.reciter_name}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1582,11 +1974,51 @@ export function MushafView() {
               )}
 
               {/* Flowing Surah Sections (Strictly this Surah only, naturally wrapping on Android & PC) */}
-              <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 sm:px-7 py-5 sm:py-6 shadow-[var(--shadow-card)] space-y-6">
+              <div
+                ref={mushafCardRef}
+                className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3.5 sm:px-7 py-5 sm:py-6 shadow-[var(--shadow-card)] space-y-6"
+              >
                 {displayedSections.map((sec, secIdx) => {
                   const secAllRead = sec.ayahs.every((a) =>
                     isAyahRead(surahData.number, a.number)
                   );
+                  const interleavedChunks =
+                    isInterleavedYtTranslation && activeYtClip
+                      ? groupClipAyahsIntoTranslationChunks(
+                          sec.ayahs.map((ayah) => {
+                            const plainWords =
+                              ayah.words && ayah.words.length > 0
+                                ? ayah.words
+                                : ayah.arabic.trim().split(/\s+/).filter(Boolean);
+                            const clipBounds = getClipAyahWordBounds(
+                              activeYtClip,
+                              ayah.number,
+                              plainWords.length
+                            );
+                            const isSlicedView = Boolean(
+                              clipBounds.isPartial && !showFullPartialAyah
+                            );
+                            return {
+                              ayahNumber: ayah.number,
+                              visibleArabicText: isSlicedView
+                                ? plainWords
+                                    .slice(clipBounds.startWord, clipBounds.endWord)
+                                    .join(' ')
+                                : ayah.arabic,
+                              includeEndMarker: isSlicedView
+                                ? clipBounds.includeEndMarker
+                                : true,
+                              data: ayah,
+                            };
+                          }),
+                          {
+                            containerWidth: mushafContentWidth || undefined,
+                            fontSize: settings.mushafFontSize,
+                            maxLines: 2,
+                          }
+                        )
+                      : null;
+
                   return (
                     <section
                       key={`sec-${surahData.number}-${sec.page}`}
@@ -1612,259 +2044,59 @@ export function MushafView() {
                         </div>
                       )}
 
-                      <p
-                        dir="rtl"
-                        className={`m-0 text-justify text-[var(--text-primary)] select-text ${
-                          tajweedMode ? 'tajweed-enabled leading-[2.28]' : 'leading-[2.2]'
-                        }`}
-                        style={{
-                          fontSize: `${settings.mushafFontSize}px`,
-                          textAlignLast: 'center',
-                        }}
-                      >
-                        {sec.ayahs.map((ayah) => {
-                          const key = `${surahData.number}:${ayah.number}`;
-                          const isSelected = selectedKeys.has(key);
-                          const isPlayingAyah =
-                            currentSurah === surahData.number &&
-                            currentAyah === ayah.number;
-                          const isYtActiveAyah =
-                            isYtClipForCurrentSurah && ytActiveAyah === ayah.number;
-                          const isYtRangeHighlight =
-                            isYtClipForCurrentSurah &&
-                            activeYtClip !== null &&
-                            ytFocusMode === 'highlight-full' &&
-                            ayah.number >= activeYtClip.ayah_start &&
-                            ayah.number <= activeYtClip.ayah_end;
-                          const hifzStatus = getHifzStatus(key);
-                          const bookmarked = isQuranAyahBookmarked(
-                            surahData.number,
-                            ayah.number
-                          );
-                          const qcfTokens = sec.qcfWordsByAyah.get(ayah.number);
-                          const useQcfV4Tajweed =
-                            tajweedMode &&
-                            qcfV4FontTick >= 0 &&
-                            Boolean(qcfTokens && qcfTokens.length > 0) &&
-                            qcfTokens!.every((t) => isQcfV4PageFontLoaded(t.page));
-                          const useQcfAyah =
-                            !useQcfV4Tajweed &&
-                            renderMode === 'qcf-v2' &&
-                            qcfFontTick >= 0 &&
-                            Boolean(qcfTokens && qcfTokens.length > 0) &&
-                            qcfTokens!.every((t) => isQcfPageFontLoaded(t.page));
-
-                          const qcfNonEndCount = qcfTokens
-                            ? qcfTokens.filter((w) => !w.isEnd).length
-                            : 0;
-                          const plainWords =
-                            ayah.words && ayah.words.length > 0
-                              ? ayah.words
-                              : ayah.arabic.trim().split(/\s+/).filter(Boolean);
-                          const isWithinActiveYtClip =
-                            isYtClipForCurrentSurah &&
-                            activeYtClip !== null &&
-                            ayah.number >= activeYtClip.ayah_start &&
-                            ayah.number <= activeYtClip.ayah_end;
-                          const clipWordCount =
-                            (useQcfV4Tajweed || useQcfAyah) && qcfTokens
-                              ? qcfNonEndCount
-                              : plainWords.length;
-                          const clipBounds = isWithinActiveYtClip && activeYtClip
-                            ? getClipAyahWordBounds(activeYtClip, ayah.number, clipWordCount)
-                            : null;
-                          const isSlicedView = Boolean(
-                            clipBounds?.isPartial &&
-                              ytFocusMode === 'focused' &&
-                              !showFullPartialAyah
-                          );
-                          const isPartialFullHighlight = Boolean(
-                            clipBounds?.isPartial &&
-                              (showFullPartialAyah || ytFocusMode === 'highlight-full')
-                          );
-
-                          let qcfNonEndCursor = -1;
-
-                          return (
-                            <span
-                              key={key}
-                              data-ayah-num={ayah.number}
-                              ref={(el) => {
-                                if (el) ayahRefs.current.set(ayah.number, el);
-                                else ayahRefs.current.delete(ayah.number);
-                              }}
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => handleSelectAyah(ayah)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  handleSelectAyah(ayah);
-                                }
-                              }}
-                              className={`cursor-pointer rounded-md px-0.5 transition-colors ${
-                                isPartialFullHighlight
-                                  ? 'hover:bg-[var(--bg-subtle)]/40'
-                                  : isPlayingAyah || isYtActiveAyah
-                                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent)]'
-                                    : isSelected
-                                      ? 'bg-[var(--gold-soft)] ring-1 ring-[var(--gold)]'
-                                      : isYtRangeHighlight
-                                        ? 'bg-[var(--gold-soft)]/50 ring-1 ring-[var(--gold)]/45'
-                                        : 'hover:bg-[var(--bg-subtle)]/70'
-                              }`}
+                      {interleavedChunks ? (
+                        <div className="space-y-4">
+                          {interleavedChunks.map((chunk) => (
+                            <div
+                              key={`yt-chunk-${sec.page}-${chunk.ayahNumbers[0]}`}
+                              className="space-y-3"
                             >
-                              {(useQcfV4Tajweed || useQcfAyah) && qcfTokens ? (
-                                <>
-                                  {isSlicedView && clipBounds && clipBounds.startWord > 0 && (
-                                    <span className="text-[var(--text-muted)]">… </span>
-                                  )}
-                                  {qcfTokens.map((w, wIdx) => {
-                                    const wordIdx = !w.isEnd ? ++qcfNonEndCursor : -1;
-                                    if (isSlicedView && clipBounds) {
-                                      if (!w.isEnd && (wordIdx < clipBounds.startWord || wordIdx >= clipBounds.endWord)) {
-                                        return null;
-                                      }
-                                      if (w.isEnd && !clipBounds.includeEndMarker) {
-                                        return null;
-                                      }
-                                    }
-
-                                    const isWordHighlighted =
-                                      isPartialFullHighlight &&
-                                      clipBounds !== null &&
-                                      !w.isEnd &&
-                                      wordIdx >= clipBounds.startWord &&
-                                      wordIdx < clipBounds.endWord;
-                                    const isWordMuted =
-                                      isPartialFullHighlight &&
-                                      showFullPartialAyah &&
-                                      clipBounds !== null &&
-                                      !isWordHighlighted &&
-                                      !w.isEnd;
-
-                                    const tokenStyle: React.CSSProperties & { fontPalette?: string } =
-                                      useQcfV4Tajweed
-                                        ? {
-                                            fontFamily: `"${getQcfV4FontFamily(w.page)}", "${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
-                                            fontPalette: getQcfV4FontPalette(w.page, settings.theme),
-                                          }
-                                        : {
-                                            fontFamily: `"${getQcfFontFamily(w.page)}", "UthmanicHafs", serif`,
-                                          };
-                                    return (
-                                      <Fragment key={wIdx}>
-                                        {wIdx > 0 ? ' ' : ''}
-                                        <span
-                                          className={
-                                            w.isEnd
-                                              ? hifzStatus === 'memorized'
-                                                ? 'text-[var(--accent)]'
-                                                : bookmarked
-                                                  ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
-                                                  : 'text-[var(--ayah-marker)]'
-                                              : isWordHighlighted
-                                                ? 'rounded bg-[var(--gold-soft)] px-0.5 text-[var(--text-primary)]'
-                                                : isWordMuted
-                                                  ? 'opacity-50'
-                                                  : undefined
-                                          }
-                                          style={tokenStyle}
-                                        >
-                                          {w.code}
-                                        </span>
-                                      </Fragment>
-                                    );
-                                  })}
-                                  {isSlicedView && clipBounds && !clipBounds.includeEndMarker && (
-                                    <span className="text-[var(--text-muted)]"> …</span>
-                                  )}
-                                </>
-                              ) : isSlicedView && clipBounds ? (
-                                <span className="font-arabic">
-                                  {clipBounds.startWord > 0 ? '… ' : ''}
-                                  {plainWords
-                                    .slice(clipBounds.startWord, clipBounds.endWord)
-                                    .join(' ')}{' '}
-                                  {clipBounds.includeEndMarker ? (
-                                    <span
-                                      className={`mx-0.5 inline-block text-[0.75em] ${
-                                        hifzStatus === 'memorized'
-                                          ? 'text-[var(--accent)]'
-                                          : bookmarked
-                                            ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
-                                            : 'text-[var(--ayah-marker)]'
-                                      }`}
-                                    >
-                                      ﴿{toArabicDigits(ayah.number)}﴾
-                                    </span>
-                                  ) : (
-                                    <span className="text-[var(--text-muted)]">…</span>
-                                  )}
-                                </span>
-                              ) : isPartialFullHighlight && clipBounds ? (
-                                <span className="font-arabic">
-                                  {plainWords.map((pw, pIdx) => {
-                                    const inSlice =
-                                      pIdx >= clipBounds.startWord && pIdx < clipBounds.endWord;
-                                    return (
-                                      <Fragment key={pIdx}>
-                                        {pIdx > 0 ? ' ' : ''}
-                                        <span
-                                          className={
-                                            inSlice
-                                              ? 'rounded bg-[var(--gold-soft)] px-0.5 text-[var(--text-primary)]'
-                                              : showFullPartialAyah
-                                                ? 'opacity-50'
-                                                : undefined
-                                          }
-                                        >
-                                          {pw}
-                                        </span>
-                                      </Fragment>
-                                    );
-                                  })}{' '}
-                                  <span
-                                    className={`mx-0.5 inline-block text-[0.75em] ${
-                                      hifzStatus === 'memorized'
-                                        ? 'text-[var(--accent)]'
-                                        : bookmarked
-                                          ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
-                                          : 'text-[var(--ayah-marker)]'
-                                    }`}
-                                  >
-                                    ﴿{toArabicDigits(ayah.number)}﴾
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="font-arabic">
-                                  {ayah.arabic}{' '}
-                                  <span
-                                    className={`mx-0.5 inline-block text-[0.75em] ${
-                                      hifzStatus === 'memorized'
-                                        ? 'text-[var(--accent)]'
-                                        : bookmarked
-                                          ? 'text-[var(--ayah-marker)] underline decoration-[var(--gold)] decoration-2'
-                                          : 'text-[var(--ayah-marker)]'
-                                    }`}
-                                  >
-                                    ﴿{toArabicDigits(ayah.number)}﴾
-                                  </span>
-                                </span>
-                              )}{' '}
-                            </span>
-                          );
-                        })}
-                      </p>
+                              <p
+                                dir="rtl"
+                                className={`m-0 text-justify text-[var(--text-primary)] select-text ${
+                                  tajweedMode
+                                    ? 'tajweed-enabled leading-[2.28]'
+                                    : 'leading-[2.2]'
+                                }`}
+                                style={{
+                                  fontSize: `${settings.mushafFontSize}px`,
+                                  textAlignLast: 'center',
+                                }}
+                              >
+                                {chunk.ayahs.map((ayah) => renderAyahSpan(sec, ayah))}
+                              </p>
+                              <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)]/70 p-2.5 sm:p-3 space-y-2">
+                                {chunk.ayahs.map((ayah) =>
+                                  renderClipAyahTranslationCard(ayah)
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p
+                          dir="rtl"
+                          className={`m-0 text-justify text-[var(--text-primary)] select-text ${
+                            tajweedMode ? 'tajweed-enabled leading-[2.28]' : 'leading-[2.2]'
+                          }`}
+                          style={{
+                            fontSize: `${settings.mushafFontSize}px`,
+                            textAlignLast: 'center',
+                          }}
+                        >
+                          {sec.ayahs.map((ayah) => renderAyahSpan(sec, ayah))}
+                        </p>
+                      )}
                     </section>
                   );
                 })}
               </div>
 
-              {/* Optional Translation Panel for Active YouTube Clip Range */}
+              {/* Optional Bottom Translation Panel for Active YouTube Clip Range (when not interleaved inline) */}
               {isYtClipForCurrentSurah &&
                 activeYtClip &&
                 showYtClipTranslation &&
+                !isInterleavedYtTranslation &&
                 ytClipAyahs.length > 0 && (
                   <div className="rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1885,82 +2117,7 @@ export function MushafView() {
                     </div>
 
                     <div className="space-y-2">
-                      {ytClipAyahs.map((ayah) => {
-                        const activeKey = settings.activeTranslations[0] ?? 'th_kfgqpc';
-                        const fullTrans =
-                          ayah.translations[activeKey] || ayah.translations.th_kfgqpc;
-                        const customExcerpt =
-                          activeYtClip.custom_translations?.[String(ayah.number)];
-                        const highlightedSplit =
-                          customExcerpt && showFullPartialAyah
-                            ? splitTextByHighlight(fullTrans, customExcerpt)
-                            : null;
-                        const isActiveLine = ytActiveAyah === ayah.number;
-                        return (
-                          <div
-                            key={ayah.number}
-                            className={`rounded-xl border p-3 transition-colors ${
-                              isActiveLine
-                                ? 'border-[var(--accent)] bg-[var(--accent-soft)]/35'
-                                : 'border-[var(--border-color)] bg-[var(--bg-elevated)]'
-                            }`}
-                          >
-                            <div className="mb-1 flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)] tabular-nums">
-                                  {activeYtClip.surah}:{ayah.number}
-                                </span>
-                                {customExcerpt && !showFullPartialAyah && (
-                                  <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-                                    คำแปลส่วนที่ทอน
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  jumpToReader(
-                                    activeYtClip.surah,
-                                    ayah.number,
-                                    buildClipAyahNumbers(
-                                      activeYtClip.ayah_start,
-                                      activeYtClip.ayah_end
-                                    )
-                                  )
-                                }
-                                className="text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
-                              >
-                                ดูตัฟซีร →
-                              </button>
-                            </div>
-                            {customExcerpt && !showFullPartialAyah ? (
-                              <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
-                                {customExcerpt}
-                              </p>
-                            ) : highlightedSplit ? (
-                              <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
-                                {highlightedSplit.before}
-                                <mark className="rounded bg-[var(--gold-soft)] px-1 py-0.5 font-medium text-[var(--text-primary)]">
-                                  {highlightedSplit.match}
-                                </mark>
-                                {highlightedSplit.after}
-                              </p>
-                            ) : (
-                              <div className="space-y-1.5">
-                                <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
-                                  {fullTrans}
-                                </p>
-                                {customExcerpt && showFullPartialAyah && (
-                                  <div className="rounded-lg border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-2.5 py-1.5 text-xs text-[var(--text-primary)]">
-                                    <span className="font-semibold">ส่วนที่ตัดในคลิป: </span>
-                                    {customExcerpt}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {ytClipAyahs.map((ayah) => renderClipAyahTranslationCard(ayah, 'panel'))}
                     </div>
                   </div>
                 )}
@@ -2292,6 +2449,8 @@ export function MushafView() {
                     setSelectedAyah(null);
                     setSelectedAyahNums([]);
                     setBookmarkPanelOpen(false);
+                    setBookmarkRangeEndInput('');
+                    setBookmarkRangeError(null);
                   }}
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
                   title="ปิดแถบเครื่องมืออายะฮ์"
@@ -2401,6 +2560,15 @@ export function MushafView() {
                       }
                       const existing = bookmarks.find((b) => b.id === selectedBookmarkId);
                       setMultiBookmarkNote(existing?.note ?? '');
+                      setBookmarkRangeEndInput(
+                        effectiveSelectedNums.length > 1
+                          ? String(effectiveSelectedNums[effectiveSelectedNums.length - 1])
+                          : ''
+                      );
+                      setBookmarkRangeError(null);
+                    } else {
+                      setBookmarkRangeEndInput('');
+                      setBookmarkRangeError(null);
                     }
                     return next;
                   });
@@ -2459,54 +2627,84 @@ export function MushafView() {
               </button>
             </div>
 
-            {(bookmarkPanelOpen || effectiveSelectedNums.length > 1) && (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gold)]/50 bg-[var(--gold-soft)]/35 p-2.5 text-xs">
-                <span className="font-semibold text-[var(--text-primary)]">
-                  เลือก {effectiveSelectedNums.length} อายะฮ์ (
-                  {selectedAyah.surah}:{formatAyahSelectionLabel(effectiveSelectedNums)})
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="text-[var(--text-muted)]">ถึงอายะฮ์:</span>
-                  <input
-                    type="number"
-                    min={effectiveSelectedNums[0] ?? 1}
-                    max={selectedSurahMaxAyah}
-                    value={effectiveSelectedNums[effectiveSelectedNums.length - 1] ?? 1}
-                    onChange={(e) => handleRangeEndChange(Number(e.target.value))}
-                    aria-label="ถึงอายะฮ์ที่"
-                    className="min-h-[32px] w-16 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 text-center font-bold tabular-nums"
-                  />
+            {(bookmarkPanelOpen || effectiveSelectedNums.length > 1) && (() => {
+              const minStartNum = effectiveSelectedNums[0] ?? selectedAyah.ayah.number;
+              const rangePlaceholder =
+                minStartNum < selectedSurahMaxAyah
+                  ? `${minStartNum}–${selectedSurahMaxAyah}`
+                  : String(selectedSurahMaxAyah);
+              return (
+                <div className="space-y-2 rounded-xl border border-[var(--gold)]/50 bg-[var(--gold-soft)]/35 p-2.5 text-xs">
+                  {bookmarkRangeError && (
+                    <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)]">
+                      {bookmarkRangeError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      เลือก {effectiveSelectedNums.length} อายะฮ์ (
+                      {selectedAyah.surah}:{formatAyahSelectionLabel(effectiveSelectedNums)})
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[var(--text-muted)]">ถึงอายะฮ์:</span>
+                      <div className="flex items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 focus-within:border-[var(--accent)]">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={bookmarkRangeEndInput}
+                          onChange={(e) => handleBookmarkRangeEndInputChange(e.target.value)}
+                          placeholder={rangePlaceholder}
+                          aria-label="ถึงอายะฮ์ที่"
+                          className="min-h-[32px] w-20 bg-transparent px-1 text-center font-bold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none"
+                        />
+                        {bookmarkRangeEndInput !== '' && (
+                          <button
+                            type="button"
+                            onClick={() => handleBookmarkRangeEndInputChange('')}
+                            aria-label="ล้างอายะฮ์สิ้นสุด"
+                            title="ล้าง"
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={multiBookmarkNote}
+                      onChange={(e) => setMultiBookmarkNote(e.target.value)}
+                      placeholder="โน้ตบุ๊กมาร์ก (ไม่บังคับ)..."
+                      className="min-h-[32px] min-w-[160px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveMultiBookmark}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[var(--accent)] px-3 font-semibold text-white hover:bg-[var(--accent-hover)]"
+                    >
+                      <Bookmark className="h-3.5 w-3.5" />
+                      บันทึกบุ๊กมาร์ก ({effectiveSelectedNums.length} อายะฮ์)
+                    </button>
+                    {effectiveSelectedNums.length === 1 && selectedSingleBookmarked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeBookmark(selectedBookmarkId);
+                          setBookmarkPanelOpen(false);
+                          setBookmarkRangeEndInput('');
+                          setBookmarkRangeError(null);
+                          setMultiBookmarkNote('');
+                        }}
+                        className="min-h-[32px] rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 font-semibold text-[var(--danger)]"
+                      >
+                        ลบบุ๊กมาร์ก
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <input
-                  type="text"
-                  value={multiBookmarkNote}
-                  onChange={(e) => setMultiBookmarkNote(e.target.value)}
-                  placeholder="โน้ตบุ๊กมาร์ก (ไม่บังคับ)..."
-                  className="min-h-[32px] min-w-[160px] flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveMultiBookmark}
-                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[var(--accent)] px-3 font-semibold text-white hover:bg-[var(--accent-hover)]"
-                >
-                  <Bookmark className="h-3.5 w-3.5" />
-                  บันทึกบุ๊กมาร์ก ({effectiveSelectedNums.length} อายะฮ์)
-                </button>
-                {effectiveSelectedNums.length === 1 && selectedSingleBookmarked && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      removeBookmark(selectedBookmarkId);
-                      setBookmarkPanelOpen(false);
-                      setMultiBookmarkNote('');
-                    }}
-                    className="min-h-[32px] rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 font-semibold text-[var(--danger)]"
-                  >
-                    ลบบุ๊กมาร์ก
-                  </button>
-                )}
-              </div>
-            )}
+              );
+            })()}
 
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <span className="font-semibold text-[var(--text-muted)]">สถานะท่องจำ:</span>

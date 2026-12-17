@@ -667,3 +667,193 @@ export function splitTextByHighlight(
     after: fullText.slice(idx + cleaned.length),
   };
 }
+
+export function parseClipTimeToSeconds(
+  raw: string
+): { ok: true; seconds: number | undefined } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: true, seconds: undefined };
+  }
+
+  const hmsMatch = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(trimmed);
+  if (hmsMatch) {
+    const h = Number.parseInt(hmsMatch[1], 10);
+    const m = Number.parseInt(hmsMatch[2], 10);
+    const s = Number.parseInt(hmsMatch[3], 10);
+    if (m >= 60 || s >= 60) {
+      return {
+        ok: false,
+        error: 'นาทีและวินาทีต้องน้อยกว่า 60 (รูปแบบ hh:mm:ss หรือ mm:ss)',
+      };
+    }
+    return { ok: true, seconds: h * 3600 + m * 60 + s };
+  }
+
+  const msMatch = /^(\d+):(\d{1,2})$/.exec(trimmed);
+  if (msMatch) {
+    const m = Number.parseInt(msMatch[1], 10);
+    const s = Number.parseInt(msMatch[2], 10);
+    if (s >= 60) {
+      return {
+        ok: false,
+        error: 'วินาทีต้องน้อยกว่า 60 (รูปแบบ hh:mm:ss หรือ mm:ss)',
+      };
+    }
+    return { ok: true, seconds: m * 60 + s };
+  }
+
+  const secMatch = /^(\d+)$/.exec(trimmed);
+  if (secMatch) {
+    return { ok: true, seconds: Number.parseInt(secMatch[1], 10) };
+  }
+
+  return {
+    ok: false,
+    error: 'รูปแบบเวลาไม่ถูกต้อง กรุณากรอกเป็น hh:mm:ss หรือ mm:ss (เช่น 00:01:30 หรือ 01:30)',
+  };
+}
+
+export function formatSecondsToClipTime(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return '';
+  }
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function normalizeSurahToken(value: string): string {
+  return value.toLowerCase().replace(/[-'’\s]+/g, '');
+}
+
+export function filterSurahsByQuery<
+  T extends { number: number; nameTh: string; nameEn: string; nameAr?: string; meaningTh?: string }
+>(surahs: T[], query: string): T[] {
+  const trimmed = query.trim();
+  if (!trimmed) return surahs;
+
+  const qLower = trimmed.toLowerCase();
+  const qNorm = normalizeSurahToken(trimmed);
+  const isDigits = /^\d+$/.test(trimmed);
+
+  const matched = surahs.filter((s) => {
+    if (String(s.number).includes(trimmed)) return true;
+    const thLower = s.nameTh.toLowerCase();
+    const enLower = s.nameEn.toLowerCase();
+    if (thLower.includes(qLower) || enLower.includes(qLower)) return true;
+    if (qNorm !== '') {
+      if (
+        normalizeSurahToken(s.nameTh).includes(qNorm) ||
+        normalizeSurahToken(s.nameEn).includes(qNorm)
+      ) {
+        return true;
+      }
+    }
+    if ((s.nameAr ?? '').includes(trimmed)) return true;
+    if ((s.meaningTh ?? '').toLowerCase().includes(qLower)) return true;
+    return false;
+  });
+
+  if (!isDigits) return matched;
+
+  return [...matched].sort((a, b) => {
+    const aNum = String(a.number);
+    const bNum = String(b.number);
+    const aExact = aNum === trimmed ? 0 : aNum.startsWith(trimmed) ? 1 : 2;
+    const bExact = bNum === trimmed ? 0 : bNum.startsWith(trimmed) ? 1 : 2;
+    if (aExact !== bExact) return aExact - bExact;
+    return a.number - b.number;
+  });
+}
+
+export interface ArabicLineEstimateOptions {
+  containerWidth?: number;
+  fontSize?: number;
+  includeEndMarker?: boolean;
+  includeLeadingSpace?: boolean;
+}
+
+export function estimateArabicAyahLines(
+  arabicText: string,
+  options: ArabicLineEstimateOptions = {}
+): number {
+  const stripped = arabicText
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const markerChars = options.includeEndMarker === false ? 1.0 : 2.5;
+  const leadingSpaceChars = options.includeLeadingSpace ? 1.0 : 0;
+  const effectiveChars = stripped.length + markerChars + leadingSpaceChars;
+
+  const safeWidth =
+    options.containerWidth && options.containerWidth > 0 ? options.containerWidth : 680;
+  const safeFontSize = Math.max(
+    16,
+    options.fontSize && options.fontSize > 0 ? options.fontSize : 28
+  );
+  const charsPerLine = Math.max(12, safeWidth / (safeFontSize * 0.5));
+
+  return effectiveChars / charsPerLine;
+}
+
+export interface ClipAyahChunkItem<T> {
+  ayahNumber: number;
+  visibleArabicText: string;
+  includeEndMarker?: boolean;
+  data: T;
+}
+
+export interface ClipAyahChunk<T> {
+  ayahs: T[];
+  ayahNumbers: number[];
+  estimatedLines: number;
+}
+
+export function groupClipAyahsIntoTranslationChunks<T>(
+  items: ClipAyahChunkItem<T>[],
+  options: {
+    containerWidth?: number;
+    fontSize?: number;
+    maxLines?: number;
+  } = {}
+): ClipAyahChunk<T>[] {
+  const maxLines = options.maxLines ?? 2;
+  const chunks: ClipAyahChunk<T>[] = [];
+  let currentItems: ClipAyahChunkItem<T>[] = [];
+  let accumulatedLines = 0;
+
+  for (const item of items) {
+    const lines = estimateArabicAyahLines(item.visibleArabicText, {
+      containerWidth: options.containerWidth,
+      fontSize: options.fontSize,
+      includeEndMarker: item.includeEndMarker,
+      includeLeadingSpace: currentItems.length > 0,
+    });
+    currentItems.push(item);
+    accumulatedLines += lines;
+
+    if (accumulatedLines > maxLines) {
+      chunks.push({
+        ayahs: currentItems.map((i) => i.data),
+        ayahNumbers: currentItems.map((i) => i.ayahNumber),
+        estimatedLines: accumulatedLines,
+      });
+      currentItems = [];
+      accumulatedLines = 0;
+    }
+  }
+
+  if (currentItems.length > 0) {
+    chunks.push({
+      ayahs: currentItems.map((i) => i.data),
+      ayahNumbers: currentItems.map((i) => i.ayahNumber),
+      estimatedLines: accumulatedLines,
+    });
+  }
+
+  return chunks;
+}

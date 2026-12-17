@@ -1,5 +1,17 @@
-import { Check, Film, Loader2, Pencil, Plus, Play, Trash2, X, Youtube } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  Film,
+  Loader2,
+  Pencil,
+  Plus,
+  Play,
+  Search,
+  Trash2,
+  X,
+  Youtube,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAudio } from '../../context/AudioContext';
 import { segmentThaiWords, sliceThaiTranslation } from '../../lib/articleShortcodes';
 import { getSurah } from '../../lib/dataLoader';
@@ -8,9 +20,12 @@ import {
   buildClipAyahKeys,
   buildYouTubeReciterOptions,
   extractYouTubeVideoId,
+  filterSurahsByQuery,
+  formatSecondsToClipTime,
   hasClipPartialAyah,
   normalizeReciterName,
   parseAndValidateAyahRange,
+  parseClipTimeToSeconds,
   type YouTubeRecitationClip,
   type YouTubeRecitationClipView,
 } from '../../lib/ytRecitations';
@@ -34,8 +49,13 @@ interface YouTubeClipsModalProps {
 }
 
 function formatSecBadge(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
+  const total = Math.max(0, Math.floor(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
@@ -70,10 +90,13 @@ export function YouTubeClipsModal({
   const [customReciterInput, setCustomReciterInput] = useState('');
   const [tagInput, setTagInput] = useState('Emotional / Tilawah');
   const [formSurah, setFormSurah] = useState<number>(currentSurah);
+  const [surahSearch, setSurahSearch] = useState('');
+  const [surahDropdownOpen, setSurahDropdownOpen] = useState(false);
+  const surahPickerRef = useRef<HTMLDivElement | null>(null);
   const [ayahStartInput, setAyahStartInput] = useState<string>('');
   const [ayahEndInput, setAyahEndInput] = useState<string>('');
-  const [startSecInput, setStartSecInput] = useState<string>('');
-  const [endSecInput, setEndSecInput] = useState<string>('');
+  const [startTimeInput, setStartTimeInput] = useState<string>('');
+  const [endTimeInput, setEndTimeInput] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
 
   // Partial-ayah word slicing & trimmed Thai translation state
@@ -123,10 +146,12 @@ export function YouTubeClipsModal({
       }
       setTagInput(clip.tag || 'Emotional / Tilawah');
       setFormSurah(clip.surah);
+      setSurahSearch('');
+      setSurahDropdownOpen(false);
       setAyahStartInput(String(clip.ayah_start));
       setAyahEndInput(String(clip.ayah_end));
-      setStartSecInput(clip.start_sec !== undefined ? String(clip.start_sec) : '');
-      setEndSecInput(clip.end_sec !== undefined ? String(clip.end_sec) : '');
+      setStartTimeInput(clip.start_sec !== undefined ? formatSecondsToClipTime(clip.start_sec) : '');
+      setEndTimeInput(clip.end_sec !== undefined ? formatSecondsToClipTime(clip.end_sec) : '');
 
       const hasPartial = hasClipPartialAyah(clip);
       setPartialAyahMode(hasPartial);
@@ -164,10 +189,12 @@ export function YouTubeClipsModal({
       setCustomReciterInput('');
       setTagInput('Emotional / Tilawah');
       setFormSurah(currentSurah);
+      setSurahSearch('');
+      setSurahDropdownOpen(false);
       setAyahStartInput('');
       setAyahEndInput('');
-      setStartSecInput('');
-      setEndSecInput('');
+      setStartTimeInput('');
+      setEndTimeInput('');
       resetPartialState();
       setFormError(null);
       setShowAddForm(true);
@@ -203,6 +230,22 @@ export function YouTubeClipsModal({
     };
   }, [open, showAddForm, formSurah]);
 
+  useEffect(() => {
+    if (!surahDropdownOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (surahPickerRef.current && !surahPickerRef.current.contains(e.target as Node)) {
+        setSurahDropdownOpen(false);
+        setSurahSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [surahDropdownOpen]);
+
   const surahMetaMap = useMemo(() => {
     const map = new Map<number, SurahMeta>();
     for (const s of surahsIndex) map.set(s.number, s);
@@ -221,7 +264,25 @@ export function YouTubeClipsModal({
   );
 
   const selectedFormSurahMeta = surahMetaMap.get(formSurah);
+  const selectedSurahLabel = selectedFormSurahMeta
+    ? `${selectedFormSurahMeta.number}. ${selectedFormSurahMeta.nameTh} (${selectedFormSurahMeta.nameEn})`
+    : `${formSurah}. ซูเราะฮ์ที่ ${formSurah}`;
+  const filteredFormSurahs = useMemo(
+    () => filterSurahsByQuery(surahsIndex, surahSearch),
+    [surahsIndex, surahSearch]
+  );
   const maxFormAyah = selectedFormSurahMeta?.ayahCount ?? 286;
+
+  const handleSelectFormSurah = (nextS: number) => {
+    const nextMax = surahMetaMap.get(nextS)?.ayahCount ?? 286;
+    setFormSurah(nextS);
+    setSurahSearch('');
+    setSurahDropdownOpen(false);
+    setFormError(null);
+    if (ayahEndInput.trim() !== '' && Number.parseInt(ayahEndInput, 10) > nextMax) {
+      setAyahEndInput('');
+    }
+  };
 
   const parsedStartNum = ayahStartInput.trim()
     ? Number.parseInt(ayahStartInput.trim(), 10)
@@ -325,18 +386,24 @@ export function YouTubeClipsModal({
       setCustomReciterInput('');
       setTagInput('Emotional / Tilawah');
       setFormSurah(currentSurah);
+      setSurahSearch('');
+      setSurahDropdownOpen(false);
       setAyahStartInput('');
       setAyahEndInput('');
-      setStartSecInput('');
-      setEndSecInput('');
+      setStartTimeInput('');
+      setEndTimeInput('');
       resetPartialState();
       setFormError(null);
       setShowAddForm(true);
       return;
     }
     setFormSurah(currentSurah);
+    setSurahSearch('');
+    setSurahDropdownOpen(false);
     setAyahStartInput('');
     setAyahEndInput('');
+    setStartTimeInput('');
+    setEndTimeInput('');
     resetPartialState();
     setFormError(null);
     setShowAddForm((v) => !v);
@@ -368,15 +435,20 @@ export function YouTubeClipsModal({
     }
     const { ayahStart: a1, ayahEnd: a2 } = rangeResult;
 
-    const startNum = startSecInput.trim() === '' ? undefined : Math.max(0, Number(startSecInput));
-    const endNum = endSecInput.trim() === '' ? undefined : Math.max(0, Number(endSecInput));
-    if (
-      startNum !== undefined &&
-      endNum !== undefined &&
-      endNum > 0 &&
-      endNum <= startNum
-    ) {
-      setFormError('วินาทีสิ้นสุดต้องมากกว่าวินาทีเริ่มต้น');
+    const startParsed = parseClipTimeToSeconds(startTimeInput);
+    if (!startParsed.ok) {
+      setFormError(`เวลาเริ่มต้น: ${startParsed.error}`);
+      return;
+    }
+    const endParsed = parseClipTimeToSeconds(endTimeInput);
+    if (!endParsed.ok) {
+      setFormError(`เวลาสิ้นสุด: ${endParsed.error}`);
+      return;
+    }
+    const startNum = startParsed.seconds;
+    const endNum = endParsed.seconds;
+    if (endNum !== undefined && endNum <= (startNum ?? 0)) {
+      setFormError('เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น');
       return;
     }
 
@@ -439,8 +511,10 @@ export function YouTubeClipsModal({
     }
     setAyahStartInput('');
     setAyahEndInput('');
-    setStartSecInput('');
-    setEndSecInput('');
+    setStartTimeInput('');
+    setEndTimeInput('');
+    setSurahSearch('');
+    setSurahDropdownOpen(false);
     resetPartialState();
     setFormError(null);
     setShowAddForm(false);
@@ -614,28 +688,103 @@ export function YouTubeClipsModal({
                 <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
                   ซูเราะฮ์ (1–114)
                 </label>
-                <select
-                  value={formSurah}
-                  onChange={(e) => {
-                    const nextS = Number(e.target.value);
-                    const nextMax = surahMetaMap.get(nextS)?.ayahCount ?? 286;
-                    setFormSurah(nextS);
-                    setFormError(null);
-                    if (
-                      ayahEndInput.trim() !== '' &&
-                      Number.parseInt(ayahEndInput, 10) > nextMax
-                    ) {
-                      setAyahEndInput('');
-                    }
-                  }}
-                  className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  {surahsIndex.map((s) => (
-                    <option key={s.number} value={s.number}>
-                      {s.number}. {s.nameTh} ({s.ayahCount} อายะฮ์)
-                    </option>
-                  ))}
-                </select>
+                <div ref={surahPickerRef} className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    type="text"
+                    role="combobox"
+                    aria-expanded={surahDropdownOpen}
+                    aria-label="ค้นหาหรือเลือกซูเราะฮ์"
+                    value={surahDropdownOpen ? surahSearch : selectedSurahLabel}
+                    onFocus={() => {
+                      setSurahDropdownOpen(true);
+                      setSurahSearch('');
+                    }}
+                    onChange={(e) => {
+                      setSurahSearch(e.target.value);
+                      setSurahDropdownOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && surahDropdownOpen && filteredFormSurahs.length > 0) {
+                        e.preventDefault();
+                        handleSelectFormSurah(filteredFormSurahs[0].number);
+                      } else if (e.key === 'Escape' && surahDropdownOpen) {
+                        e.preventDefault();
+                        e.nativeEvent.stopPropagation();
+                        setSurahDropdownOpen(false);
+                        setSurahSearch('');
+                      }
+                    }}
+                    placeholder={`เลือกอยู่: ${selectedSurahLabel} — พิมพ์ชื่อไทย / EN หรือเลข...`}
+                    className="min-h-[38px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {surahDropdownOpen && surahSearch !== '' ? (
+                    <button
+                      type="button"
+                      onClick={() => setSurahSearch('')}
+                      aria-label="ล้างคำค้นหาซูเราะฮ์"
+                      title="ล้าง"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSurahDropdownOpen((v) => {
+                          if (!v) setSurahSearch('');
+                          return !v;
+                        });
+                      }}
+                      aria-label="เปิดรายการซูเราะฮ์"
+                      title="เลือกซูเราะฮ์"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          surahDropdownOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  )}
+
+                  {surahDropdownOpen && (
+                    <div className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-lg space-y-0.5">
+                      {filteredFormSurahs.length === 0 ? (
+                        <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
+                          ไม่พบซูเราะฮ์ที่ตรงกับ &quot;{surahSearch}&quot;
+                        </div>
+                      ) : (
+                        filteredFormSurahs.map((s) => {
+                          const isSelected = s.number === formSurah;
+                          return (
+                            <button
+                              key={s.number}
+                              type="button"
+                              onClick={() => handleSelectFormSurah(s.number)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                isSelected
+                                  ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {s.number}. {s.nameTh}{' '}
+                                <span className="text-[11px] text-[var(--text-muted)]">
+                                  ({s.nameEn})
+                                </span>
+                              </span>
+                              <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
+                                {s.ayahCount} อายะฮ์
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="sm:col-span-3 space-y-1">
@@ -1123,33 +1272,78 @@ export function YouTubeClipsModal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  วินาทีเริ่มต้น (ไม่บังคับ)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={startSecInput}
-                  onChange={(e) => setStartSecInput(e.target.value)}
-                  placeholder="0 (เริ่มตั้งแต่ต้น)"
-                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    เวลาเริ่มต้น (ไม่บังคับ)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={startTimeInput}
+                      onChange={(e) => {
+                        setStartTimeInput(e.target.value.replace(/[^\d:]/g, ''));
+                        setFormError(null);
+                      }}
+                      placeholder="00:00:00 หรือ 00:15"
+                      className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-3 pr-7 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    {startTimeInput !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartTimeInput('');
+                          setFormError(null);
+                        }}
+                        aria-label="ล้างเวลาเริ่มต้น"
+                        title="ล้าง"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    เวลาสิ้นสุด (ไม่บังคับ)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={endTimeInput}
+                      onChange={(e) => {
+                        setEndTimeInput(e.target.value.replace(/[^\d:]/g, ''));
+                        setFormError(null);
+                      }}
+                      placeholder="จนจบคลิป (hh:mm:ss)"
+                      className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-3 pr-7 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    {endTimeInput !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEndTimeInput('');
+                          setFormError(null);
+                        }}
+                        aria-label="ล้างเวลาสิ้นสุด"
+                        title="ล้าง"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  วินาทีสิ้นสุด (ไม่บังคับ)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={endSecInput}
-                  onChange={(e) => setEndSecInput(e.target.value)}
-                  placeholder="จนจบคลิป"
-                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-xs tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
-              </div>
+              <p className="text-[10px] text-[var(--text-muted)]">
+                รูปแบบ hh:mm:ss หรือ mm:ss (เช่น 01:30 = 1 นาที 30 วินาที)
+              </p>
             </div>
 
             <div className="flex justify-end gap-2 pt-1">
@@ -1157,6 +1351,8 @@ export function YouTubeClipsModal({
                 type="button"
                 onClick={() => {
                   setEditingClip(null);
+                  setSurahSearch('');
+                  setSurahDropdownOpen(false);
                   resetPartialState();
                   setShowAddForm(false);
                 }}
@@ -1211,23 +1407,20 @@ export function YouTubeClipsModal({
                       : 'border-[var(--border-color)] bg-[var(--bg-elevated)] hover:border-[var(--gold)]/60'
                   }`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2.5">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)]">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="inline-block max-w-full truncate whitespace-nowrap rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)]">
                           {clip.surah}. {sMeta?.nameTh ?? `ซูเราะฮ์ที่ ${clip.surah}`} • {rangeLabel}
                         </span>
-                        <span className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                          {clip.tag}
-                        </span>
                         {hasClipPartialAyah(clip) && (
-                          <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-                            บางส่วนของอายะฮ์
+                          <span className="shrink-0 whitespace-nowrap rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                            บางส่วน
                           </span>
                         )}
                       </div>
 
-                      <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                      <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                         {clip.reciter_name}
                       </div>
 
@@ -1245,7 +1438,7 @@ export function YouTubeClipsModal({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => populateFormForEdit(clip)}

@@ -125,8 +125,8 @@ export function QuranHeaderBar({
             type="button"
             onClick={onSelectDashboard}
             aria-pressed={mode === 'dashboard'}
-            aria-label="แดชบอร์ดอัลกุรอาน"
-            title="แดชบอร์ดอัลกุรอาน"
+            aria-label="Quran"
+            title="Quran"
             className={`flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${
               mode === 'dashboard'
                 ? 'bg-[var(--accent)] text-white shadow-xs'

@@ -249,7 +249,7 @@ export function QuranDashboardView() {
                 <BookOpen className="h-4 w-4" />
               </div>
               <span className="truncate text-sm sm:text-base font-bold text-[var(--text-primary)]">
-                แดชบอร์ดอัลกุรอาน
+                Quran
               </span>
             </div>
 
@@ -262,7 +262,7 @@ export function QuranDashboardView() {
                 type="button"
                 onClick={() => setQuranViewMode('dashboard')}
                 aria-pressed={true}
-                title="แดชบอร์ดอัลกุรอาน"
+                title="Quran"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 text-xs font-semibold text-white shadow-xs"
               >
                 <LayoutDashboard className="h-3.5 w-3.5" />
@@ -628,9 +628,192 @@ export function QuranDashboardView() {
         </section>
       </div>
 
-      {/* Row 3: Quran Bookmarks + Saved YouTube Clips */}
+      {/* Row 3: YouTube Clips (first on iPad/mobile) + Quran Bookmarks */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* 3. Quran Bookmarks */}
+        {/* 3. YouTube Clips */}
+        <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--danger)]">
+                <Youtube className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] leading-tight">
+                  คลิป YouTube
+                </h2>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  ทั้งหมด {allYtClips.length} คลิป • {ytReciterFilters.length} เชค
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingYtClip(null);
+                setYtModalOpen(true);
+              }}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>เพิ่มคลิป</span>
+            </button>
+          </div>
+
+          {allYtClips.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="relative sm:col-span-7">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={ytSearchQuery}
+                  onChange={(e) => setYtSearchQuery(e.target.value)}
+                  placeholder="ค้นหาชื่อเชค, ซูเราะฮ์, อายะฮ์ หรือแท็ก..."
+                  aria-label="ค้นหาคลิป YouTube"
+                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                {ytSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setYtSearchQuery('')}
+                    aria-label="ล้างคำค้นหา"
+                    title="ล้างคำค้นหา"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="sm:col-span-5">
+                <select
+                  value={activeYtReciterFilter}
+                  onChange={(e) => setSelectedYtReciter(e.target.value)}
+                  aria-label="กรองตามชื่อเชค"
+                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="ALL">ทุกเชค ({allYtClips.length})</option>
+                  {ytReciterFilters.map((r) => (
+                    <option key={r.reciterName} value={r.reciterName}>
+                      {r.reciterName} ({r.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {displayedYtClips.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-6 text-center space-y-2">
+              <Youtube className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
+              <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                {allYtClips.length === 0
+                  ? 'ยังไม่มีรายการคลิป YouTube'
+                  : 'ไม่พบคลิปที่ตรงกับเงื่อนไขการค้นหา'}
+              </div>
+              {allYtClips.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  กดปุ่ม “เพิ่มคลิป” เพื่อบันทึกคลิปอ่านอัลกุรอานที่ชอบและซิงก์ข้ามอุปกรณ์
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setYtSearchQuery('');
+                    setSelectedYtReciter('ALL');
+                  }}
+                  className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  ล้างตัวกรอง
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
+              {displayedYtClips.map((clip) => {
+                const sMeta = surahsByNum.get(clip.surah);
+                const rangeLabel =
+                  clip.ayah_start === clip.ayah_end
+                    ? `อายะฮ์ ${clip.ayah_start}`
+                    : `อายะฮ์ ${clip.ayah_start}–${clip.ayah_end}`;
+                return (
+                  <div
+                    key={clip.id}
+                    className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div>
+                        <span className="inline-block max-w-full truncate whitespace-nowrap rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)]">
+                          {clip.surah}. {sMeta?.nameTh ?? `ซูเราะฮ์ที่ ${clip.surah}`} • {rangeLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                        {clip.reciter_name}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingYtClip(clip);
+                          setYtModalOpen(true);
+                        }}
+                        aria-label="แก้ไขคลิปนี้"
+                        title="แก้ไขคลิปนี้"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      {clip.isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => removeCustomYtClip(clip.id)}
+                          aria-label="ลบคลิปนี้"
+                          title="ลบคลิปนี้"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-90"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          jumpToReader(
+                            clip.surah,
+                            clip.ayah_start,
+                            buildClipAyahNumbers(clip.ayah_start, clip.ayah_end)
+                          )
+                        }
+                        title="เปิดหน้าคำแปลและตัฟซีร"
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">คำแปล</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          jumpToMushaf({
+                            surah: clip.surah,
+                            ayah: clip.ayah_start,
+                            ytClipId: clip.id,
+                          })
+                        }
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        <span>เล่นในมุศฮัฟ</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Quran Bookmarks */}
         <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -759,192 +942,6 @@ export function QuranDashboardView() {
                         {bm.note}
                       </p>
                     )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* 4. Saved YouTube Clips */}
-        <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--danger)]">
-                <Youtube className="h-4 w-4" />
-              </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] leading-tight">
-                  คลิป YouTube ที่บันทึกไว้
-                </h2>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  ทั้งหมด {allYtClips.length} คลิป • {ytReciterFilters.length} เชค
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setEditingYtClip(null);
-                setYtModalOpen(true);
-              }}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>เพิ่มคลิป</span>
-            </button>
-          </div>
-
-          {allYtClips.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <div className="relative sm:col-span-7">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                <input
-                  type="text"
-                  value={ytSearchQuery}
-                  onChange={(e) => setYtSearchQuery(e.target.value)}
-                  placeholder="ค้นหาชื่อเชค, ซูเราะฮ์, อายะฮ์ หรือแท็ก..."
-                  aria-label="ค้นหาคลิป YouTube"
-                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
-                {ytSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setYtSearchQuery('')}
-                    aria-label="ล้างคำค้นหา"
-                    title="ล้างคำค้นหา"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-
-              <div className="sm:col-span-5">
-                <select
-                  value={activeYtReciterFilter}
-                  onChange={(e) => setSelectedYtReciter(e.target.value)}
-                  aria-label="กรองตามชื่อเชค"
-                  className="min-h-[36px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  <option value="ALL">ทุกเชค ({allYtClips.length})</option>
-                  {ytReciterFilters.map((r) => (
-                    <option key={r.reciterName} value={r.reciterName}>
-                      {r.reciterName} ({r.count})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          )}
-
-          {displayedYtClips.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-6 text-center space-y-2">
-              <Youtube className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
-              <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
-                {allYtClips.length === 0
-                  ? 'ยังไม่มีรายการคลิป YouTube'
-                  : 'ไม่พบคลิปที่ตรงกับเงื่อนไขการค้นหา'}
-              </div>
-              {allYtClips.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)]">
-                  กดปุ่ม “เพิ่มคลิป” เพื่อบันทึกคลิปอ่านอัลกุรอานที่ชอบและซิงก์ข้ามอุปกรณ์
-                </p>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setYtSearchQuery('');
-                    setSelectedYtReciter('ALL');
-                  }}
-                  className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  ล้างตัวกรอง
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
-              {displayedYtClips.map((clip) => {
-                const sMeta = surahsByNum.get(clip.surah);
-                const rangeLabel =
-                  clip.ayah_start === clip.ayah_end
-                    ? `อายะฮ์ ${clip.ayah_start}`
-                    : `อายะฮ์ ${clip.ayah_start}–${clip.ayah_end}`;
-                return (
-                  <div
-                    key={clip.id}
-                    className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 flex items-center justify-between gap-2.5"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)]">
-                          {clip.surah}. {sMeta?.nameTh ?? `ซูเราะฮ์ที่ ${clip.surah}`} • {rangeLabel}
-                        </span>
-                        <span className="rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                          {clip.tag}
-                        </span>
-                      </div>
-                      <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
-                        {clip.reciter_name}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingYtClip(clip);
-                          setYtModalOpen(true);
-                        }}
-                        aria-label="แก้ไขคลิปนี้"
-                        title="แก้ไขคลิปนี้"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      {clip.isCustom && (
-                        <button
-                          type="button"
-                          onClick={() => removeCustomYtClip(clip.id)}
-                          aria-label="ลบคลิปนี้"
-                          title="ลบคลิปนี้"
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-90"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          jumpToReader(
-                            clip.surah,
-                            clip.ayah_start,
-                            buildClipAyahNumbers(clip.ayah_start, clip.ayah_end)
-                          )
-                        }
-                        title="เปิดหน้าคำแปลและตัฟซีร"
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                      >
-                        <BookOpen className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">คำแปล</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          jumpToMushaf({
-                            surah: clip.surah,
-                            ayah: clip.ayah_start,
-                            ytClipId: clip.id,
-                          })
-                        }
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        <span>เล่นในมุศฮัฟ</span>
-                      </button>
-                    </div>
                   </div>
                 );
               })}

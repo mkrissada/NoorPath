@@ -165,7 +165,13 @@ test('Quran dashboard wiring connects App, HeaderBar, QuranDashboardView, and Mu
   assert.match(dashboardSrc, /อายะฮ์ประจำวัน/);
   assert.match(dashboardSrc, /อ่านล่าสุด/);
   assert.match(dashboardSrc, /บุ๊คมาร์คกุรอาน/);
-  assert.match(dashboardSrc, /คลิป YouTube ที่บันทึกไว้/);
+  assert.match(dashboardSrc, /คลิป YouTube/);
+  assert.equal(dashboardSrc.includes('คลิป YouTube ที่บันทึกไว้'), false);
+  assert.equal(dashboardSrc.includes('แดชบอร์ดอัลกุรอาน'), false);
+  assert.ok(
+    dashboardSrc.indexOf('คลิป YouTube') < dashboardSrc.indexOf('บุ๊คมาร์คกุรอาน')
+  );
+  assert.equal(dashboardSrc.includes('{clip.tag}'), false);
   assert.match(dashboardSrc, /buildReciterFilterList/);
   assert.match(dashboardSrc, /filterYouTubeClips/);
   assert.match(dashboardSrc, /sortQuranBookmarks/);
