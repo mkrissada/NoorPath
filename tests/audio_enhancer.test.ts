@@ -343,5 +343,6 @@ test('AudioContext, AudioDock, SettingsView, and vite.config.ts wire Web Audio e
   assert.ok(settingsSrc.includes('โหมดเสียงนุ่ม (Radio EQ'));
 
   const viteSrc = fs.readFileSync(path.join(ROOT_DIR, 'vite.config.ts'), 'utf8');
-  assert.ok(viteSrc.includes('noorpath-layout-v21'));
+  const swMatch = viteSrc.match(/noorpath-layout-v(\d+)/);
+  assert.ok(swMatch && Number(swMatch[1]) >= 21);
 });

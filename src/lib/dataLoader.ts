@@ -61,8 +61,8 @@ function dataUrl(relativePath: string): string {
   return `${cleanBase}${cleanRel}`;
 }
 
-async function fetchJson<T>(relativePath: string): Promise<T> {
-  const res = await fetch(dataUrl(relativePath));
+async function fetchJson<T>(relativePath: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(dataUrl(relativePath), init);
   if (!res.ok) {
     throw new Error(`โหลดข้อมูลไม่สำเร็จ (${res.status}): ${relativePath}`);
   }
@@ -270,7 +270,9 @@ export async function getTafsirOverrides(
 ): Promise<Record<string, TafsirItemOverride>> {
   if (!forceReload && tafsirOverridesCache) return tafsirOverridesCache;
   try {
-    const raw = await fetchJson<TafsirOverridesFile>('data/tafsir/ibn-kathir-overrides.json');
+    const raw = await fetchJson<TafsirOverridesFile>('data/tafsir/ibn-kathir-overrides.json', {
+      cache: 'no-cache',
+    });
     tafsirOverridesCache =
       raw && raw.overrides && typeof raw.overrides === 'object' ? raw.overrides : {};
   } catch {
@@ -282,7 +284,9 @@ export async function getTafsirOverrides(
 export async function getPublishedArticles(forceReload = false): Promise<CustomArticle[]> {
   if (!forceReload && publishedArticlesCache) return publishedArticlesCache;
   try {
-    const raw = await fetchJson<CustomArticlesDataset | CustomArticle[]>('data/articles.json');
+    const raw = await fetchJson<CustomArticlesDataset | CustomArticle[]>('data/articles.json', {
+      cache: 'no-cache',
+    });
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.articles) ? raw.articles : [];
     publishedArticlesCache = list
       .map(normalizeCustomArticle)
