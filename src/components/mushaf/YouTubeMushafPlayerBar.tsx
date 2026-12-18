@@ -10,12 +10,10 @@ import {
   Pause,
   Pencil,
   Play,
-  Repeat,
   RotateCcw,
   Save,
-  SkipBack,
-  SkipForward,
   Trash2,
+  Undo2,
   WifiOff,
   X,
   Youtube,
@@ -27,6 +25,7 @@ import {
   YTPlayerState,
 } from '../../lib/youtubeIframeApi';
 import {
+  getTimelineCueRelation,
   resolveActiveAyahFromTime,
   type YouTubeRecitationClipView,
   type YouTubeRecitationCue,
@@ -46,6 +45,7 @@ interface YouTubeMushafPlayerBarProps {
   getCurrentTimeRef?: React.MutableRefObject<() => number>;
   onToggleSyncMode?: () => void;
   onCaptureSyncAyah?: (ayahNumber: number, sec: number) => void;
+  onUndoSyncCue?: () => void;
   onRemoveSyncCue?: (index: number) => void;
   onClearSyncDraft?: () => void;
   onSaveSyncTimeline?: () => void;
@@ -78,6 +78,7 @@ export function YouTubeMushafPlayerBar({
   getCurrentTimeRef,
   onToggleSyncMode,
   onCaptureSyncAyah,
+  onUndoSyncCue,
   onRemoveSyncCue,
   onClearSyncDraft,
   onSaveSyncTimeline,
@@ -371,6 +372,24 @@ export function YouTubeMushafPlayerBar({
     onActiveAyahChange(clip.ayah_start);
   };
 
+  const handleStartSyncFromBeginning = () => {
+    if (!isOnline) {
+      onToastRef.current('ขณะนี้ออฟไลน์ — ต้องใช้อินเทอร์เน็ตเพื่อเล่นเสียงจาก YouTube');
+      return;
+    }
+    const player = playerRef.current;
+    const startAt = clip.start_sec ?? 0;
+    if (player && playerReady) {
+      player.seekTo(startAt, true);
+      player.playVideo();
+    }
+    if (syncDraft.length === 0) {
+      onCaptureSyncAyah?.(clip.ayah_start, startAt);
+    } else {
+      onActiveAyahChange(clip.ayah_start);
+    }
+  };
+
   const isPlayingNow = playerState === YTPlayerState.PLAYING;
   const rangeLabel =
     clip.ayah_start === clip.ayah_end
@@ -578,46 +597,33 @@ export function YouTubeMushafPlayerBar({
             </button>
           </div>
 
-          {/* Live Tap-to-Sync Strip */}
+          {/* Guided Tap-to-Sync Panel */}
           {syncMode && (
-            <div className="rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/30 p-2 space-y-1.5">
+            <div className="rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/30 p-2.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const prevAyah = Math.max(clip.ayah_start, activeAyah - 1);
-                      onCaptureSyncAyah?.(prevAyah, readPlaybackSec());
-                    }}
-                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
-                  >
-                    <SkipBack className="h-3 w-3" />
-                    <span>ย้อน อ.{Math.max(clip.ayah_start, activeAyah - 1)}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onCaptureSyncAyah?.(activeAyah, readPlaybackSec())}
-                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--gold)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--gold-soft)]"
-                  >
-                    <Repeat className="h-3 w-3 text-[var(--gold)]" />
-                    <span>ทวน อ.{activeAyah}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextAyah = Math.min(clip.ayah_end, activeAyah + 1);
-                      onCaptureSyncAyah?.(nextAyah, readPlaybackSec());
-                    }}
-                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
-                  >
-                    <SkipForward className="h-3 w-3" />
-                    <span>ถัดไป อ.{Math.min(clip.ayah_end, activeAyah + 1)}</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleStartSyncFromBeginning}
+                  disabled={!isOnline || !playerReady}
+                  className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--gold)] px-2.5 text-[11px] font-bold text-white shadow-xs hover:opacity-90 disabled:opacity-45"
+                >
+                  <Play className="h-3 w-3" />
+                  <span>เริ่มเล่นจากต้น ({formatClock(clip.start_sec ?? 0)})</span>
+                </button>
 
                 <div className="flex items-center gap-1">
+                  {onUndoSyncCue && (
+                    <button
+                      type="button"
+                      onClick={onUndoSyncCue}
+                      disabled={syncDraft.length === 0}
+                      title="ลบจุดล่าสุดที่เพิ่งกด"
+                      className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      <span>ย้อนจุดล่าสุด</span>
+                    </button>
+                  )}
                   {syncDraft.length > 0 && onClearSyncDraft && (
                     <button
                       type="button"
@@ -641,43 +647,84 @@ export function YouTubeMushafPlayerBar({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
-                {syncDraft.length === 0 ? (
-                  <span className="text-[var(--text-muted)]">
-                    กดเล่นคลิป แล้วแตะที่ตัวบทอายะฮ์ในมุศฮัฟ (หรือปุ่มด้านบน) ตามจังหวะที่เชคเริ่มอ่าน (แตะซ้ำได้เมื่อทวน)
-                  </span>
-                ) : (
-                  syncDraft.map((cue, idx) => (
-                    <span
-                      key={`${cue.sec}-${cue.ayah}-${idx}`}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-medium tabular-nums text-[var(--text-primary)]"
+              <p
+                title="วิธีใช้: 1) กด เริ่มเล่นจากต้น → 2) พอเชคเริ่มอ่านอายะฮ์ไหน ให้แตะเลขอายะฮ์นั้นด้านล่าง (แตะซ้ำเมื่อทวนอายะฮ์เดิม หรือแตะเลขก่อนหน้าเมื่อย้อน) → 3) กด บันทึก"
+                className="m-0 truncate text-[11px] text-[var(--text-secondary)]"
+              >
+                <strong>วิธีใช้:</strong> 1) กด <strong>เริ่มเล่นจากต้น</strong> &rarr; 2) พอเชคเริ่มอ่านอายะฮ์ไหน ให้<strong>แตะเลขอายะฮ์นั้น</strong>ด้านล่าง (แตะซ้ำเมื่อทวน/ย้อน) &rarr; 3) กด <strong>บันทึก</strong>
+              </p>
+
+              {/* Ayah Number Pad for one-tap capture */}
+              <div className="flex flex-wrap items-center gap-1 max-h-24 overflow-y-auto">
+                {Array.from(
+                  { length: Math.max(1, clip.ayah_end - clip.ayah_start + 1) },
+                  (_, i) => clip.ayah_start + i
+                ).map((num) => {
+                  const isCurrent = num === activeAyah;
+                  const isNextSuggested = num === Math.min(clip.ayah_end, activeAyah + 1) && num !== activeAyah;
+                  const compactLabels = clip.ayah_end - clip.ayah_start + 1 > 10;
+                  return (
+                    <button
+                      key={`pad-${num}`}
+                      type="button"
+                      onClick={() => onCaptureSyncAyah?.(num, readPlaybackSec())}
+                      className={`inline-flex h-7 min-w-[34px] items-center justify-center whitespace-nowrap rounded-lg border px-2 text-[11px] font-bold tabular-nums transition-colors ${
+                        isCurrent
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-xs'
+                          : isNextSuggested
+                            ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/70 text-[var(--accent-text)]'
+                            : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                      }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (playerRef.current && isOnline && playerReady) {
-                            playerRef.current.seekTo(cue.sec, true);
-                          }
-                        }}
-                        title="กดเพื่อข้ามไปเวลานี้"
-                        className="hover:text-[var(--accent-text)]"
+                      {compactLabels ? num : `อายะฮ์ ${num}`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Recorded Timeline Sequence Preview */}
+              {syncDraft.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+                  {syncDraft.map((cue, idx) => {
+                    const rel = getTimelineCueRelation(syncDraft, idx);
+                    const relTag = rel === 'repeat' ? ' (ทวน)' : rel === 'rewind' ? ' (ย้อน)' : '';
+                    return (
+                      <span
+                        key={`${cue.sec}-${cue.ayah}-${idx}`}
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-medium tabular-nums ${
+                          rel === 'repeat' || rel === 'rewind'
+                            ? 'border-[var(--gold)]/60 bg-[var(--gold-soft)]/60 text-[var(--text-primary)]'
+                            : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                        }`}
                       >
-                        {formatClock(cue.sec)} → อ.{cue.ayah}
-                      </button>
-                      {onRemoveSyncCue && (
                         <button
                           type="button"
-                          onClick={() => onRemoveSyncCue(idx)}
-                          aria-label={`ลบจุดเวลา ${formatClock(cue.sec)}`}
-                          className="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                          onClick={() => {
+                            if (playerRef.current && isOnline && playerReady) {
+                              playerRef.current.seekTo(cue.sec, true);
+                            }
+                          }}
+                          title="กดเพื่อข้ามไปฟังจุดนี้"
+                          className="hover:text-[var(--accent-text)]"
                         >
-                          <X className="h-3 w-3" />
+                          {idx + 1}. {formatClock(cue.sec)} อ.{cue.ayah}
+                          {relTag}
                         </button>
-                      )}
-                    </span>
-                  ))
-                )}
-              </div>
+                        {onRemoveSyncCue && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveSyncCue(idx)}
+                            aria-label={`ลบจุดเวลา ${formatClock(cue.sec)}`}
+                            className="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

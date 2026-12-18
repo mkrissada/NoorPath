@@ -69,6 +69,7 @@ import { parseSurahAyahQuery } from '../../lib/surahSearch';
 import {
   buildClipAyahNumbers,
   computeAyahWordWeights,
+  formatClipTranslationReference,
   getClipsForSurah,
   getClipAyahWordBounds,
   groupClipAyahsIntoTranslationChunks,
@@ -1308,78 +1309,106 @@ export function MushafView() {
     );
   };
 
-  const renderClipAyahTranslationCard = (
-    ayah: AyahData,
+  const renderClipTranslationBlock = (
+    ayahs: AyahData[],
     variant: 'inline' | 'panel' = 'inline'
   ) => {
-    if (!activeYtClip) return null;
+    if (!activeYtClip || ayahs.length === 0) return null;
     const activeKey = settings.activeTranslations[0] ?? 'th_kfgqpc';
-    const fullTrans = ayah.translations[activeKey] || ayah.translations.th_kfgqpc;
-    const customExcerpt = activeYtClip.custom_translations?.[String(ayah.number)];
-    const highlightedSplit =
-      customExcerpt && showFullPartialAyah
-        ? splitTextByHighlight(fullTrans, customExcerpt)
-        : null;
-    const isActiveLine = ytActiveAyah === ayah.number;
+    const refLabel = formatClipTranslationReference(
+      activeYtClip.surah,
+      ayahs.map((a) => a.number)
+    );
+    const firstAyahNum = ayahs[0].number;
+    const unmatchedPartialNotes: Array<{ ayahNum: number; excerpt: string }> = [];
+
     return (
       <div
-        key={`trans-${ayah.number}`}
-        className={`rounded-xl border p-3 transition-colors ${
-          isActiveLine
-            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/35'
-            : variant === 'inline'
-              ? 'border-[var(--border-color)] bg-[var(--bg-surface)]'
-              : 'border-[var(--border-color)] bg-[var(--bg-elevated)]'
+        className={`rounded-xl border p-3 sm:p-3.5 space-y-2 ${
+          variant === 'inline'
+            ? 'border-[var(--accent)]/30 bg-[var(--bg-elevated)]/70'
+            : 'border-[var(--border-color)] bg-[var(--bg-elevated)]'
         }`}
       >
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)] tabular-nums">
-              {activeYtClip.surah}:{ayah.number}
-            </span>
-            {customExcerpt && !showFullPartialAyah && (
-              <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-                คำแปลส่วนที่ทอน
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              jumpToReader(
-                activeYtClip.surah,
-                ayah.number,
-                buildClipAyahNumbers(activeYtClip.ayah_start, activeYtClip.ayah_end)
-              )
+        <p className="font-thai m-0 text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+          {ayahs.map((ayah, idx) => {
+            const fullTrans = (
+              ayah.translations[activeKey] || ayah.translations.th_kfgqpc
+            ).trim();
+            const customExcerpt = activeYtClip.custom_translations?.[String(ayah.number)];
+            const highlightedSplit =
+              customExcerpt && showFullPartialAyah
+                ? splitTextByHighlight(fullTrans, customExcerpt)
+                : null;
+            if (customExcerpt && showFullPartialAyah && !highlightedSplit) {
+              unmatchedPartialNotes.push({
+                ayahNum: ayah.number,
+                excerpt: customExcerpt,
+              });
             }
-            className="text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
-          >
-            ดูตัฟซีร →
-          </button>
-        </div>
-        {customExcerpt && !showFullPartialAyah ? (
-          <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
-            {customExcerpt}
-          </p>
-        ) : highlightedSplit ? (
-          <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
-            {highlightedSplit.before}
-            <mark className="rounded bg-[var(--gold-soft)] px-1 py-0.5 font-medium text-[var(--text-primary)]">
-              {highlightedSplit.match}
-            </mark>
-            {highlightedSplit.after}
-          </p>
-        ) : (
-          <div className="space-y-1.5">
-            <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
-              {fullTrans}
-            </p>
-            {customExcerpt && showFullPartialAyah && (
-              <div className="rounded-lg border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-2.5 py-1.5 text-xs text-[var(--text-primary)]">
-                <span className="font-semibold">ส่วนที่ตัดในคลิป: </span>
-                {customExcerpt}
+            const isActiveLine = ytActiveAyah === ayah.number;
+
+            return (
+              <Fragment key={`trans-${ayah.number}`}>
+                {idx > 0 ? ' ' : ''}
+                <span
+                  className={`rounded px-0.5 transition-colors ${
+                    isActiveLine
+                      ? 'bg-[var(--accent-soft)]/70 text-[var(--text-primary)]'
+                      : ''
+                  }`}
+                >
+                  <strong className="font-bold text-[var(--accent-text)] tabular-nums">
+                    ({ayah.number})
+                  </strong>{' '}
+                  {customExcerpt && !showFullPartialAyah ? (
+                    <span>{customExcerpt}</span>
+                  ) : highlightedSplit ? (
+                    <span className="text-[var(--text-secondary)]">
+                      {highlightedSplit.before}
+                      <mark className="rounded bg-[var(--gold-soft)] px-1 py-0.5 font-medium text-[var(--text-primary)]">
+                        {highlightedSplit.match}
+                      </mark>
+                      {highlightedSplit.after}
+                    </span>
+                  ) : (
+                    <span>{fullTrans}</span>
+                  )}
+                </span>
+              </Fragment>
+            );
+          })}
+          {refLabel && (
+            <button
+              type="button"
+              onClick={() =>
+                jumpToReader(
+                  activeYtClip.surah,
+                  firstAyahNum,
+                  buildClipAyahNumbers(activeYtClip.ayah_start, activeYtClip.ayah_end)
+                )
+              }
+              title="เปิดอ่านตัฟซีรในช่วงนี้"
+              className="ml-1.5 inline font-semibold text-[var(--accent-text)] tabular-nums hover:underline"
+            >
+              {refLabel}
+            </button>
+          )}
+        </p>
+
+        {unmatchedPartialNotes.length > 0 && (
+          <div className="space-y-1">
+            {unmatchedPartialNotes.map((n) => (
+              <div
+                key={`partial-note-${n.ayahNum}`}
+                className="rounded-lg border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <span className="font-semibold">
+                  ส่วนที่ตัดในคลิป ({n.ayahNum}):{' '}
+                </span>
+                {n.excerpt}
               </div>
-            )}
+            ))}
           </div>
         )}
       </div>
@@ -2048,24 +2077,20 @@ export function MushafView() {
 
               {/* Focused Ayah Range Banner (when a YouTube clip is active on this Surah) */}
               {isYtClipForCurrentSurah && activeYtClip && (
-                <div className="rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="truncate text-xs sm:text-sm font-bold text-[var(--accent-text)]">
-                      🎬 {activeYtClip.surah}. {surahData.metadata.nameTh} • อายะฮ์{' '}
-                      {activeYtClip.ayah_start === activeYtClip.ayah_end
-                        ? activeYtClip.ayah_start
-                        : `${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--text-secondary)]">
-                      {activeYtClip.reciter_name}
-                    </div>
-                    {ytSyncMode && (
-                      <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-                        โหมดตั้งจังหวะ: กดเล่นคลิปแล้วแตะที่อายะฮ์ในมุศฮัฟตามเสียงเชค (รองรับการอ่านทวนซ้ำ)
+                <div className="rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 py-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="truncate text-xs sm:text-sm font-bold text-[var(--accent-text)]">
+                        🎬 {activeYtClip.surah}. {surahData.metadata.nameTh} • อายะฮ์{' '}
+                        {activeYtClip.ayah_start === activeYtClip.ayah_end
+                          ? activeYtClip.ayah_start
+                          : `${activeYtClip.ayah_start}–${activeYtClip.ayah_end}`}
                       </div>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <div className="truncate text-[11px] text-[var(--text-secondary)]">
+                        {activeYtClip.reciter_name}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <button
                       type="button"
                       onClick={() => setShowYtClipTranslation((v) => !v)}
@@ -2142,6 +2167,15 @@ export function MushafView() {
                       <span>ออกจากโหมดคลิปพิเศษ</span>
                     </button>
                   </div>
+                  </div>
+                  {ytSyncMode && (
+                    <div
+                      title='โหมดตั้งจังหวะ: กด "เริ่มเล่นจากต้น" ด้านล่าง แล้วแตะตัวบทหรือเลขอายะฮ์ตามเสียงเชค (แตะซ้ำได้ตอนทวน)'
+                      className="w-full truncate rounded-lg bg-[var(--gold-soft)]/55 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)]"
+                    >
+                      โหมดตั้งจังหวะ: กด &quot;เริ่มเล่นจากต้น&quot; ด้านล่าง แล้วแตะตัวบทหรือเลขอายะฮ์ตามเสียงเชค (แตะซ้ำได้ตอนทวน)
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2248,11 +2282,7 @@ export function MushafView() {
                               >
                                 {chunk.ayahs.map((ayah) => renderAyahSpan(sec, ayah))}
                               </p>
-                              <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)]/70 p-2.5 sm:p-3 space-y-2">
-                                {chunk.ayahs.map((ayah) =>
-                                  renderClipAyahTranslationCard(ayah)
-                                )}
-                              </div>
+                              {renderClipTranslationBlock(chunk.ayahs, 'inline')}
                             </div>
                           ))}
                         </div>
@@ -2299,9 +2329,7 @@ export function MushafView() {
                       </button>
                     </div>
 
-                    <div className="space-y-2">
-                      {ytClipAyahs.map((ayah) => renderClipAyahTranslationCard(ayah, 'panel'))}
-                    </div>
+                    {renderClipTranslationBlock(ytClipAyahs, 'panel')}
                   </div>
                 )}
 
@@ -3034,6 +3062,7 @@ export function MushafView() {
           getCurrentTimeRef={ytGetCurrentTimeRef}
           onToggleSyncMode={handleToggleYtSyncMode}
           onCaptureSyncAyah={handleCaptureSyncAyah}
+          onUndoSyncCue={() => setYtSyncDraft((prev) => prev.slice(0, -1))}
           onRemoveSyncCue={(idx) =>
             setYtSyncDraft((prev) => prev.filter((_, i) => i !== idx))
           }

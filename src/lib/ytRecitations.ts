@@ -400,6 +400,79 @@ export function computeAyahWordWeights(
   return weights;
 }
 
+export function expandRecitationTimeline(
+  timelineCues: YouTubeRecitationCue[],
+  options: {
+    ayahStart: number;
+    ayahEnd: number;
+    startSec: number;
+    effectiveEnd: number;
+    ayahWeights?: Record<number, number>;
+  }
+): YouTubeRecitationCue[] {
+  const low = Math.max(1, Math.floor(options.ayahStart));
+  const high = Math.max(low, Math.floor(options.ayahEnd));
+  const startSec = Math.max(0, options.startSec);
+  const effectiveEnd = Math.max(startSec + 1, options.effectiveEnd);
+  if (timelineCues.length === 0) return [];
+
+  const getWeight = (ayah: number): number => {
+    const w = options.ayahWeights?.[ayah];
+    return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 1;
+  };
+
+  const pushWeightedSpan = (
+    out: YouTubeRecitationCue[],
+    fromAyah: number,
+    toAyah: number,
+    fromSec: number,
+    toSec: number,
+    includeEndAyah: boolean
+  ) => {
+    const lastAyah = includeEndAyah ? toAyah : toAyah - 1;
+    if (lastAyah < fromAyah) return;
+    let totalWeight = 0;
+    for (let a = fromAyah; a <= lastAyah; a++) {
+      totalWeight += getWeight(a);
+    }
+    const spanSec = Math.max(0, toSec - fromSec);
+    let cursor = fromSec;
+    for (let a = fromAyah; a <= lastAyah; a++) {
+      out.push({ sec: cursor, ayah: a });
+      cursor += totalWeight > 0 ? (spanSec * getWeight(a)) / totalWeight : 0;
+    }
+  };
+
+  const expanded: YouTubeRecitationCue[] = [];
+
+  // 1) Leading gap: automatically start at ayahStart from startSec up to first explicit cue
+  const first = timelineCues[0];
+  if (first.ayah > low && first.sec > startSec + 0.2) {
+    pushWeightedSpan(expanded, low, first.ayah, startSec, first.sec, false);
+  }
+
+  // 2) Explicit cues + interpolate skipped forward spans; preserve repeats & rewinds verbatim
+  for (let i = 0; i < timelineCues.length - 1; i++) {
+    const curr = timelineCues[i];
+    const next = timelineCues[i + 1];
+    if (next.ayah > curr.ayah + 1 && next.sec > curr.sec) {
+      pushWeightedSpan(expanded, curr.ayah, next.ayah, curr.sec, next.sec, false);
+    } else {
+      expanded.push({ sec: curr.sec, ayah: curr.ayah });
+    }
+  }
+
+  // 3) Trailing gap: continue automatically from last explicit cue through ayahEnd
+  const last = timelineCues[timelineCues.length - 1];
+  if (last.ayah < high && effectiveEnd > last.sec + 0.5) {
+    pushWeightedSpan(expanded, last.ayah, high, last.sec, effectiveEnd, true);
+  } else {
+    expanded.push({ sec: last.sec, ayah: last.ayah });
+  }
+
+  return expanded;
+}
+
 export interface ResolvedClipPlaybackProgress {
   activeAyah: number;
   completedAyahs: number[];
@@ -409,7 +482,7 @@ export interface ResolvedClipPlaybackProgress {
 /**
  * Determine currently recited ayah and passed ayahs at `currentSec`.
  * Priority:
- * 1) `recitation_timeline` sequence (`{ sec, ayah }` supporting repeats/rewinds)
+ * 1) `recitation_timeline` hybrid expansion (exact cues + repeats/rewinds, auto-filling gaps)
  * 2) `ayah_timestamps` sparse anchor interpolation
  * 3) Proportional pacing weighted by `ayahWeights` (or uniform if omitted)
  */
@@ -441,9 +514,16 @@ export function resolveActiveAyahFromTime(
     };
   }
 
-  // Priority 1: Explicit sequence timeline (supports repeated & rewound ayahs)
-  const timelineCues = normalizeRecitationTimeline(clip.recitation_timeline, low, high);
-  if (timelineCues && timelineCues.length > 0) {
+  // Priority 1: Hybrid timeline (explicit cues + repeats/rewinds + auto-filled leading/middle/trailing spans)
+  const rawTimelineCues = normalizeRecitationTimeline(clip.recitation_timeline, low, high);
+  if (rawTimelineCues && rawTimelineCues.length > 0) {
+    const timelineCues = expandRecitationTimeline(rawTimelineCues, {
+      ayahStart: low,
+      ayahEnd: high,
+      startSec,
+      effectiveEnd,
+      ayahWeights,
+    });
     let activeIdx = 0;
     for (let i = 0; i < timelineCues.length; i++) {
       if (currentSec + 0.15 >= timelineCues[i].sec) {
@@ -978,4 +1058,33 @@ export function groupClipAyahsIntoTranslationChunks<T>(
   }
 
   return chunks;
+}
+
+export function formatClipTranslationReference(
+  surah: number,
+  ayahNumbers: number[]
+): string {
+  const uniqueSorted = Array.from(
+    new Set(
+      ayahNumbers
+        .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 1)
+        .map((n) => Math.floor(n))
+    )
+  ).sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) return '';
+  const first = uniqueSorted[0];
+  const last = uniqueSorted[uniqueSorted.length - 1];
+  return first === last ? `(${surah}:${first})` : `(${surah}:${first}-${last})`;
+}
+
+export function getTimelineCueRelation(
+  cues: YouTubeRecitationCue[],
+  index: number
+): 'start' | 'next' | 'repeat' | 'rewind' {
+  if (index <= 0 || index >= cues.length) return 'start';
+  const curr = cues[index].ayah;
+  const prev = cues[index - 1].ayah;
+  if (curr === prev) return 'repeat';
+  if (curr < prev) return 'rewind';
+  return 'next';
 }

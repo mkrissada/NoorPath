@@ -14,12 +14,15 @@ import {
   computeAyahWordWeights,
   deleteCustomYouTubeClip,
   estimateArabicAyahLines,
+  expandRecitationTimeline,
   extractYouTubeVideoId,
   filterSurahsByQuery,
   filterYouTubeClips,
+  formatClipTranslationReference,
   formatSecondsToClipTime,
   getClipAyahWordBounds,
   getClipsForSurah,
+  getTimelineCueRelation,
   groupClipAyahsIntoTranslationChunks,
   hasClipPartialAyah,
   loadCustomYouTubeClips,
@@ -1025,7 +1028,117 @@ test('recitation_timeline supports repeated/rewound ayahs, word-length weights, 
   assert.match(mushafSrc, /computeAyahWordWeights/);
   assert.match(mushafSrc, /upsertTimelineCue/);
   assert.match(mushafSrc, /โหมดตั้งจังหวะ/);
+  assert.match(mushafSrc, /formatClipTranslationReference/);
   assert.match(modalSrc, /normalizeRecitationTimeline/);
   assert.match(modalSrc, /จังหวะอายะฮ์ \(Timeline/);
   assert.equal(modalSrc.includes('type="number"'), false);
+
+  const playerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/mushaf/YouTubeMushafPlayerBar.tsx'),
+    'utf-8'
+  );
+  assert.match(playerSrc, /เริ่มเล่นจากต้น/);
+  assert.match(playerSrc, /getTimelineCueRelation/);
+  assert.match(playerSrc, /\(ทวน\)/);
+  assert.match(playerSrc, /\(ย้อน\)/);
+  assert.match(playerSrc, /onUndoSyncCue/);
+});
+
+test('formatClipTranslationReference and getTimelineCueRelation format multi-ayah refs and cue relations cleanly', () => {
+  assert.equal(formatClipTranslationReference(52, [44, 45, 46]), '(52:44-46)');
+  assert.equal(formatClipTranslationReference(52, [44]), '(52:44)');
+  assert.equal(formatClipTranslationReference(17, [23, 22]), '(17:22-23)');
+  assert.equal(formatClipTranslationReference(17, []), '');
+
+  const cues = [
+    { sec: 0, ayah: 44 },
+    { sec: 12, ayah: 45 },
+    { sec: 25, ayah: 45 },
+    { sec: 40, ayah: 44 },
+    { sec: 55, ayah: 46 },
+  ];
+  assert.deepEqual(
+    cues.map((_, i) => getTimelineCueRelation(cues, i)),
+    ['start', 'next', 'repeat', 'rewind', 'next']
+  );
+});
+
+test('Hybrid Timeline automatically fills leading, middle, and trailing ayah gaps while preserving repeats and rewinds', () => {
+  // 1) Leading + middle + trailing gaps: clip 53..75 (start 10s, end 240s), sparse cues 54, 57, 60
+  const sparseClip = {
+    ayah_start: 53,
+    ayah_end: 75,
+    start_sec: 10,
+    end_sec: 240,
+    recitation_timeline: [
+      { sec: 25, ayah: 54 },
+      { sec: 60, ayah: 57 },
+      { sec: 100, ayah: 60 },
+    ],
+  };
+
+  assert.equal(resolveActiveAyahFromTime(sparseClip, 10, 240).activeAyah, 53);
+  assert.equal(resolveActiveAyahFromTime(sparseClip, 25, 240).activeAyah, 54);
+  const mid1 = resolveActiveAyahFromTime(sparseClip, 48, 240).activeAyah;
+  assert.ok(mid1 === 55 || mid1 === 56, `expected 55 or 56, got ${mid1}`);
+  assert.equal(resolveActiveAyahFromTime(sparseClip, 60, 240).activeAyah, 57);
+  const mid2 = resolveActiveAyahFromTime(sparseClip, 86, 240).activeAyah;
+  assert.ok(mid2 === 58 || mid2 === 59, `expected 58 or 59, got ${mid2}`);
+  const trailing = resolveActiveAyahFromTime(sparseClip, 180, 240).activeAyah;
+  assert.ok(trailing > 60 && trailing < 75, `expected trailing 61..74, got ${trailing}`);
+  assert.equal(resolveActiveAyahFromTime(sparseClip, 239.6, 240).activeAyah, 75);
+
+  // 2) Single cue starting mid-clip (e.g. set only ayah 58 at 60s for clip 53..75)
+  const midOnlyClip = {
+    ayah_start: 53,
+    ayah_end: 75,
+    start_sec: 0,
+    end_sec: 230,
+    recitation_timeline: [{ sec: 60, ayah: 58 }],
+  };
+  assert.equal(resolveActiveAyahFromTime(midOnlyClip, 0, 230).activeAyah, 53);
+  assert.equal(resolveActiveAyahFromTime(midOnlyClip, 59, 230).activeAyah, 57);
+  assert.equal(resolveActiveAyahFromTime(midOnlyClip, 60, 230).activeAyah, 58);
+  assert.ok(resolveActiveAyahFromTime(midOnlyClip, 150, 230).activeAyah > 58);
+
+  // 3) First few cues only (53, 54, 55) continues automatically after 55 through 75
+  const headOnlyClip = {
+    ayah_start: 53,
+    ayah_end: 75,
+    start_sec: 0,
+    end_sec: 220,
+    recitation_timeline: [
+      { sec: 0, ayah: 53 },
+      { sec: 10, ayah: 54 },
+      { sec: 20, ayah: 55 },
+    ],
+  };
+  assert.equal(resolveActiveAyahFromTime(headOnlyClip, 21, 220).activeAyah, 55);
+  assert.ok(resolveActiveAyahFromTime(headOnlyClip, 120, 220).activeAyah > 60);
+
+  // 4) Repeat & rewind cues are never broken by interpolation
+  const repeatRewindClip = {
+    ayah_start: 53,
+    ayah_end: 65,
+    start_sec: 0,
+    end_sec: 160,
+    recitation_timeline: [
+      { sec: 50, ayah: 57 },
+      { sec: 70, ayah: 57 }, // repeat 57
+      { sec: 90, ayah: 60 }, // interpolates 58, 59 between 70..90
+      { sec: 110, ayah: 55 }, // rewind to 55 (stays 60 between 90..110)
+    ],
+  };
+  const expanded = expandRecitationTimeline(repeatRewindClip.recitation_timeline, {
+    ayahStart: 53,
+    ayahEnd: 65,
+    startSec: 0,
+    effectiveEnd: 160,
+  });
+  assert.equal(expanded[0].ayah, 53);
+  assert.equal(resolveActiveAyahFromTime(repeatRewindClip, 60, 160).activeAyah, 57);
+  assert.equal(resolveActiveAyahFromTime(repeatRewindClip, 75, 160).activeAyah, 57);
+  assert.equal(resolveActiveAyahFromTime(repeatRewindClip, 100, 160).activeAyah, 60);
+  assert.equal(resolveActiveAyahFromTime(repeatRewindClip, 112, 160).activeAyah, 55);
+  assert.ok(resolveActiveAyahFromTime(repeatRewindClip, 145, 160).activeAyah > 55);
 });
