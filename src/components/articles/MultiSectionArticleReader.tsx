@@ -5,14 +5,20 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
+  FolderOpen,
   PenLine,
   Search,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasArabicChars, matchesArabicQuery } from '../../lib/arabicSearch';
-import type { MergedArticleItem } from '../../lib/articles';
+import {
+  countArticleSubArticles,
+  getArticleGroups,
+  type MergedArticleItem,
+} from '../../lib/articles';
 import { matchesThaiQuery } from '../../lib/hadithSearchSuggest';
+import type { ArticleCategoryGroup, ArticleSection } from '../../types/models';
 import { ArticleContentRenderer } from './ArticleContentRenderer';
 
 interface MultiSectionArticleReaderProps {
@@ -20,7 +26,13 @@ interface MultiSectionArticleReaderProps {
   thaiFontSize: number;
   arabicFontSize: number;
   onBack: () => void;
-  onEditInStudio: () => void;
+  onEditInStudio: (initialGroupId?: string, initialSectionId?: string) => void;
+}
+
+interface VisibleSectionEntry {
+  group: ArticleCategoryGroup;
+  section: ArticleSection;
+  indexInGroup: number;
 }
 
 function matchesSectionQuery(text: string, query: string): boolean {
@@ -39,10 +51,14 @@ export function MultiSectionArticleReader({
   onBack,
   onEditInStudio,
 }: MultiSectionArticleReaderProps) {
-  const sections = article.sections ?? [];
+  const hasGroups = Boolean(article.groups && article.groups.length > 0);
+  const groups = useMemo(() => getArticleGroups(article), [article]);
+  const totalSubArticles = useMemo(() => countArticleSubArticles(article), [article]);
+
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeGroupId, setActiveGroupId] = useState<string>(groups[0]?.id ?? '');
   const [selectedSectionId, setSelectedSectionId] = useState<string>(
-    sections[0]?.id ?? ''
+    groups[0]?.sections[0]?.id ?? ''
   );
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -51,35 +67,66 @@ export function MultiSectionArticleReader({
   const trimmedQuery = searchQuery.trim();
   const isSearching = trimmedQuery.length > 0;
 
-  const filteredSections = useMemo(() => {
-    if (!isSearching) return sections;
-    return sections.filter((sec) => {
-      const hay = `${sec.title}\n${sec.subtitle ?? ''}\n${sec.content}`;
-      return matchesSectionQuery(hay, trimmedQuery);
-    });
-  }, [sections, isSearching, trimmedQuery]);
+  useEffect(() => {
+    setSearchQuery('');
+    const firstGroup = groups[0];
+    setActiveGroupId(firstGroup?.id ?? '');
+    setSelectedSectionId(firstGroup?.sections[0]?.id ?? '');
+    setMobileDetailOpen(false);
+  }, [article.id, groups]);
+
+  const activeGroupIndex = useMemo(() => {
+    const idx = groups.findIndex((g) => g.id === activeGroupId);
+    return idx >= 0 ? idx : 0;
+  }, [groups, activeGroupId]);
+
+  const activeGroup: ArticleCategoryGroup | null = groups[activeGroupIndex] ?? null;
+  const prevGroup = activeGroupIndex > 0 ? groups[activeGroupIndex - 1] : null;
+  const nextGroup =
+    activeGroupIndex < groups.length - 1 ? groups[activeGroupIndex + 1] : null;
+
+  const visibleItems = useMemo<VisibleSectionEntry[]>(() => {
+    if (isSearching) {
+      const hits: VisibleSectionEntry[] = [];
+      for (const grp of groups) {
+        grp.sections.forEach((sec, idx) => {
+          const hay = `${grp.title}\n${sec.title}\n${sec.subtitle ?? ''}\n${sec.content}`;
+          if (matchesSectionQuery(hay, trimmedQuery)) {
+            hits.push({ group: grp, section: sec, indexInGroup: idx });
+          }
+        });
+      }
+      return hits;
+    }
+    if (!activeGroup) return [];
+    return activeGroup.sections.map((sec, idx) => ({
+      group: activeGroup,
+      section: sec,
+      indexInGroup: idx,
+    }));
+  }, [isSearching, groups, trimmedQuery, activeGroup]);
 
   useEffect(() => {
-    if (filteredSections.length === 0) return;
-    if (!filteredSections.some((s) => s.id === selectedSectionId)) {
-      setSelectedSectionId(filteredSections[0].id);
+    if (visibleItems.length === 0) return;
+    if (!visibleItems.some((item) => item.section.id === selectedSectionId)) {
+      setSelectedSectionId(visibleItems[0].section.id);
     }
-  }, [filteredSections, selectedSectionId]);
+  }, [visibleItems, selectedSectionId]);
 
   const activeIndex = useMemo(
-    () => filteredSections.findIndex((s) => s.id === selectedSectionId),
-    [filteredSections, selectedSectionId]
+    () => visibleItems.findIndex((item) => item.section.id === selectedSectionId),
+    [visibleItems, selectedSectionId]
   );
 
-  const activeSection =
-    activeIndex >= 0 ? filteredSections[activeIndex] : filteredSections[0] ?? null;
+  const activeEntry =
+    activeIndex >= 0 ? visibleItems[activeIndex] : visibleItems[0] ?? null;
+  const activeSection = activeEntry?.section ?? null;
+  const activeEntryGroup = activeEntry?.group ?? activeGroup;
   const resolvedIndex = activeIndex >= 0 ? activeIndex : 0;
 
-  const prevSection = resolvedIndex > 0 ? filteredSections[resolvedIndex - 1] : null;
-  const nextSection =
-    resolvedIndex < filteredSections.length - 1
-      ? filteredSections[resolvedIndex + 1]
-      : null;
+  const prevItem = resolvedIndex > 0 ? visibleItems[resolvedIndex - 1] : null;
+  const nextItem =
+    resolvedIndex < visibleItems.length - 1 ? visibleItems[resolvedIndex + 1] : null;
 
   const scrollReadingPane = () => {
     window.setTimeout(() => {
@@ -87,19 +134,41 @@ export function MultiSectionArticleReader({
     }, 30);
   };
 
-  const handleSelectSection = (id: string) => {
-    setSelectedSectionId(id);
+  const handleSelectGroup = (group: ArticleCategoryGroup) => {
+    setActiveGroupId(group.id);
+    setSelectedSectionId(group.sections[0]?.id ?? '');
+    setMobileDetailOpen(false);
+  };
+
+  const handleSelectEntry = (entry: VisibleSectionEntry) => {
+    if (hasGroups) {
+      setActiveGroupId(entry.group.id);
+    }
+    setSelectedSectionId(entry.section.id);
     setMobileDetailOpen(true);
     scrollReadingPane();
   };
 
   const handleStep = (delta: number) => {
-    if (filteredSections.length === 0) return;
+    if (visibleItems.length === 0) return;
     const nextIdx = Math.max(
       0,
-      Math.min(filteredSections.length - 1, resolvedIndex + delta)
+      Math.min(visibleItems.length - 1, resolvedIndex + delta)
     );
-    setSelectedSectionId(filteredSections[nextIdx].id);
+    const target = visibleItems[nextIdx];
+    if (hasGroups) {
+      setActiveGroupId(target.group.id);
+    }
+    setSelectedSectionId(target.section.id);
+    setMobileDetailOpen(true);
+    scrollReadingPane();
+  };
+
+  const handleJumpGroupSection = (group: ArticleCategoryGroup, sectionIndex: number) => {
+    const targetSec = group.sections[sectionIndex];
+    if (!targetSec) return;
+    setActiveGroupId(group.id);
+    setSelectedSectionId(targetSec.id);
     setMobileDetailOpen(true);
     scrollReadingPane();
   };
@@ -119,7 +188,12 @@ export function MultiSectionArticleReader({
 
         <button
           type="button"
-          onClick={onEditInStudio}
+          onClick={() =>
+            onEditInStudio(
+              hasGroups ? activeEntryGroup?.id : undefined,
+              activeSection?.id
+            )
+          }
           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-text)] shadow-xs hover:border-[var(--accent)]"
         >
           <PenLine className="h-3.5 w-3.5" />
@@ -144,8 +218,13 @@ export function MultiSectionArticleReader({
                 {article.category}
               </span>
             )}
+            {hasGroups && (
+              <span className="rounded-lg bg-[var(--accent-soft)]/70 px-2.5 py-0.5 font-bold text-[var(--accent-text)] tabular-nums">
+                {groups.length} หมวดย่อย
+              </span>
+            )}
             <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 font-bold text-[var(--text-primary)] tabular-nums">
-              {sections.length} บทความย่อย
+              {totalSubArticles} บทความย่อย
             </span>
             {isDraft && (
               <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 font-bold text-[var(--text-primary)]">
@@ -199,8 +278,14 @@ export function MultiSectionArticleReader({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ค้นหาในบทความย่อย (ไทย/อาหรับ)..."
-            aria-label="ค้นหาในบทความย่อย"
+            placeholder={
+              hasGroups
+                ? 'ค้นหาในทุกหมวดและบทความย่อย (ไทย/อาหรับ)...'
+                : 'ค้นหาในบทความย่อย (ไทย/อาหรับ)...'
+            }
+            aria-label={
+              hasGroups ? 'ค้นหาในทุกหมวดและบทความย่อย' : 'ค้นหาในบทความย่อย'
+            }
             className="min-h-[42px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] pl-10 pr-10 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
           />
           {isSearching && (
@@ -214,14 +299,92 @@ export function MultiSectionArticleReader({
             </button>
           )}
         </div>
+
+        {/* Sub-category Tabs (Tafsir Ibn Kathir style) */}
+        {hasGroups && !isSearching && (
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="tablist"
+            aria-label="หมวดย่อยของบทความ"
+          >
+            {groups.map((grp) => {
+              const active = grp.id === activeGroup?.id;
+              return (
+                <button
+                  key={grp.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectGroup(grp)}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-xs'
+                      : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span>{grp.title}</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {grp.sections.length}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
+
+      {/* Active Group Info Banner */}
+      {hasGroups &&
+        !isSearching &&
+        activeGroup &&
+        (activeGroup.description || activeGroup.sourceName || activeGroup.sourceUrl) && (
+          <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-3.5 shadow-[var(--shadow-card)] space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                <FolderOpen className="h-4 w-4 text-[var(--accent)]" />
+                <span>{activeGroup.title}</span>
+              </div>
+              {(activeGroup.sourceName || activeGroup.sourceUrl) && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {activeGroup.sourceName && (
+                    <span className="text-[var(--text-muted)]">
+                      แหล่งที่มา: {activeGroup.sourceName}
+                    </span>
+                  )}
+                  {activeGroup.sourceUrl && (
+                    <a
+                      href={activeGroup.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>เปิดต้นฉบับ</span>
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+            {activeGroup.description && (
+              <p className="font-thai m-0 text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
+                {activeGroup.description}
+              </p>
+            )}
+          </section>
+        )}
 
       {/* Search result count banner */}
       {isSearching && (
         <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs sm:text-sm text-[var(--text-secondary)]">
           <span>
             ผลการค้นหา “<strong className="text-[var(--text-primary)]">{trimmedQuery}</strong>” — พบ{' '}
-            <strong className="text-[var(--accent-text)]">{filteredSections.length}</strong> บทความย่อย
+            <strong className="text-[var(--accent-text)]">{visibleItems.length}</strong> บทความย่อย
           </span>
           <button
             type="button"
@@ -241,30 +404,43 @@ export function MultiSectionArticleReader({
             mobileDetailOpen ? 'hidden lg:block' : 'block'
           }`}
         >
-          {filteredSections.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-6 text-center text-sm text-[var(--text-muted)]">
-              ไม่พบบทความย่อยที่ตรงกับคำค้นหา
+              {isSearching
+                ? 'ไม่พบบทความย่อยที่ตรงกับคำค้นหา'
+                : 'ยังไม่มีบทความย่อยในหมวดนี้'}
             </div>
           ) : (
-            filteredSections.map((sec) => {
-              const originalIdx = sections.findIndex((s) => s.id === sec.id);
+            visibleItems.map((entry) => {
+              const sec = entry.section;
               const isSelected = activeSection?.id === sec.id;
               return (
                 <button
-                  key={sec.id}
+                  key={`${entry.group.id}:${sec.id}`}
                   type="button"
-                  onClick={() => handleSelectSection(sec.id)}
+                  onClick={() => handleSelectEntry(entry)}
                   className={`w-full rounded-2xl border p-3.5 text-left transition-all ${
                     isSelected
                       ? 'border-[var(--accent)] bg-[var(--accent-soft)]/65 shadow-sm'
                       : 'border-[var(--border-color)] bg-[var(--bg-surface)] hover:border-[var(--accent)]/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-muted)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-muted)]">
                     <span className="inline-flex items-center gap-1 text-[var(--accent-text)]">
-                      <FileText className="h-3 w-3" />
-                      บทความย่อยที่ {originalIdx + 1}/{sections.length}
+                      <FileText className="h-3 w-3 shrink-0" />
+                      {isSearching && hasGroups ? (
+                        <span className="line-clamp-1">{entry.group.title}</span>
+                      ) : (
+                        <span>
+                          บทความย่อยที่ {entry.indexInGroup + 1}/{entry.group.sections.length}
+                        </span>
+                      )}
                     </span>
+                    {isSearching && hasGroups && (
+                      <span className="tabular-nums">
+                        ตอนที่ {entry.indexInGroup + 1}/{entry.group.sections.length}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1 text-sm font-bold leading-snug text-[var(--text-primary)]">
                     {sec.title}
@@ -301,9 +477,16 @@ export function MultiSectionArticleReader({
                     สารบัญบทความย่อย
                   </button>
 
-                  <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--accent-text)]">
-                    บทความย่อย {resolvedIndex + 1}/{filteredSections.length}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {hasGroups && activeEntryGroup && (
+                      <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--text-primary)]">
+                        {activeEntryGroup.title}
+                      </span>
+                    )}
+                    <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--accent-text)]">
+                      บทความย่อย {resolvedIndex + 1}/{visibleItems.length}
+                    </span>
+                  </div>
 
                   <div className="flex items-center gap-1.5">
                     <button
@@ -316,11 +499,11 @@ export function MultiSectionArticleReader({
                       <ChevronLeft className="h-4 w-4" />
                     </button>
                     <span className="px-1 text-xs tabular-nums text-[var(--text-muted)]">
-                      {resolvedIndex + 1}/{filteredSections.length}
+                      {resolvedIndex + 1}/{visibleItems.length}
                     </span>
                     <button
                       type="button"
-                      disabled={resolvedIndex >= filteredSections.length - 1}
+                      disabled={resolvedIndex >= visibleItems.length - 1}
                       onClick={() => handleStep(1)}
                       aria-label="ตอนถัดไป"
                       className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-35"
@@ -340,6 +523,31 @@ export function MultiSectionArticleReader({
                       {activeSection.subtitle}
                     </p>
                   )}
+                  {(activeSection.sourceName ||
+                    activeSection.sourceUrl ||
+                    activeSection.editedNote) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gold)]/45 bg-[var(--gold-soft)]/35 px-3 py-1.5 text-xs">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        แหล่งที่มา: {activeSection.sourceName || 'ต้นฉบับอ้างอิง'}
+                      </span>
+                      {activeSection.sourceUrl && (
+                        <a
+                          href={activeSection.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>เปิดต้นฉบับ</span>
+                        </a>
+                      )}
+                      {activeSection.editedNote && (
+                        <span className="text-[var(--text-secondary)]">
+                          — {activeSection.editedNote}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <ArticleContentRenderer
@@ -350,16 +558,18 @@ export function MultiSectionArticleReader({
                 />
               </article>
 
-              {/* Bottom Prev / Next Sub-article Navigation */}
-              {(prevSection || nextSection) && (
+              {/* Bottom Prev / Next Sub-article or Group Navigation */}
+              {(prevItem ||
+                nextItem ||
+                (hasGroups && !isSearching && (prevGroup?.sections.length || nextGroup?.sections.length))) && (
                 <nav
                   aria-label="นำทางระหว่างบทความย่อย"
                   className="grid grid-cols-1 sm:grid-cols-2 gap-3"
                 >
-                  {prevSection ? (
+                  {prevItem ? (
                     <button
                       type="button"
-                      onClick={() => handleSelectSection(prevSection.id)}
+                      onClick={() => handleSelectEntry(prevItem)}
                       className="group flex flex-col items-start gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left shadow-xs transition-colors hover:border-[var(--accent)]"
                     >
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] group-hover:text-[var(--accent-text)]">
@@ -367,17 +577,33 @@ export function MultiSectionArticleReader({
                         <span>ตอนก่อนหน้า</span>
                       </span>
                       <span className="font-thai text-sm font-bold leading-snug text-[var(--text-primary)] line-clamp-2">
-                        {prevSection.title}
+                        {prevItem.section.title}
+                      </span>
+                    </button>
+                  ) : hasGroups && !isSearching && prevGroup && prevGroup.sections.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpGroupSection(prevGroup, prevGroup.sections.length - 1)
+                      }
+                      className="group flex flex-col items-start gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left shadow-xs transition-colors hover:border-[var(--accent)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] group-hover:text-[var(--accent-text)]">
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        <span>หมวดก่อนหน้า: {prevGroup.title}</span>
+                      </span>
+                      <span className="font-thai text-sm font-bold leading-snug text-[var(--text-primary)] line-clamp-2">
+                        {prevGroup.sections[prevGroup.sections.length - 1].title}
                       </span>
                     </button>
                   ) : (
                     <div className="hidden sm:block" />
                   )}
 
-                  {nextSection && (
+                  {nextItem ? (
                     <button
                       type="button"
-                      onClick={() => handleSelectSection(nextSection.id)}
+                      onClick={() => handleSelectEntry(nextItem)}
                       className="group flex flex-col items-end gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-right shadow-xs transition-colors hover:border-[var(--accent)]"
                     >
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)]">
@@ -385,10 +611,24 @@ export function MultiSectionArticleReader({
                         <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                       </span>
                       <span className="font-thai text-sm font-bold leading-snug text-[var(--text-primary)] line-clamp-2">
-                        {nextSection.title}
+                        {nextItem.section.title}
                       </span>
                     </button>
-                  )}
+                  ) : hasGroups && !isSearching && nextGroup && nextGroup.sections.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => handleJumpGroupSection(nextGroup, 0)}
+                      className="group flex flex-col items-end gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-right shadow-xs transition-colors hover:border-[var(--accent)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)]">
+                        <span>หมวดถัดไป: {nextGroup.title}</span>
+                        <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                      </span>
+                      <span className="font-thai text-sm font-bold leading-snug text-[var(--text-primary)] line-clamp-2">
+                        {nextGroup.sections[0].title}
+                      </span>
+                    </button>
+                  ) : null}
                 </nav>
               )}
             </>

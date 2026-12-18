@@ -10,6 +10,8 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
+  countArticleSubArticles,
+  isSeriesArticle,
   loadDraftArticles,
   mergePublishedAndDraftArticles,
   type MergedArticleItem,
@@ -25,7 +27,12 @@ type ArticlesViewMode =
   | { kind: 'hub' }
   | { kind: 'ibn-kathir' }
   | { kind: 'custom-reader'; articleId: string }
-  | { kind: 'studio'; editArticleId?: string };
+  | {
+      kind: 'studio';
+      editArticleId?: string;
+      initialGroupId?: string;
+      initialSectionId?: string;
+    };
 
 const TOTAL_QURAN_SURAHS = 114;
 
@@ -108,10 +115,12 @@ export function ArticlesView() {
       : null;
     return (
       <ArticleStudioView
-        key={viewMode.editArticleId ?? 'new'}
+        key={`${viewMode.editArticleId ?? 'new'}:${viewMode.initialGroupId ?? ''}:${viewMode.initialSectionId ?? ''}`}
         publishedArticles={publishedArticles}
         drafts={drafts}
         initialEditArticle={editTarget}
+        initialGroupId={viewMode.initialGroupId}
+        initialSectionId={viewMode.initialSectionId}
         onDraftsChange={setDrafts}
         onBack={() => {
           setViewMode({ kind: 'hub' });
@@ -144,7 +153,7 @@ export function ArticlesView() {
       );
     }
 
-    if (activeArticle.sections && activeArticle.sections.length > 0) {
+    if (isSeriesArticle(activeArticle)) {
       return (
         <MultiSectionArticleReader
           article={activeArticle}
@@ -154,8 +163,13 @@ export function ArticlesView() {
             setViewMode({ kind: 'hub' });
             scrollToTop();
           }}
-          onEditInStudio={() => {
-            setViewMode({ kind: 'studio', editArticleId: activeArticle.id });
+          onEditInStudio={(initialGroupId, initialSectionId) => {
+            setViewMode({
+              kind: 'studio',
+              editArticleId: activeArticle.id,
+              initialGroupId,
+              initialSectionId,
+            });
             scrollToTop();
           }}
         />
@@ -418,7 +432,16 @@ export function ArticlesView() {
         {/* Custom / Published & Draft Articles (#2+) */}
         {mergedArticles.map((art, idx) => {
           const isDraft = art.source === 'draft' || art.source === 'edited-draft';
-          const previewSnippet = art.subtitle || art.content.replace(/[#>*`[\]!()]/g, '').trim();
+          const groupCount = art.groups?.length ?? 0;
+          const subCount = countArticleSubArticles(art);
+          const rawSnippet =
+            art.subtitle ||
+            art.groups?.[0]?.description ||
+            art.content ||
+            art.groups?.[0]?.sections?.[0]?.content ||
+            art.sections?.[0]?.content ||
+            '';
+          const previewSnippet = rawSnippet.replace(/[#>*`[\]!()]/g, '').trim();
           return (
             <button
               key={art.id}
@@ -467,12 +490,40 @@ export function ArticlesView() {
                     </p>
                   )}
 
-                  {art.sections && art.sections.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
-                      <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 tabular-nums">
-                        {art.sections.length} บทความย่อย
-                      </span>
+                  {groupCount > 0 ? (
+                    <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3 space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[var(--accent-text)] tabular-nums">
+                          {groupCount} หมวดย่อย
+                        </span>
+                        <span className="rounded-md bg-[var(--gold-soft)] px-2 py-0.5 text-[var(--text-primary)] tabular-nums">
+                          {subCount} บทความย่อย
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {art.groups!.slice(0, 4).map((grp) => (
+                          <span
+                            key={grp.id}
+                            className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] line-clamp-1 max-w-[220px]"
+                          >
+                            {grp.title} ({grp.sections.length})
+                          </span>
+                        ))}
+                        {groupCount > 4 && (
+                          <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)]">
+                            +{groupCount - 4}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                  ) : (
+                    subCount > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 tabular-nums">
+                          {subCount} บทความย่อย
+                        </span>
+                      </div>
+                    )
                   )}
                 </div>
               </div>

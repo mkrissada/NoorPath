@@ -5,14 +5,21 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Download,
   ExternalLink,
   Eye,
   FilePlus2,
+  FolderOpen,
   History,
   ImagePlus,
   Info,
+  Layers,
   PenLine,
+  Plus,
   Replace,
   Save,
   Sparkles,
@@ -20,11 +27,18 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import {
+  applyBlockWrapFormat,
+  applyLinePrefixFormat,
+  insertSnippetAtSelection,
+  type EditorSelectionResult,
+} from '../../lib/articleEditorFormat';
 import {
   DRAFT_ARTICLES_STORAGE_KEY,
   buildArticlesExportPayload,
+  countArticleSubArticles,
   createNewDraftArticle,
   deleteDraftArticle,
   mergePublishedAndDraftArticles,
@@ -33,7 +47,11 @@ import {
   type MergedArticleItem,
 } from '../../lib/articles';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
-import type { CustomArticle } from '../../types/models';
+import type {
+  ArticleCategoryGroup,
+  ArticleSection,
+  CustomArticle,
+} from '../../types/models';
 import { ArticleContentRenderer } from './ArticleContentRenderer';
 import { FindReplaceBar } from './FindReplaceBar';
 import { InsertReferenceModal } from './InsertReferenceModal';
@@ -43,6 +61,8 @@ interface ArticleStudioViewProps {
   publishedArticles: CustomArticle[];
   drafts: CustomArticle[];
   initialEditArticle?: CustomArticle | null;
+  initialGroupId?: string;
+  initialSectionId?: string;
   onDraftsChange: (nextDrafts: CustomArticle[]) => void;
   onBack: () => void;
 }
@@ -50,33 +70,118 @@ interface ArticleStudioViewProps {
 const CATEGORY_PRESETS = [
   'ทั่วไป',
   'ตัฟซีร',
+  'วิชาฮะดีษ',
   'อะกีดะฮ์',
   'ฟิกฮ์',
   'ซีเราะฮ์',
   'มารยาทอิสลาม',
 ];
 
+function createUniqueId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+function normalizeArticleForStudio(article: CustomArticle): CustomArticle {
+  if (article.groups && article.groups.length > 0) {
+    return {
+      ...article,
+      groups: article.groups.map((g) => ({
+        ...g,
+        sections: g.sections.map((s) => ({ ...s })),
+      })),
+    };
+  }
+  if (article.sections && article.sections.length > 0) {
+    return {
+      ...article,
+      sections: undefined,
+      groups: [
+        {
+          id: 'group-1',
+          title: 'เนื้อหาหลัก',
+          sections: article.sections.map((s) => ({ ...s })),
+        },
+      ],
+    };
+  }
+  return { ...article };
+}
+
+function hasArticleBodyContent(article: CustomArticle): boolean {
+  if (article.title.trim() || article.content.trim()) return true;
+  if (article.groups && article.groups.length > 0) {
+    return article.groups.some((g) =>
+      g.sections.some((s) => s.title.trim().length > 0 || s.content.trim().length > 0)
+    );
+  }
+  if (article.sections && article.sections.length > 0) {
+    return article.sections.some(
+      (s) => s.title.trim().length > 0 || s.content.trim().length > 0
+    );
+  }
+  return false;
+}
+
+function resolveInitialSelection(
+  article: CustomArticle,
+  preferredGroupId?: string,
+  preferredSectionId?: string
+): { isSeries: boolean; groupId: string; sectionId: string } {
+  const groups = article.groups ?? [];
+  if (groups.length === 0) {
+    return { isSeries: false, groupId: '', sectionId: '' };
+  }
+  let targetGroup = groups.find((g) => g.id === preferredGroupId);
+  if (!targetGroup && preferredSectionId) {
+    targetGroup = groups.find((g) => g.sections.some((s) => s.id === preferredSectionId));
+  }
+  if (!targetGroup) targetGroup = groups[0];
+  const targetSection =
+    targetGroup.sections.find((s) => s.id === preferredSectionId) ?? targetGroup.sections[0];
+  return {
+    isSeries: true,
+    groupId: targetGroup.id,
+    sectionId: targetSection?.id ?? '',
+  };
+}
+
 export function ArticleStudioView({
   publishedArticles,
   drafts,
   initialEditArticle,
+  initialGroupId,
+  initialSectionId,
   onDraftsChange,
   onBack,
 }: ArticleStudioViewProps) {
   const { settings } = useApp();
 
-  const [formArticle, setFormArticle] = useState<CustomArticle>(() => {
-    if (initialEditArticle) {
-      const isPublished = publishedArticles.some((p) => p.id === initialEditArticle.id);
-      return {
-        ...initialEditArticle,
-        originalContent:
-          initialEditArticle.originalContent ??
-          (isPublished ? initialEditArticle.content : undefined),
-      };
-    }
-    return drafts[0] ? { ...drafts[0] } : createNewDraftArticle();
-  });
+  const initialPrepared = useMemo(() => {
+    const base = initialEditArticle
+      ? (() => {
+          const isPublished = publishedArticles.some((p) => p.id === initialEditArticle.id);
+          return {
+            ...initialEditArticle,
+            originalContent:
+              initialEditArticle.originalContent ??
+              (isPublished && initialEditArticle.content ? initialEditArticle.content : undefined),
+          };
+        })()
+      : drafts[0]
+        ? { ...drafts[0] }
+        : createNewDraftArticle();
+    const normalized = normalizeArticleForStudio(base);
+    const sel = resolveInitialSelection(normalized, initialGroupId, initialSectionId);
+    return { normalized, sel };
+  }, []);
+
+  const [formArticle, setFormArticle] = useState<CustomArticle>(initialPrepared.normalized);
+  const [isSeriesMode, setIsSeriesMode] = useState<boolean>(initialPrepared.sel.isSeries);
+  const [activeGroupId, setActiveGroupId] = useState<string>(initialPrepared.sel.groupId);
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    initialPrepared.sel.sectionId
+  );
 
   const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [refModalOpen, setRefModalOpen] = useState(false);
@@ -88,74 +193,391 @@ export function ArticleStudioView({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [exportTipOpen, setExportTipOpen] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [restoreNonce, setRestoreNonce] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const coverFileRef = useRef<HTMLInputElement | null>(null);
   const inlineImgFileRef = useRef<HTMLInputElement | null>(null);
 
+  const lastSelectionRef = useRef<{
+    start: number;
+    end: number;
+    scrollTop: number;
+  } | null>(null);
+  const pendingRestoreRef = useRef<{
+    start: number;
+    end: number;
+    scrollTop: number;
+    windowX: number;
+    windowY: number;
+  } | null>(null);
+
   const mergedArticles = useMemo(
     () => mergePublishedAndDraftArticles(publishedArticles, drafts),
     [publishedArticles, drafts]
   );
 
-  const insertAtCursor = (snippet: string) => {
-    const ta = textareaRef.current;
-    if (!ta) {
-      setFormArticle((prev) => ({
-        ...prev,
-        content: prev.content ? `${prev.content}\n${snippet}` : snippet,
-      }));
+  const groups = formArticle.groups ?? [];
+  const activeGroup: ArticleCategoryGroup | null = useMemo(() => {
+    if (!isSeriesMode || groups.length === 0) return null;
+    return groups.find((g) => g.id === activeGroupId) ?? groups[0];
+  }, [isSeriesMode, groups, activeGroupId]);
+
+  const activeSection: ArticleSection | null = useMemo(() => {
+    if (!activeGroup) return null;
+    return (
+      activeGroup.sections.find((s) => s.id === activeSectionId) ??
+      activeGroup.sections[0] ??
+      null
+    );
+  }, [activeGroup, activeSectionId]);
+
+  const activeContent = isSeriesMode
+    ? activeSection?.content ?? ''
+    : formArticle.content;
+
+  const updateActiveContent = (nextText: string) => {
+    if (!isSeriesMode || !activeGroup || !activeSection) {
+      setFormArticle((prev) => ({ ...prev, content: nextText }));
       return;
     }
-
-    const start = ta.selectionStart ?? formArticle.content.length;
-    const end = ta.selectionEnd ?? formArticle.content.length;
-    const before = formArticle.content.slice(0, start);
-    const after = formArticle.content.slice(end);
-    const nextContent = `${before}${snippet}${after}`;
-    const nextCursor = start + snippet.length;
-
-    setFormArticle((prev) => ({ ...prev, content: nextContent }));
-    window.requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(nextCursor, nextCursor);
-    });
+    const targetGroupId = activeGroup.id;
+    const targetSectionId = activeSection.id;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) =>
+        g.id !== targetGroupId
+          ? g
+          : {
+              ...g,
+              sections: g.sections.map((s) =>
+                s.id !== targetSectionId ? s : { ...s, content: nextText }
+              ),
+            }
+      ),
+    }));
   };
 
-  const wrapSelectionWithAlign = (align: 'left' | 'center' | 'right') => {
+  const syncSelectionFromTextarea = () => {
     const ta = textareaRef.current;
-    const openTag = `\n[[align:${align}]]\n`;
-    const closeTag = `\n[[/align]]\n`;
-    if (!ta) {
-      insertAtCursor(`${openTag}ข้อความ${closeTag}`);
+    if (!ta) return;
+    lastSelectionRef.current = {
+      start: ta.selectionStart ?? 0,
+      end: ta.selectionEnd ?? 0,
+      scrollTop: ta.scrollTop,
+    };
+  };
+
+  useLayoutEffect(() => {
+    const pending = pendingRestoreRef.current;
+    const ta = textareaRef.current;
+    if (!pending || !ta) return;
+    pendingRestoreRef.current = null;
+
+    const maxLen = ta.value.length;
+    const start = Math.max(0, Math.min(pending.start, maxLen));
+    const end = Math.max(start, Math.min(pending.end, maxLen));
+
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(start, end);
+    ta.scrollTop = pending.scrollTop;
+
+    if (
+      typeof window !== 'undefined' &&
+      (window.scrollX !== pending.windowX || window.scrollY !== pending.windowY)
+    ) {
+      window.scrollTo(pending.windowX, pending.windowY);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current === ta) {
+          ta.scrollTop = pending.scrollTop;
+        }
+        if (
+          window.scrollX !== pending.windowX ||
+          window.scrollY !== pending.windowY
+        ) {
+          window.scrollTo(pending.windowX, pending.windowY);
+        }
+      });
+    }
+  }, [activeContent, restoreNonce]);
+
+  const applyEditorTransform = (
+    transform: (content: string, start: number, end: number) => EditorSelectionResult
+  ) => {
+    const ta = textareaRef.current;
+    const isFocused = typeof document !== 'undefined' && document.activeElement === ta;
+    const cached = lastSelectionRef.current;
+
+    const rawStart =
+      ta && isFocused
+        ? ta.selectionStart ?? activeContent.length
+        : cached?.start ?? ta?.selectionStart ?? activeContent.length;
+    const rawEnd =
+      ta && isFocused
+        ? ta.selectionEnd ?? rawStart
+        : cached?.end ?? ta?.selectionEnd ?? rawStart;
+
+    const start = Math.max(0, Math.min(rawStart, activeContent.length));
+    const end = Math.max(start, Math.min(rawEnd, activeContent.length));
+    const scrollTop = ta ? ta.scrollTop : cached?.scrollTop ?? 0;
+
+    const result = transform(activeContent, start, end);
+
+    pendingRestoreRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+      scrollTop,
+      windowX: typeof window !== 'undefined' ? window.scrollX : 0,
+      windowY: typeof window !== 'undefined' ? window.scrollY : 0,
+    };
+    lastSelectionRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+      scrollTop,
+    };
+
+    updateActiveContent(result.content);
+    setRestoreNonce((n) => n + 1);
+  };
+
+  const insertAtCursor = (snippet: string) => {
+    applyEditorTransform((content, start, end) =>
+      insertSnippetAtSelection(content, start, end, snippet)
+    );
+  };
+
+  const loadArticleIntoStudio = (rawArticle: CustomArticle) => {
+    const normalized = normalizeArticleForStudio(rawArticle);
+    const sel = resolveInitialSelection(normalized);
+    lastSelectionRef.current = null;
+    pendingRestoreRef.current = null;
+    setFormArticle(normalized);
+    setIsSeriesMode(sel.isSeries);
+    setActiveGroupId(sel.groupId);
+    setActiveSectionId(sel.sectionId);
+  };
+
+  const handleSwitchFormatMode = (targetSeries: boolean) => {
+    if (targetSeries === isSeriesMode) return;
+    if (targetSeries) {
+      const existingGroups = formArticle.groups ?? [];
+      if (existingGroups.length > 0) {
+        const sel = resolveInitialSelection(formArticle);
+        setIsSeriesMode(true);
+        setActiveGroupId(sel.groupId);
+        setActiveSectionId(sel.sectionId);
+        return;
+      }
+      const starterSection: ArticleSection = {
+        id: createUniqueId('sec'),
+        title: formArticle.title.trim() || 'ตอนที่ 1',
+        content: formArticle.content,
+      };
+      const starterGroup: ArticleCategoryGroup = {
+        id: createUniqueId('group'),
+        title: 'บทนำ',
+        sections: [starterSection],
+      };
+      lastSelectionRef.current = null;
+      setFormArticle((prev) => ({
+        ...prev,
+        sections: undefined,
+        groups: [starterGroup],
+      }));
+      setIsSeriesMode(true);
+      setActiveGroupId(starterGroup.id);
+      setActiveSectionId(starterSection.id);
       return;
     }
-    const start = ta.selectionStart ?? formArticle.content.length;
-    const end = ta.selectionEnd ?? formArticle.content.length;
-    const selected = formArticle.content.slice(start, end);
-    const body = selected || 'ข้อความ';
-    const snippet = `${openTag}${body}${closeTag}`;
-    const nextContent =
-      formArticle.content.slice(0, start) + snippet + formArticle.content.slice(end);
-    setFormArticle((prev) => ({ ...prev, content: nextContent }));
-    const cursorStart = start + openTag.length;
-    const cursorEnd = cursorStart + body.length;
-    window.requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(cursorStart, cursorEnd);
-    });
+
+    const totalSections = countArticleSubArticles(formArticle);
+    if (
+      totalSections > 1 &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `ต้องการรวมบทความย่อยทั้ง ${totalSections} ตอนกลับเป็นบทความเดี่ยวใช่หรือไม่?`
+      )
+    ) {
+      return;
+    }
+
+    const allSections = (formArticle.groups ?? []).flatMap((g) => g.sections);
+    const combinedContent =
+      allSections.length <= 1
+        ? allSections[0]?.content ?? formArticle.content
+        : allSections
+            .map((s) => `## ${s.title}\n\n${s.content.trim()}`)
+            .filter(Boolean)
+            .join('\n\n');
+
+    lastSelectionRef.current = null;
+    setFormArticle((prev) => ({
+      ...prev,
+      content: combinedContent,
+      groups: undefined,
+      sections: undefined,
+    }));
+    setIsSeriesMode(false);
+    setActiveGroupId('');
+    setActiveSectionId('');
+  };
+
+  const handleAddGroup = () => {
+    const newSec: ArticleSection = {
+      id: createUniqueId('sec'),
+      title: 'ตอนที่ 1',
+      content: '',
+    };
+    const newGroup: ArticleCategoryGroup = {
+      id: createUniqueId('group'),
+      title: `หมวดย่อยที่ ${groups.length + 1}`,
+      sections: [newSec],
+    };
+    lastSelectionRef.current = null;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: [...(prev.groups ?? []), newGroup],
+    }));
+    setActiveGroupId(newGroup.id);
+    setActiveSectionId(newSec.id);
+  };
+
+  const handleMoveGroup = (groupId: string, delta: -1 | 1) => {
+    const list = [...groups];
+    const idx = list.findIndex((g) => g.id === groupId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
+    setFormArticle((prev) => ({ ...prev, groups: list }));
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    if (groups.length <= 1) return;
+    const target = groups.find((g) => g.id === groupId);
+    const hasText = target?.sections.some((s) => s.content.trim().length > 0);
+    if (
+      hasText &&
+      typeof window !== 'undefined' &&
+      !window.confirm(`ต้องการลบหมวดย่อย “${target?.title}” ใช่หรือไม่?`)
+    ) {
+      return;
+    }
+    const nextGroups = groups.filter((g) => g.id !== groupId);
+    lastSelectionRef.current = null;
+    setFormArticle((prev) => ({ ...prev, groups: nextGroups }));
+    if (activeGroup?.id === groupId) {
+      const fallback = nextGroups[0];
+      setActiveGroupId(fallback?.id ?? '');
+      setActiveSectionId(fallback?.sections[0]?.id ?? '');
+    }
+  };
+
+  const updateActiveGroupField = (
+    patch: Partial<Pick<ArticleCategoryGroup, 'title' | 'description' | 'sourceName' | 'sourceUrl'>>
+  ) => {
+    if (!activeGroup) return;
+    const targetId = activeGroup.id;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) => (g.id !== targetId ? g : { ...g, ...patch })),
+    }));
+  };
+
+  const handleAddSection = () => {
+    if (!activeGroup) return;
+    const newSec: ArticleSection = {
+      id: createUniqueId('sec'),
+      title: `ตอนที่ ${activeGroup.sections.length + 1}`,
+      content: '',
+    };
+    const targetGroupId = activeGroup.id;
+    lastSelectionRef.current = null;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) =>
+        g.id !== targetGroupId ? g : { ...g, sections: [...g.sections, newSec] }
+      ),
+    }));
+    setActiveSectionId(newSec.id);
+  };
+
+  const handleMoveSection = (sectionId: string, delta: -1 | 1) => {
+    if (!activeGroup) return;
+    const list = [...activeGroup.sections];
+    const idx = list.findIndex((s) => s.id === sectionId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
+    const targetGroupId = activeGroup.id;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) =>
+        g.id !== targetGroupId ? g : { ...g, sections: list }
+      ),
+    }));
+  };
+
+  const handleDeleteSection = (sectionId: string) => {
+    if (!activeGroup || activeGroup.sections.length <= 1) return;
+    const target = activeGroup.sections.find((s) => s.id === sectionId);
+    if (
+      target?.content.trim() &&
+      typeof window !== 'undefined' &&
+      !window.confirm(`ต้องการลบบทความย่อย “${target.title}” ใช่หรือไม่?`)
+    ) {
+      return;
+    }
+    const nextSections = activeGroup.sections.filter((s) => s.id !== sectionId);
+    const targetGroupId = activeGroup.id;
+    lastSelectionRef.current = null;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) =>
+        g.id !== targetGroupId ? g : { ...g, sections: nextSections }
+      ),
+    }));
+    if (activeSection?.id === sectionId) {
+      setActiveSectionId(nextSections[0]?.id ?? '');
+    }
+  };
+
+  const updateActiveSectionField = (
+    patch: Partial<Pick<ArticleSection, 'title' | 'subtitle'>>
+  ) => {
+    if (!activeGroup || !activeSection) return;
+    const targetGroupId = activeGroup.id;
+    const targetSectionId = activeSection.id;
+    setFormArticle((prev) => ({
+      ...prev,
+      groups: (prev.groups ?? []).map((g) =>
+        g.id !== targetGroupId
+          ? g
+          : {
+              ...g,
+              sections: g.sections.map((s) =>
+                s.id !== targetSectionId ? s : { ...s, ...patch }
+              ),
+            }
+      ),
+    }));
   };
 
   const handleSaveDraft = () => {
     setStatusError(null);
-    if (!formArticle.title.trim() && !formArticle.content.trim()) {
+    if (!hasArticleBodyContent(formArticle)) {
       setStatusError('กรุณาใส่ชื่อบทความหรือเนื้อหาก่อนบันทึก');
       return;
     }
     const nextDrafts = upsertDraftArticle(formArticle);
     const saved = nextDrafts.find((d) => d.id === formArticle.id);
-    if (saved) setFormArticle(saved);
+    if (saved) {
+      const normalized = normalizeArticleForStudio(saved);
+      setFormArticle(normalized);
+    }
     onDraftsChange(nextDrafts);
     setSaveFeedback(`บันทึกในเครื่องแล้ว (${DRAFT_ARTICLES_STORAGE_KEY})`);
     window.setTimeout(() => setSaveFeedback(null), 3500);
@@ -164,17 +586,17 @@ export function ArticleStudioView({
   const handleNewDraft = () => {
     setStatusError(null);
     setSaveFeedback(null);
-    setFormArticle(createNewDraftArticle());
+    loadArticleIntoStudio(createNewDraftArticle());
   };
 
   const handleSelectArticle = (item: MergedArticleItem) => {
     setStatusError(null);
     setSaveFeedback(null);
     const { source, ...rest } = item;
-    setFormArticle({
+    loadArticleIntoStudio({
       ...rest,
       originalContent:
-        rest.originalContent ?? (source === 'published' ? rest.content : undefined),
+        rest.originalContent ?? (source === 'published' && rest.content ? rest.content : undefined),
     });
   };
 
@@ -186,15 +608,14 @@ export function ArticleStudioView({
     const nextDrafts = deleteDraftArticle(id);
     onDraftsChange(nextDrafts);
     if (formArticle.id === id) {
-      setFormArticle(nextDrafts[0] ? { ...nextDrafts[0] } : createNewDraftArticle());
+      loadArticleIntoStudio(nextDrafts[0] ? { ...nextDrafts[0] } : createNewDraftArticle());
     }
   };
 
   const handleExportJson = () => {
     setStatusError(null);
-    // Include current unsaved editor state in export if it has content/title
     let workingDrafts = drafts;
-    if (formArticle.title.trim() || formArticle.content.trim()) {
+    if (hasArticleBodyContent(formArticle)) {
       workingDrafts = upsertDraftArticle(formArticle);
       onDraftsChange(workingDrafts);
     }
@@ -233,7 +654,7 @@ export function ArticleStudioView({
         nextDrafts = upsertDraftArticle(art);
       }
       onDraftsChange(nextDrafts);
-      setFormArticle({ ...imported[0] });
+      loadArticleIntoStudio({ ...imported[0] });
       setSaveFeedback(`นำเข้า ${imported.length} บทความลงฉบับร่างเรียบร้อย`);
       window.setTimeout(() => setSaveFeedback(null), 4000);
     } catch {
@@ -281,6 +702,18 @@ export function ArticleStudioView({
     setImagePanelOpen(false);
   };
 
+  const preventToolbarBlur = (e: React.MouseEvent) => {
+    e.preventDefault();
+  };
+
+  const activeGroupIdx = activeGroup
+    ? groups.findIndex((g) => g.id === activeGroup.id)
+    : -1;
+  const activeSectionIdx =
+    activeGroup && activeSection
+      ? activeGroup.sections.findIndex((s) => s.id === activeSection.id)
+      : -1;
+
   return (
     <div className="mx-auto max-w-7xl space-y-4 px-3 sm:px-6 py-4 sm:py-6">
       {/* Top Action Bar */}
@@ -296,7 +729,7 @@ export function ArticleStudioView({
               <span>กลับหน้ารวมบทความ</span>
             </button>
             <h2 className="m-0 text-base sm:text-lg font-bold text-[var(--text-primary)]">
-              Studio จัดการบทความ (Editor & Live Preview)
+              Studio จัดการบทความ (Editor &amp; Live Preview)
             </h2>
           </div>
 
@@ -612,28 +1045,31 @@ export function ArticleStudioView({
                 />
               )}
             </div>
+
             {/* Original Source Attribution & Revision Note */}
             <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/75 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[var(--text-primary)]">
                   แหล่งที่มาต้นฉบับ &amp; หมายเหตุการแก้ไข (ถ้ามีหลายแหล่ง)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!formArticle.content.trim()) return;
-                    setFormArticle((prev) => ({
-                      ...prev,
-                      originalContent: prev.content,
-                    }));
-                    setSaveFeedback('บันทึกเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิงแล้ว');
-                    window.setTimeout(() => setSaveFeedback(null), 2500);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                >
-                  <History className="h-3 w-3" />
-                  <span>เก็บเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิง</span>
-                </button>
+                {!isSeriesMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!formArticle.content.trim()) return;
+                      setFormArticle((prev) => ({
+                        ...prev,
+                        originalContent: prev.content,
+                      }));
+                      setSaveFeedback('บันทึกเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิงแล้ว');
+                      window.setTimeout(() => setSaveFeedback(null), 2500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                  >
+                    <History className="h-3 w-3" />
+                    <span>เก็บเนื้อหาปัจจุบันเป็นต้นฉบับอ้างอิง</span>
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -682,6 +1118,279 @@ export function ArticleStudioView({
                 </div>
               )}
             </div>
+
+            {/* Article Format Selector (Single vs Series) */}
+            <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/75 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                  <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>รูปแบบบทความ</span>
+                </span>
+                <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFormatMode(false)}
+                    className={`rounded-lg px-3 py-1 transition-colors ${
+                      !isSeriesMode
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    บทความเดี่ยว
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFormatMode(true)}
+                    className={`rounded-lg px-3 py-1 transition-colors ${
+                      isSeriesMode
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    บทความซีรีย์ (หมวดย่อย + บทความย่อย)
+                  </button>
+                </div>
+              </div>
+              <p className="font-thai m-0 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                แบ่งเป็นหมวดย่อย เช่น บทนำ, ซูเราะฮ์... และแต่ละหมวดมีบทความย่อยได้หลายตอน เหมือนตัฟซีรอิบนุกะษีร
+              </p>
+            </div>
+
+            {/* Series Structure Panel (Groups & Sub-articles) */}
+            {isSeriesMode && activeGroup && (
+              <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/25 p-3 space-y-3">
+                {/* Groups Header & Tabs */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                      <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>หมวดย่อย ({groups.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddGroup}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>เพิ่มหมวดย่อย</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {groups.map((grp) => {
+                      const active = grp.id === activeGroup.id;
+                      return (
+                        <button
+                          key={grp.id}
+                          type="button"
+                          onClick={() => {
+                            lastSelectionRef.current = null;
+                            setActiveGroupId(grp.id);
+                            setActiveSectionId(grp.sections[0]?.id ?? '');
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          <span className="max-w-[180px] truncate">{grp.title}</span>
+                          <span
+                            className={`rounded px-1 text-[10px] tabular-nums ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {grp.sections.length}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Group Details */}
+                  <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={activeGroup.title}
+                        onChange={(e) => updateActiveGroupField({ title: e.target.value })}
+                        placeholder="ชื่อหมวดย่อย (เช่น บทนำ, ซูเราะฮ์...)"
+                        aria-label="ชื่อหมวดย่อย"
+                        className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={activeGroupIdx <= 0}
+                        onClick={() => handleMoveGroup(activeGroup.id, -1)}
+                        title="ย้ายหมวดไปทางซ้าย"
+                        aria-label="ย้ายหมวดไปทางซ้าย"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-35"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeGroupIdx < 0 || activeGroupIdx >= groups.length - 1}
+                        onClick={() => handleMoveGroup(activeGroup.id, 1)}
+                        title="ย้ายหมวดไปทางขวา"
+                        aria-label="ย้ายหมวดไปทางขวา"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-35"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={groups.length <= 1}
+                        onClick={() => handleDeleteGroup(activeGroup.id)}
+                        title="ลบหมวดย่อย"
+                        aria-label="ลบหมวดย่อย"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-35"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={activeGroup.description ?? ''}
+                      onChange={(e) =>
+                        updateActiveGroupField({ description: e.target.value })
+                      }
+                      placeholder="คำอธิบายหมวดย่อย (ไม่บังคับ)..."
+                      aria-label="คำอธิบายหมวดย่อย"
+                      className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={activeGroup.sourceName ?? ''}
+                        onChange={(e) =>
+                          updateActiveGroupField({ sourceName: e.target.value })
+                        }
+                        placeholder="แหล่งที่มาของหมวดนี้ (ไม่บังคับ)..."
+                        className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <input
+                        type="url"
+                        value={activeGroup.sourceUrl ?? ''}
+                        onChange={(e) =>
+                          updateActiveGroupField({ sourceUrl: e.target.value })
+                        }
+                        placeholder="ลิงก์ต้นฉบับของหมวดนี้ (https://...)"
+                        className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sub-articles inside Active Group */}
+                <div className="space-y-2 border-t border-[var(--border-color)] pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--text-primary)]">
+                      บทความย่อยใน “{activeGroup.title}” ({activeGroup.sections.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddSection}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>เพิ่มบทความย่อย</span>
+                    </button>
+                  </div>
+
+                  <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
+                    {activeGroup.sections.map((sec, sIdx) => {
+                      const isSel = sec.id === activeSection?.id;
+                      return (
+                        <div
+                          key={sec.id}
+                          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                            isSel
+                              ? 'border-[var(--accent)] bg-[var(--bg-surface)] font-bold text-[var(--accent-text)]'
+                              : 'border-[var(--border-color)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              lastSelectionRef.current = null;
+                              setActiveSectionId(sec.id);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          >
+                            <span className="shrink-0 tabular-nums text-[11px] opacity-75">
+                              {sIdx + 1}.
+                            </span>
+                            <span className="truncate">{sec.title || 'ตอนย่อย'}</span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={sIdx <= 0}
+                              onClick={() => handleMoveSection(sec.id, -1)}
+                              aria-label="เลื่อนขึ้น"
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sIdx >= activeGroup.sections.length - 1}
+                              onClick={() => handleMoveSection(sec.id, 1)}
+                              aria-label="เลื่อนลง"
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={activeGroup.sections.length <= 1}
+                              onClick={() => handleDeleteSection(sec.id)}
+                              aria-label="ลบบทความย่อย"
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {activeSection && (
+                    <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        กำลังแก้ไขตอนที่ {activeSectionIdx + 1}/{activeGroup.sections.length}
+                      </div>
+                      <input
+                        type="text"
+                        value={activeSection.title}
+                        onChange={(e) =>
+                          updateActiveSectionField({ title: e.target.value })
+                        }
+                        placeholder="ชื่อบทความย่อย..."
+                        aria-label="ชื่อบทความย่อย"
+                        className="min-h-[34px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={activeSection.subtitle ?? ''}
+                        onChange={(e) =>
+                          updateActiveSectionField({ subtitle: e.target.value })
+                        }
+                        placeholder="คำอธิบายย่อของบทความย่อย (ไม่บังคับ)..."
+                        aria-label="คำอธิบายย่อของบทความย่อย"
+                        className="min-h-[32px] w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Editor Toolbar */}
@@ -689,7 +1398,11 @@ export function ArticleStudioView({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setRefModalOpen(true)}
+                onMouseDown={preventToolbarBlur}
+                onClick={() => {
+                  syncSelectionFromTextarea();
+                  setRefModalOpen(true);
+                }}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-white shadow-xs hover:bg-[var(--accent-hover)]"
               >
                 <BookOpen className="h-3.5 w-3.5" />
@@ -698,7 +1411,11 @@ export function ArticleStudioView({
 
               <button
                 type="button"
-                onClick={() => setImagePanelOpen((v) => !v)}
+                onMouseDown={preventToolbarBlur}
+                onClick={() => {
+                  syncSelectionFromTextarea();
+                  setImagePanelOpen((v) => !v);
+                }}
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
                   imagePanelOpen
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
@@ -711,6 +1428,7 @@ export function ArticleStudioView({
 
               <button
                 type="button"
+                onMouseDown={preventToolbarBlur}
                 onClick={() => setFindReplaceOpen((v) => !v)}
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
                   findReplaceOpen
@@ -724,6 +1442,7 @@ export function ArticleStudioView({
 
               <button
                 type="button"
+                onMouseDown={preventToolbarBlur}
                 onClick={() => setSymbolsPanelOpen((v) => !v)}
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
                   symbolsPanelOpen
@@ -737,35 +1456,52 @@ export function ArticleStudioView({
 
               <button
                 type="button"
-                onClick={() => insertAtCursor('\n## หัวข้อใหญ่\n')}
+                onMouseDown={preventToolbarBlur}
+                onClick={() =>
+                  applyEditorTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '## '))
+                }
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-secondary)] hover:border-[var(--accent)]"
               >
                 H2
               </button>
               <button
                 type="button"
-                onClick={() => insertAtCursor('\n### หัวข้อย่อย\n')}
+                onMouseDown={preventToolbarBlur}
+                onClick={() =>
+                  applyEditorTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '### '))
+                }
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-secondary)] hover:border-[var(--accent)]"
               >
                 H3
               </button>
               <button
                 type="button"
-                onClick={() => insertAtCursor('\n- รายการ')}
+                onMouseDown={preventToolbarBlur}
+                onClick={() =>
+                  applyEditorTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '- '))
+                }
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
               >
                 • รายการ
               </button>
               <button
                 type="button"
-                onClick={() => insertAtCursor('\n> ข้อความอ้างอิง\n')}
+                onMouseDown={preventToolbarBlur}
+                onClick={() =>
+                  applyEditorTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '> '))
+                }
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
               >
                 &gt; อ้างอิง
               </button>
               <button
                 type="button"
-                onClick={() => insertAtCursor('\n[[ar]]\nالنص العربي\n[[/ar]]\n')}
+                onMouseDown={preventToolbarBlur}
+                onClick={() =>
+                  applyEditorTransform((c, s, e) =>
+                    applyBlockWrapFormat(c, s, e, '[[ar]]', '[[/ar]]')
+                  )
+                }
                 className="min-h-[36px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
               >
                 [[ar]] อาหรับ
@@ -778,7 +1514,12 @@ export function ArticleStudioView({
               >
                 <button
                   type="button"
-                  onClick={() => wrapSelectionWithAlign('left')}
+                  onMouseDown={preventToolbarBlur}
+                  onClick={() =>
+                    applyEditorTransform((c, s, e) =>
+                      applyBlockWrapFormat(c, s, e, '[[align:left]]', '[[/align]]')
+                    )
+                  }
                   title="จัดชิดซ้าย"
                   aria-label="จัดชิดซ้าย"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -787,7 +1528,12 @@ export function ArticleStudioView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => wrapSelectionWithAlign('center')}
+                  onMouseDown={preventToolbarBlur}
+                  onClick={() =>
+                    applyEditorTransform((c, s, e) =>
+                      applyBlockWrapFormat(c, s, e, '[[align:center]]', '[[/align]]')
+                    )
+                  }
                   title="จัดกึ่งกลาง"
                   aria-label="จัดกึ่งกลาง"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -796,7 +1542,12 @@ export function ArticleStudioView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => wrapSelectionWithAlign('right')}
+                  onMouseDown={preventToolbarBlur}
+                  onClick={() =>
+                    applyEditorTransform((c, s, e) =>
+                      applyBlockWrapFormat(c, s, e, '[[align:right]]', '[[/align]]')
+                    )
+                  }
                   title="จัดชิดขวา"
                   aria-label="จัดชิดขวา"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -865,10 +1616,8 @@ export function ArticleStudioView({
 
             {findReplaceOpen && (
               <FindReplaceBar
-                text={formArticle.content}
-                onChangeText={(next) =>
-                  setFormArticle((prev) => ({ ...prev, content: next }))
-                }
+                text={activeContent}
+                onChangeText={(next) => updateActiveContent(next)}
                 onClose={() => setFindReplaceOpen(false)}
                 onReplaced={(summary) => {
                   setSaveFeedback(summary);
@@ -886,10 +1635,21 @@ export function ArticleStudioView({
 
             <textarea
               ref={textareaRef}
-              value={formArticle.content}
-              onChange={(e) =>
-                setFormArticle((prev) => ({ ...prev, content: e.target.value }))
-              }
+              value={activeContent}
+              onChange={(e) => {
+                lastSelectionRef.current = {
+                  start: e.target.selectionStart ?? 0,
+                  end: e.target.selectionEnd ?? 0,
+                  scrollTop: e.target.scrollTop,
+                };
+                updateActiveContent(e.target.value);
+              }}
+              onSelect={syncSelectionFromTextarea}
+              onKeyUp={syncSelectionFromTextarea}
+              onMouseUp={syncSelectionFromTextarea}
+              onClick={syncSelectionFromTextarea}
+              onBlur={syncSelectionFromTextarea}
+              onScroll={syncSelectionFromTextarea}
               rows={15}
               placeholder="วางหรือพิมพ์เนื้อหาบทความที่นี่... ใช้ปุ่ม “แทรกอายะฮ์ / ฮะดีษ” ด้านบน หรือพิมพ์แท็ก เช่น [[q:12:1]], [[q:12:1-5]], [[h:nawawi40:1]], [[h:hadeethenc:66304]]"
               className="font-thai min-h-[360px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3.5 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -937,6 +1697,16 @@ export function ArticleStudioView({
                     {formArticle.category}
                   </span>
                 )}
+                {isSeriesMode && (
+                  <>
+                    <span className="rounded-lg bg-[var(--accent-soft)]/70 px-2.5 py-0.5 font-bold text-[var(--accent-text)] tabular-nums">
+                      {groups.length} หมวดย่อย
+                    </span>
+                    <span className="rounded-lg bg-[var(--gold-soft)] px-2.5 py-0.5 font-bold text-[var(--text-primary)] tabular-nums">
+                      {countArticleSubArticles(formArticle)} บทความย่อย
+                    </span>
+                  </>
+                )}
                 {formArticle.author && (
                   <span className="text-[var(--text-muted)]">โดย {formArticle.author}</span>
                 )}
@@ -979,10 +1749,87 @@ export function ArticleStudioView({
                   )}
                 </div>
               )}
+
+              {isSeriesMode && groups.length > 0 && (
+                <div className="pt-2 flex flex-wrap gap-1.5">
+                  {groups.map((grp) => {
+                    const active = grp.id === activeGroup?.id;
+                    return (
+                      <button
+                        key={grp.id}
+                        type="button"
+                        onClick={() => {
+                          lastSelectionRef.current = null;
+                          setActiveGroupId(grp.id);
+                          setActiveSectionId(grp.sections[0]?.id ?? '');
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <span>{grp.title}</span>
+                        <span className="text-[10px] opacity-80 tabular-nums">
+                          ({grp.sections.length})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
+            {isSeriesMode && activeGroup && (
+              <div className="space-y-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)]/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-[var(--accent-text)]">
+                    {activeGroup.title}
+                  </span>
+                  {activeSection && (
+                    <span className="rounded bg-[var(--gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)] tabular-nums">
+                      ตอนที่ {activeSectionIdx + 1}/{activeGroup.sections.length}
+                    </span>
+                  )}
+                </div>
+                {activeGroup.description && (
+                  <p className="font-thai m-0 text-xs text-[var(--text-secondary)]">
+                    {activeGroup.description}
+                  </p>
+                )}
+                {(activeGroup.sourceName || activeGroup.sourceUrl) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                    {activeGroup.sourceName && <span>แหล่งที่มา: {activeGroup.sourceName}</span>}
+                    {activeGroup.sourceUrl && (
+                      <a
+                        href={activeGroup.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>เปิดต้นฉบับ</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+                {activeSection && (
+                  <div className="border-t border-[var(--border-color)] pt-2.5 space-y-1">
+                    <h4 className="m-0 text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                      {activeSection.title || 'ชื่อบทความย่อย'}
+                    </h4>
+                    {activeSection.subtitle && (
+                      <p className="font-thai m-0 text-xs text-[var(--text-secondary)]">
+                        {activeSection.subtitle}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <ArticleContentRenderer
-              content={formArticle.content}
+              content={activeContent}
               thaiFontSize={settings.thaiFontSize}
               arabicFontSize={settings.arabicFontSize}
               interactive={false}

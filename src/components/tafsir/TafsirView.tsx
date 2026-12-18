@@ -24,9 +24,15 @@ import {
   X,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { hasArabicChars, matchesArabicQuery } from '../../lib/arabicSearch';
+import {
+  applyBlockWrapFormat,
+  applyLinePrefixFormat,
+  insertSnippetAtSelection,
+  type EditorSelectionResult,
+} from '../../lib/articleEditorFormat';
 import { getTafsirIbnKathirTh, getTafsirOverrides } from '../../lib/dataLoader';
 import { matchesThaiQuery } from '../../lib/hadithSearchSuggest';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
@@ -118,11 +124,24 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
   const [inlineImgCaption, setInlineImgCaption] = useState('');
   const [editFeedback, setEditFeedback] = useState<string | null>(null);
   const [exportTipOpen, setExportTipOpen] = useState(false);
+  const [editRestoreNonce, setEditRestoreNonce] = useState(0);
 
   const readingPaneRef = useRef<HTMLDivElement | null>(null);
   const handledTargetNonceRef = useRef<number | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const inlineImgFileRef = useRef<HTMLInputElement | null>(null);
+  const editLastSelectionRef = useRef<{
+    start: number;
+    end: number;
+    scrollTop: number;
+  } | null>(null);
+  const editPendingRestoreRef = useRef<{
+    start: number;
+    end: number;
+    scrollTop: number;
+    windowX: number;
+    windowY: number;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -354,47 +373,104 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
     setEditFindReplaceOpen(false);
     setEditSymbolsPanelOpen(false);
     setEditFeedback(null);
+    editLastSelectionRef.current = null;
+    editPendingRestoreRef.current = null;
     setIsEditing(true);
   };
 
-  const insertAtEditCursor = (snippet: string) => {
+  const syncEditSelectionFromTextarea = () => {
     const ta = editTextareaRef.current;
-    if (!ta) {
-      setEditContent((prev) => (prev ? `${prev}\n${snippet}` : snippet));
-      return;
-    }
-    const start = ta.selectionStart ?? editContent.length;
-    const end = ta.selectionEnd ?? editContent.length;
-    const next = `${editContent.slice(0, start)}${snippet}${editContent.slice(end)}`;
-    const nextCursor = start + snippet.length;
-    setEditContent(next);
-    window.requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(nextCursor, nextCursor);
-    });
+    if (!ta) return;
+    editLastSelectionRef.current = {
+      start: ta.selectionStart ?? 0,
+      end: ta.selectionEnd ?? 0,
+      scrollTop: ta.scrollTop,
+    };
   };
 
-  const wrapEditSelectionWithAlign = (align: 'left' | 'center' | 'right') => {
+  useLayoutEffect(() => {
+    const pending = editPendingRestoreRef.current;
     const ta = editTextareaRef.current;
-    const openTag = `\n[[align:${align}]]\n`;
-    const closeTag = `\n[[/align]]\n`;
-    if (!ta) {
-      insertAtEditCursor(`${openTag}ข้อความ${closeTag}`);
-      return;
+    if (!pending || !ta) return;
+    editPendingRestoreRef.current = null;
+
+    const maxLen = ta.value.length;
+    const start = Math.max(0, Math.min(pending.start, maxLen));
+    const end = Math.max(start, Math.min(pending.end, maxLen));
+
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(start, end);
+    ta.scrollTop = pending.scrollTop;
+
+    if (
+      typeof window !== 'undefined' &&
+      (window.scrollX !== pending.windowX || window.scrollY !== pending.windowY)
+    ) {
+      window.scrollTo(pending.windowX, pending.windowY);
     }
-    const start = ta.selectionStart ?? editContent.length;
-    const end = ta.selectionEnd ?? editContent.length;
-    const selected = editContent.slice(start, end);
-    const body = selected || 'ข้อความ';
-    const snippet = `${openTag}${body}${closeTag}`;
-    const next = editContent.slice(0, start) + snippet + editContent.slice(end);
-    setEditContent(next);
-    const cursorStart = start + openTag.length;
-    const cursorEnd = cursorStart + body.length;
-    window.requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(cursorStart, cursorEnd);
-    });
+
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (editTextareaRef.current === ta) {
+          ta.scrollTop = pending.scrollTop;
+        }
+        if (
+          window.scrollX !== pending.windowX ||
+          window.scrollY !== pending.windowY
+        ) {
+          window.scrollTo(pending.windowX, pending.windowY);
+        }
+      });
+    }
+  }, [editContent, editRestoreNonce]);
+
+  const applyEditTransform = (
+    transform: (content: string, start: number, end: number) => EditorSelectionResult
+  ) => {
+    const ta = editTextareaRef.current;
+    const isFocused = typeof document !== 'undefined' && document.activeElement === ta;
+    const cached = editLastSelectionRef.current;
+
+    const rawStart =
+      ta && isFocused
+        ? ta.selectionStart ?? editContent.length
+        : cached?.start ?? ta?.selectionStart ?? editContent.length;
+    const rawEnd =
+      ta && isFocused
+        ? ta.selectionEnd ?? rawStart
+        : cached?.end ?? ta?.selectionEnd ?? rawStart;
+
+    const start = Math.max(0, Math.min(rawStart, editContent.length));
+    const end = Math.max(start, Math.min(rawEnd, editContent.length));
+    const scrollTop = ta ? ta.scrollTop : cached?.scrollTop ?? 0;
+
+    const result = transform(editContent, start, end);
+
+    editPendingRestoreRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+      scrollTop,
+      windowX: typeof window !== 'undefined' ? window.scrollX : 0,
+      windowY: typeof window !== 'undefined' ? window.scrollY : 0,
+    };
+    editLastSelectionRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+      scrollTop,
+    };
+
+    setEditContent(result.content);
+    setEditRestoreNonce((n) => n + 1);
+  };
+
+  const insertAtEditCursor = (snippet: string) => {
+    applyEditTransform((content, start, end) =>
+      insertSnippetAtSelection(content, start, end, snippet)
+    );
+  };
+
+  const preventEditToolbarBlur = (e: React.MouseEvent) => {
+    e.preventDefault();
   };
 
   const handleSaveOverride = () => {
@@ -1352,7 +1428,11 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setEditRefModalOpen(true)}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() => {
+                        syncEditSelectionFromTextarea();
+                        setEditRefModalOpen(true);
+                      }}
                       className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
                     >
                       <BookOpen className="h-3.5 w-3.5" />
@@ -1360,7 +1440,11 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setEditImagePanelOpen((v) => !v)}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() => {
+                        syncEditSelectionFromTextarea();
+                        setEditImagePanelOpen((v) => !v);
+                      }}
                       className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold ${
                         editImagePanelOpen
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
@@ -1372,6 +1456,7 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     </button>
                     <button
                       type="button"
+                      onMouseDown={preventEditToolbarBlur}
                       onClick={() => setEditFindReplaceOpen((v) => !v)}
                       className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold ${
                         editFindReplaceOpen
@@ -1384,6 +1469,7 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     </button>
                     <button
                       type="button"
+                      onMouseDown={preventEditToolbarBlur}
                       onClick={() => setEditSymbolsPanelOpen((v) => !v)}
                       className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold ${
                         editSymbolsPanelOpen
@@ -1396,28 +1482,52 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertAtEditCursor('\n[[ar]]\nالنص العربي\n[[/ar]]\n')}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() =>
+                        applyEditTransform((c, s, e) =>
+                          applyBlockWrapFormat(c, s, e, '[[ar]]', '[[/ar]]')
+                        )
+                      }
                       className="min-h-[34px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
                     >
                       [[ar]] อาหรับ
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertAtEditCursor('\n## หัวข้อ\n')}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() =>
+                        applyEditTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '## '))
+                      }
                       className="min-h-[34px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-secondary)] hover:border-[var(--accent)]"
                     >
                       H2
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertAtEditCursor('\n- รายการ')}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() =>
+                        applyEditTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '### '))
+                      }
+                      className="min-h-[34px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-bold text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                    >
+                      H3
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() =>
+                        applyEditTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '- '))
+                      }
                       className="min-h-[34px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
                     >
                       • รายการ
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertAtEditCursor('\n> ข้อความอ้างอิง\n')}
+                      onMouseDown={preventEditToolbarBlur}
+                      onClick={() =>
+                        applyEditTransform((c, s, e) => applyLinePrefixFormat(c, s, e, '> '))
+                      }
                       className="min-h-[34px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent)]"
                     >
                       &gt; อ้างอิง
@@ -1429,7 +1539,12 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                     >
                       <button
                         type="button"
-                        onClick={() => wrapEditSelectionWithAlign('left')}
+                        onMouseDown={preventEditToolbarBlur}
+                        onClick={() =>
+                          applyEditTransform((c, s, e) =>
+                            applyBlockWrapFormat(c, s, e, '[[align:left]]', '[[/align]]')
+                          )
+                        }
                         title="จัดชิดซ้าย"
                         aria-label="จัดชิดซ้าย"
                         className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -1438,7 +1553,12 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapEditSelectionWithAlign('center')}
+                        onMouseDown={preventEditToolbarBlur}
+                        onClick={() =>
+                          applyEditTransform((c, s, e) =>
+                            applyBlockWrapFormat(c, s, e, '[[align:center]]', '[[/align]]')
+                          )
+                        }
                         title="จัดกึ่งกลาง"
                         aria-label="จัดกึ่งกลาง"
                         className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -1447,7 +1567,12 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapEditSelectionWithAlign('right')}
+                        onMouseDown={preventEditToolbarBlur}
+                        onClick={() =>
+                          applyEditTransform((c, s, e) =>
+                            applyBlockWrapFormat(c, s, e, '[[align:right]]', '[[/align]]')
+                          )
+                        }
                         title="จัดชิดขวา"
                         aria-label="จัดชิดขวา"
                         className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -1523,7 +1648,20 @@ export function TafsirView({ onBack }: { onBack?: () => void } = {}) {
                   <textarea
                     ref={editTextareaRef}
                     value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
+                    onChange={(e) => {
+                      editLastSelectionRef.current = {
+                        start: e.target.selectionStart ?? 0,
+                        end: e.target.selectionEnd ?? 0,
+                        scrollTop: e.target.scrollTop,
+                      };
+                      setEditContent(e.target.value);
+                    }}
+                    onSelect={syncEditSelectionFromTextarea}
+                    onKeyUp={syncEditSelectionFromTextarea}
+                    onMouseUp={syncEditSelectionFromTextarea}
+                    onClick={syncEditSelectionFromTextarea}
+                    onBlur={syncEditSelectionFromTextarea}
+                    onScroll={syncEditSelectionFromTextarea}
                     rows={14}
                     className="font-thai min-h-[320px] w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-3.5 text-sm leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   />

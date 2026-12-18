@@ -40,6 +40,7 @@ export function SpecialSymbolsBar({ onInsert, onClose }: SpecialSymbolsBarProps)
                   <button
                     key={item.id}
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => onInsert(` ${item.insertText} `)}
                     title={`${item.labelTh}${item.fullArabic ? ` (${item.fullArabic})` : ''}`}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/35"

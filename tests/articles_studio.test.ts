@@ -15,15 +15,24 @@ import {
 import {
   DRAFT_ARTICLES_STORAGE_KEY,
   buildArticlesExportPayload,
+  countArticleSubArticles,
   createNewDraftArticle,
   deleteDraftArticle,
+  getArticleGroups,
+  isSeriesArticle,
   loadDraftArticles,
   mergePublishedAndDraftArticles,
+  normalizeArticleGroup,
   normalizeCustomArticle,
   parseImportedArticlesJson,
   saveDraftArticles,
   upsertDraftArticle,
 } from '../src/lib/articles.ts';
+import {
+  applyBlockWrapFormat,
+  applyLinePrefixFormat,
+  insertSnippetAtSelection,
+} from '../src/lib/articleEditorFormat.ts';
 import {
   TAFSIR_OVERRIDES_STORAGE_KEY,
   buildTafsirOverridesExportPayload,
@@ -654,7 +663,7 @@ test('formatQuranShortcode and parseArticleContent support customThai payload wi
   }
 });
 
-test('normalizeCustomArticle preserves sections and public/data/articles.json has valid sub-articles', () => {
+test('normalizeCustomArticle preserves groups/sections and public/data/articles.json has merged Isnad series', () => {
   const sample = normalizeCustomArticle({
     id: 'multi-1',
     title: 'บทความหลัก',
@@ -666,31 +675,61 @@ test('normalizeCustomArticle preserves sections and public/data/articles.json ha
     ],
   });
   assert.ok(sample);
+  assert.equal(isSeriesArticle(sample), true);
+  assert.equal(countArticleSubArticles(sample), 2);
   assert.equal(sample.sections?.length, 2);
   assert.equal(sample.sections?.[0].id, 's1');
   assert.equal(sample.sections?.[0].subtitle, 'บทนำ');
   assert.equal(sample.sections?.[1].id, 's2');
+  assert.equal(getArticleGroups(sample).length, 1);
+
+  const grouped = normalizeCustomArticle({
+    id: 'series-1',
+    title: 'ซีรีย์ตัวอย่าง',
+    content: '',
+    groups: [
+      {
+        id: 'g1',
+        title: 'บทนำ',
+        description: 'คำอธิบายหมวด',
+        sourceName: 'แหล่งอ้างอิง',
+        sourceUrl: 'https://example.com/g1',
+        sections: [{ id: 'sec-1', title: 'ตอน 1', content: 'เนื้อหาตอน 1' }],
+      },
+      { id: '', title: 'invalid group', sections: [] },
+    ],
+  });
+  assert.ok(grouped);
+  assert.equal(isSeriesArticle(grouped), true);
+  assert.equal(grouped.groups?.length, 1);
+  assert.equal(countArticleSubArticles(grouped), 1);
+  assert.equal(normalizeArticleGroup({ id: 'empty', title: '', sections: [] }), null);
 
   const raw = JSON.parse(fs.readFileSync(ARTICLES_JSON_PATH, 'utf8')) as {
     articles: unknown[];
   };
-  assert.equal(raw.articles.length, 2);
+  assert.equal(raw.articles.length, 1);
   const normalizedList = raw.articles
     .map(normalizeCustomArticle)
     .filter((a): a is NonNullable<typeof a> => a !== null);
-  assert.equal(normalizedList.length, 2);
+  assert.equal(normalizedList.length, 1);
 
-  const byId = new Map(normalizedList.map((a) => [a.id, a]));
-  const first = byId.get('isnad-and-hadith-methodology');
-  const second = byId.get('isnad-system-historical-methodology');
-  assert.ok(first);
-  assert.ok(second);
-  assert.equal(first.sections?.length, 7);
-  assert.equal(second.sections?.length, 5);
-  assert.equal(second.sourceUrl, 'https://onlyonetruthislam.vercel.app/methodology');
+  const mergedSeries = normalizedList[0];
+  assert.equal(mergedSeries.id, 'isnad-series');
+  assert.equal(mergedSeries.title, 'สายรายงานในอิสลาม: ระบบอิสนาด (الإسناد)');
+  assert.equal(mergedSeries.groups?.length, 2);
+  assert.equal(countArticleSubArticles(mergedSeries), 12);
 
-  for (const art of normalizedList) {
-    for (const sec of art.sections ?? []) {
+  const g1 = mergedSeries.groups![0];
+  const g2 = mergedSeries.groups![1];
+  assert.equal(g1.id, 'isnad-and-hadith-methodology');
+  assert.equal(g1.sections.length, 7);
+  assert.equal(g2.id, 'isnad-system-historical-methodology');
+  assert.equal(g2.sections.length, 5);
+  assert.equal(g2.sourceUrl, 'https://onlyonetruthislam.vercel.app/methodology');
+
+  for (const grp of mergedSeries.groups!) {
+    for (const sec of grp.sections) {
       assert.ok(sec.id.length > 0);
       assert.ok(sec.title.length > 0);
       assert.equal(sec.content.includes('****'), false);
@@ -703,5 +742,165 @@ test('normalizeCustomArticle preserves sections and public/data/articles.json ha
       const blocks = parseArticleContent(sec.content);
       assert.ok(blocks.length > 0, `section ${sec.id} should produce blocks`);
     }
+  }
+});
+
+test('upsertDraftArticle and JSON export/import round-trip series articles with groups', () => {
+  const store = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const seriesArt: CustomArticle = {
+      ...createNewDraftArticle(),
+      id: 'series-draft-1',
+      title: 'ชุดบทความตัฟซีร',
+      content: '',
+      groups: [
+        {
+          id: 'grp-intro',
+          title: 'บทนำ',
+          description: 'ภาพรวมของเรื่อง',
+          sourceName: 'เว็บต้นทาง',
+          sourceUrl: 'https://example.com/intro',
+          sections: [
+            { id: 's1', title: 'ตอนที่ 1', subtitle: 'ปฐมบท', content: '## เกริ่นนำ\n\nเนื้อหา 1' },
+          ],
+        },
+        {
+          id: 'grp-surah',
+          title: 'ซูเราะฮ์อัล-ฟาติฮะฮ์',
+          sections: [
+            { id: 's2', title: 'อายะฮ์ที่ 1', content: '[[q:1:1]]' },
+          ],
+        },
+      ],
+    };
+
+    upsertDraftArticle(seriesArt);
+    const loaded = loadDraftArticles();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].groups?.length, 2);
+    assert.equal(loaded[0].sections, undefined);
+    assert.equal(loaded[0].groups?.[0].sourceUrl, 'https://example.com/intro');
+    assert.equal(countArticleSubArticles(loaded[0]), 2);
+
+    const exported = buildArticlesExportPayload([], loaded);
+    const parsed = parseImportedArticlesJson(JSON.stringify(exported));
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].groups?.length, 2);
+    assert.equal(parsed[0].groups?.[1].sections[0].content, '[[q:1:1]]');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: prevStorage,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('articleEditorFormat helpers apply headings/lists/quotes/blocks without placeholders', () => {
+  const placeholders = ['หัวข้อใหญ่', 'หัวข้อย่อย', 'ข้อความอ้างอิง', '- รายการ', 'النص العربي'];
+
+  // Empty document: H2 inserts only "## " and places cursor after it
+  const h2Empty = applyLinePrefixFormat('', 0, 0, '## ');
+  assert.equal(h2Empty.content, '## ');
+  assert.equal(h2Empty.selectionStart, 3);
+  assert.equal(h2Empty.selectionEnd, 3);
+
+  // Mid-line cursor: prefixes current line cleanly and preserves relative cursor offset
+  const doc = 'บรรทัดแรก\nบรรทัดที่สอง\nบรรทัดที่สาม';
+  const cursorInLine2 = doc.indexOf('ที่สอง');
+  const h3Mid = applyLinePrefixFormat(doc, cursorInLine2, cursorInLine2, '### ');
+  assert.equal(h3Mid.content, 'บรรทัดแรก\n### บรรทัดที่สอง\nบรรทัดที่สาม');
+  assert.equal(h3Mid.selectionStart, cursorInLine2 + 4);
+
+  // Switch ### -> ## on same line without duplicating hashes
+  const switchToH2 = applyLinePrefixFormat(
+    h3Mid.content,
+    h3Mid.selectionStart,
+    h3Mid.selectionEnd,
+    '## '
+  );
+  assert.equal(switchToH2.content, 'บรรทัดแรก\n## บรรทัดที่สอง\nบรรทัดที่สาม');
+
+  // Toggle ## off
+  const toggleOff = applyLinePrefixFormat(
+    switchToH2.content,
+    switchToH2.selectionStart,
+    switchToH2.selectionEnd,
+    '## '
+  );
+  assert.equal(toggleOff.content, doc);
+
+  // Multi-line selection with list and blockquote
+  const selStart = doc.indexOf('บรรทัดที่สอง');
+  const selEnd = doc.length;
+  const listRes = applyLinePrefixFormat(doc, selStart, selEnd, '- ');
+  assert.equal(listRes.content, 'บรรทัดแรก\n- บรรทัดที่สอง\n- บรรทัดที่สาม');
+
+  const quoteRes = applyLinePrefixFormat(doc, selStart, selEnd, '> ');
+  assert.equal(quoteRes.content, 'บรรทัดแรก\n> บรรทัดที่สอง\n> บรรทัดที่สาม');
+
+  // Block wrap with empty selection puts cursor between tags with zero placeholder text
+  const arEmpty = applyBlockWrapFormat('ข้อความก่อนหน้า', 7, 7, '[[ar]]', '[[/ar]]');
+  assert.equal(arEmpty.content, 'ข้อความ\n[[ar]]\n\n[[/ar]]\nก่อนหน้า');
+  assert.equal(arEmpty.selectionStart, arEmpty.selectionEnd);
+  assert.equal(arEmpty.content.slice(0, arEmpty.selectionStart).endsWith('[[ar]]\n'), true);
+  assert.equal(arEmpty.content.slice(arEmpty.selectionEnd).startsWith('\n[[/ar]]'), true);
+
+  // Block wrap with selection wraps selected text
+  const alignSel = applyBlockWrapFormat('หนึ่ง\nกลาง\nสาม', 6, 10, '[[align:center]]', '[[/align]]');
+  assert.equal(alignSel.content, 'หนึ่ง\n[[align:center]]\nกลาง\n[[/align]]\nสาม');
+  assert.equal(alignSel.content.slice(alignSel.selectionStart, alignSel.selectionEnd), 'กลาง');
+
+  // Snippet insertion
+  const snip = insertSnippetAtSelection('ก่อนหลัง', 4, 4, ' [[q:1:1]] ');
+  assert.equal(snip.content, 'ก่อน [[q:1:1]] หลัง');
+  assert.equal(snip.selectionStart, 15);
+
+  for (const res of [h2Empty, h3Mid, switchToH2, listRes, quoteRes, arEmpty, alignSel]) {
+    for (const bad of placeholders) {
+      assert.equal(res.content.includes(bad), false, `unexpected placeholder "${bad}" found`);
+    }
+  }
+});
+
+test('ArticleStudioView and TafsirView remove placeholder strings and preserve editor scroll/selection', () => {
+  const studioSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'articles', 'ArticleStudioView.tsx'),
+    'utf8'
+  );
+  const tafsirSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'tafsir', 'TafsirView.tsx'),
+    'utf8'
+  );
+
+  for (const [name, src] of [
+    ['ArticleStudioView.tsx', studioSrc],
+    ['TafsirView.tsx', tafsirSrc],
+  ] as const) {
+    assert.equal(src.includes('หัวข้อใหญ่'), false, `${name} must not insert หัวข้อใหญ่`);
+    assert.equal(src.includes('หัวข้อย่อย'), false, `${name} must not insert หัวข้อย่อย`);
+    assert.equal(src.includes('ข้อความอ้างอิง'), false, `${name} must not insert ข้อความอ้างอิง`);
+    assert.equal(src.includes("'- รายการ'"), false, `${name} must not insert - รายการ`);
+    assert.equal(src.includes('النص العربي'), false, `${name} must not insert النص العربي`);
+
+    assert.ok(src.includes('applyLinePrefixFormat'), `${name} should use applyLinePrefixFormat`);
+    assert.ok(src.includes('applyBlockWrapFormat'), `${name} should use applyBlockWrapFormat`);
+    assert.ok(src.includes('preventScroll: true'), `${name} should focus with preventScroll: true`);
+    assert.ok(src.includes('scrollTop'), `${name} should preserve textarea scrollTop`);
+    assert.ok(src.includes('onMouseDown='), `${name} toolbar buttons should prevent blur onMouseDown`);
   }
 });

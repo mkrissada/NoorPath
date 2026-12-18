@@ -700,6 +700,19 @@ export interface ArticleSection {
   title: string;
   subtitle?: string;
   content: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  editedNote?: string;
+  originalContent?: string;
+}
+
+export interface ArticleCategoryGroup {
+  id: string;
+  title: string;
+  description?: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  sections: ArticleSection[];
 }
 
 export interface CustomArticle {
@@ -711,6 +724,7 @@ export interface CustomArticle {
   coverImage?: string;
   content: string;
   sections?: ArticleSection[];
+  groups?: ArticleCategoryGroup[];
   sourceName?: string;
   sourceUrl?: string;
   editedNote?: string;

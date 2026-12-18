@@ -1,3 +1,4 @@
+import { normalizeCustomArticle } from './articles.ts';
 import {
   mergeHadeethEncWithCustom,
   normalizeCustomHadithItems,
@@ -283,10 +284,9 @@ export async function getPublishedArticles(forceReload = false): Promise<CustomA
   try {
     const raw = await fetchJson<CustomArticlesDataset | CustomArticle[]>('data/articles.json');
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.articles) ? raw.articles : [];
-    publishedArticlesCache = list.filter(
-      (item): item is CustomArticle =>
-        Boolean(item && typeof item.id === 'string' && typeof item.title === 'string' && typeof item.content === 'string')
-    );
+    publishedArticlesCache = list
+      .map(normalizeCustomArticle)
+      .filter((item): item is CustomArticle => item !== null);
   } catch {
     publishedArticlesCache = [];
   }

@@ -1,4 +1,9 @@
-import type { ArticleSection, CustomArticle, CustomArticlesDataset } from '../types/models.ts';
+import type {
+  ArticleCategoryGroup,
+  ArticleSection,
+  CustomArticle,
+  CustomArticlesDataset,
+} from '../types/models.ts';
 
 export const DRAFT_ARTICLES_STORAGE_KEY = 'noorpath_draft_articles';
 
@@ -34,7 +39,48 @@ export function normalizeArticleSection(raw: unknown): ArticleSection | null {
   if (typeof obj.subtitle === 'string' && obj.subtitle.trim()) {
     section.subtitle = obj.subtitle.trim();
   }
+  if (typeof obj.sourceName === 'string' && obj.sourceName.trim()) {
+    section.sourceName = obj.sourceName.trim();
+  }
+  if (typeof obj.sourceUrl === 'string' && obj.sourceUrl.trim()) {
+    section.sourceUrl = obj.sourceUrl.trim();
+  }
+  if (typeof obj.editedNote === 'string' && obj.editedNote.trim()) {
+    section.editedNote = obj.editedNote.trim();
+  }
+  if (typeof obj.originalContent === 'string' && obj.originalContent.trim()) {
+    section.originalContent = obj.originalContent;
+  }
   return section;
+}
+
+export function normalizeArticleGroup(raw: unknown): ArticleCategoryGroup | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const sections = Array.isArray(obj.sections)
+    ? obj.sections
+        .map(normalizeArticleSection)
+        .filter((s): s is ArticleSection => s !== null)
+    : [];
+  if (!id || (!title && sections.length === 0)) return null;
+
+  const group: ArticleCategoryGroup = {
+    id,
+    title: title || 'หมวดย่อย',
+    sections,
+  };
+  if (typeof obj.description === 'string' && obj.description.trim()) {
+    group.description = obj.description.trim();
+  }
+  if (typeof obj.sourceName === 'string' && obj.sourceName.trim()) {
+    group.sourceName = obj.sourceName.trim();
+  }
+  if (typeof obj.sourceUrl === 'string' && obj.sourceUrl.trim()) {
+    group.sourceUrl = obj.sourceUrl.trim();
+  }
+  return group;
 }
 
 export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
@@ -48,7 +94,14 @@ export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
         .map(normalizeArticleSection)
         .filter((s): s is ArticleSection => s !== null)
     : [];
-  if (!id || (!title && !content.trim() && sections.length === 0)) return null;
+  const groups = Array.isArray(obj.groups)
+    ? obj.groups
+        .map(normalizeArticleGroup)
+        .filter((g): g is ArticleCategoryGroup => g !== null)
+    : [];
+  if (!id || (!title && !content.trim() && sections.length === 0 && groups.length === 0)) {
+    return null;
+  }
 
   const now = Date.now();
   const createdAt =
@@ -95,8 +148,45 @@ export function normalizeCustomArticle(raw: unknown): CustomArticle | null {
   if (sections.length > 0) {
     article.sections = sections;
   }
+  if (groups.length > 0) {
+    article.groups = groups;
+  }
 
   return article;
+}
+
+export function isSeriesArticle(article: Pick<CustomArticle, 'groups' | 'sections'>): boolean {
+  return Boolean(
+    (article.groups && article.groups.length > 0) ||
+      (article.sections && article.sections.length > 0)
+  );
+}
+
+export function countArticleSubArticles(
+  article: Pick<CustomArticle, 'groups' | 'sections'>
+): number {
+  if (article.groups && article.groups.length > 0) {
+    return article.groups.reduce((sum, g) => sum + g.sections.length, 0);
+  }
+  return article.sections?.length ?? 0;
+}
+
+export function getArticleGroups(
+  article: Pick<CustomArticle, 'groups' | 'sections'>
+): ArticleCategoryGroup[] {
+  if (article.groups && article.groups.length > 0) {
+    return article.groups;
+  }
+  if (article.sections && article.sections.length > 0) {
+    return [
+      {
+        id: 'group-default',
+        title: 'เนื้อหาหลัก',
+        sections: article.sections,
+      },
+    ];
+  }
+  return [];
 }
 
 export function loadDraftArticles(): CustomArticle[] {
@@ -141,6 +231,12 @@ export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
         .map(normalizeArticleSection)
         .filter((s): s is ArticleSection => s !== null)
     : undefined;
+  const cleanGroups = Array.isArray(article.groups)
+    ? article.groups
+        .map(normalizeArticleGroup)
+        .filter((g): g is ArticleCategoryGroup => g !== null)
+    : undefined;
+  const hasGroups = Boolean(cleanGroups && cleanGroups.length > 0);
   const normalized: CustomArticle = {
     ...article,
     title: article.title.trim() || 'บทความไม่มีชื่อ',
@@ -148,7 +244,8 @@ export function upsertDraftArticle(article: CustomArticle): CustomArticle[] {
     category: article.category?.trim() || undefined,
     author: article.author?.trim() || undefined,
     coverImage: article.coverImage?.trim() || undefined,
-    sections: cleanSections && cleanSections.length > 0 ? cleanSections : undefined,
+    sections: hasGroups ? undefined : cleanSections && cleanSections.length > 0 ? cleanSections : undefined,
+    groups: hasGroups ? cleanGroups : undefined,
     sourceName: article.sourceName?.trim() || undefined,
     sourceUrl: article.sourceUrl?.trim() || undefined,
     editedNote: article.editedNote?.trim() || undefined,
