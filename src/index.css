@@ -111,7 +111,7 @@ body,
 }
 
 .font-arabic {
-  font-family: "UthmanicHafs", "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   line-height: 2.05;
   letter-spacing: 0;
@@ -123,7 +123,7 @@ body,
 }
 
 .tajweed-enabled {
-  font-family: "UthmanicTajweed", "UthmanicHafs", "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-family: "UthmanicTajweed", "Kitab", "Amiri", "Traditional Arabic", serif;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   line-height: 2.28;
   padding-block: 0.12em;
@@ -137,7 +137,7 @@ html[data-theme="night"] .tajweed-enabled,
 
 /* Arabic blocks in Tafsir Ibn Kathir pages (theme-aware via CSS variables) */
 .tafsir-arabic {
-  font-family: "Kitab", "Amiri", "Noto Naskh Arabic", "UthmanicHafs", serif;
+  font-family: "Kitab", "Amiri", "Noto Naskh Arabic", serif;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   direction: rtl;
   line-height: 2.1;
@@ -155,7 +155,7 @@ html[data-theme="night"] .tajweed-enabled,
 }
 
 .quran-quote-inline {
-  font-family: "UthmanicHafs", "Amiri", "Traditional Arabic", serif;
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   font-size: 1.12em;
   line-height: 2.15;
@@ -188,6 +188,24 @@ html[data-theme="night"] .tajweed-enabled,
   font-size: 1.18em;
   line-height: 1.5;
   unicode-bidi: isolate;
+}
+
+.mushaf-inline-ar {
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  font-size: 1.28em;
+  line-height: 1.95;
+  unicode-bidi: isolate;
+}
+
+.mushaf-arabic-block {
+  font-family: "Kitab", "Amiri", "Traditional Arabic", serif;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  direction: rtl;
+  line-height: 2.25;
+  letter-spacing: 0;
+  text-rendering: optimizeLegibility;
+  color: var(--text-primary);
 }
 
 .safe-bottom {

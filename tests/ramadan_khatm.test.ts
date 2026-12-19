@@ -50,6 +50,11 @@ test('buildRamadanSchedule aligns real weekends and Makha Bucha for both offsetD
   assert.equal(s0.reduce((sum, r) => sum + r.target, 0), RAMADAN_1448_TOTAL_PAGES);
   assert.equal(s0.filter((r) => r.type === 'workday').length, 20);
   assert.equal(s0.filter((r) => r.type !== 'workday').length, 9);
+  assert.equal(s0[0].target, 11);
+  assert.equal(s0[0].end, 11);
+  assert.equal(s0[1].target, 10);
+  assert.equal(s0[1].end, 21);
+  assert.equal(s0[26].target, 44);
   assert.equal(s0[27].target, 44);
   assert.equal(s0[14].dateStr, '2027-02-22');
   assert.equal(s0[14].type, 'special_holiday');
@@ -66,6 +71,8 @@ test('buildRamadanSchedule aligns real weekends and Makha Bucha for both offsetD
   assert.equal(s1.reduce((sum, r) => sum + r.target, 0), RAMADAN_1448_TOTAL_PAGES);
   assert.equal(s1.filter((r) => r.type === 'workday').length, 20);
   assert.equal(s1.filter((r) => r.type !== 'workday').length, 9);
+  assert.equal(s1[0].target, 11);
+  assert.equal(s1[1].end, 21);
 
   // Day 5 (Sat 13 Feb) is holiday, Day 7 (Mon 15 Feb) is workday
   assert.equal(s1[4].dateStr, '2027-02-13');
@@ -88,18 +95,18 @@ test('buildRamadanSchedule computes exact Madinah Juz milestones matching juz-in
   const juzIndex = loadRealJuzIndex();
   const s0 = buildRamadanSchedule({ offsetDays: 0, juzIndex });
 
-  assert.equal(s0[1].milestone, ''); // Day 2 ends page 20; Juz 1 ends page 21
-  assert.equal(s0[2].milestone, 'จบญุซอ์ 1'); // Day 3 (21-30)
-  assert.equal(s0[3].milestone, ''); // Day 4 ends page 40; Juz 2 ends page 41
-  assert.equal(s0[4].milestone, 'จบญุซอ์ 2'); // Day 5 (41-50)
-  assert.equal(s0[6].milestone, 'จบญุซอ์ 6'); // Day 7 (96-140)
-  assert.equal(s0[7].milestone, 'จบญุซอ์ 7'); // Day 8 (141-150)
-  assert.equal(s0[8].milestone, ''); // Day 9 (151-160)
-  assert.equal(s0[9].milestone, 'จบญุซอ์ 8'); // Day 10 (161-170)
-  assert.equal(s0[10].milestone, ''); // Day 11 (171-180)
-  assert.equal(s0[11].milestone, 'จบญุซอ์ 9'); // Day 12 (181-190)
-  assert.equal(s0[13].milestone, 'จบญุซอ์ 13'); // Day 14 (236-280)
-  assert.equal(s0[14].milestone, 'จบญุซอ์ 16'); // Day 15 (281-325)
+  assert.equal(s0[0].milestone, ''); // Day 1 (1-11)
+  assert.equal(s0[1].milestone, 'จบญุซอ์ 1'); // Day 2 (12-21)
+  assert.equal(s0[2].milestone, ''); // Day 3 (22-31)
+  assert.equal(s0[3].milestone, 'จบญุซอ์ 2'); // Day 4 (32-41)
+  assert.equal(s0[4].milestone, ''); // Day 5 (42-51)
+  assert.equal(s0[6].milestone, 'จบญุซอ์ 7'); // Day 7 (97-141)
+  assert.equal(s0[7].milestone, ''); // Day 8 (142-151)
+  assert.equal(s0[8].milestone, 'จบญุซอ์ 8'); // Day 9 (152-161)
+  assert.equal(s0[9].milestone, ''); // Day 10 (162-171)
+  assert.equal(s0[10].milestone, 'จบญุซอ์ 9'); // Day 11 (172-181)
+  assert.equal(s0[13].milestone, 'จบญุซอ์ 14'); // Day 14 (237-281)
+  assert.equal(s0[14].milestone, 'จบญุซอ์ 16'); // Day 15 (282-326)
   assert.equal(s0[28].end, 604);
   assert.equal(s0[28].milestone, 'จบเล่ม (604 หน้า)');
 });
@@ -134,10 +141,10 @@ test('computeRamadanMetrics handles Morning Paradox, Forecast hysteresis, and ex
   assert.equal(localFeb8.getDate(), 8);
   assert.equal(diffDateKeys('2027-02-08', '2027-02-14'), 6);
 
-  // Morning Paradox: Day 6 (Sat 13 Feb) with 50 pages (completed Days 1-5) is NOT behind
+  // Morning Paradox: Day 6 (Sat 13 Feb) with 51 pages (completed Days 1-5) is NOT behind
   const day6MorningState = {
     ...createDefaultRamadanKhatmState(),
-    totalPagesRead: 50,
+    totalPagesRead: 51,
   };
   const m6 = computeRamadanMetrics(day6MorningState, schedule, '2027-02-13');
   assert.equal(m6.currentRamadanDay, 6);
@@ -145,27 +152,27 @@ test('computeRamadanMetrics handles Morning Paradox, Forecast hysteresis, and ex
   assert.equal(m6.remainingToday, 45);
   assert.equal(m6.behindFromYesterday, 0);
 
-  // Day 7 (14 Feb, cumulative 140) with 182 pages -> 1.3x pace forecast
+  // Day 7 (14 Feb, cumulative 141) with 183 pages -> 1.3x pace forecast
   const day7AheadState = {
     ...createDefaultRamadanKhatmState(),
-    totalPagesRead: 182,
+    totalPagesRead: 183,
   };
   const m7 = computeRamadanMetrics(day7AheadState, schedule, '2027-02-14');
   assert.equal(m7.currentRamadanDay, 7);
-  assert.equal(m7.paceRatio, 1.3);
+  assert.equal(Number(m7.paceRatio.toFixed(2)), 1.3);
   assert.equal(m7.projectedRounds, 1.3);
   assert.equal(m7.forecastVisible, true);
 
-  // Hysteresis: 1.07 stays visible if forecastActive was true, hides below 1.05
+  // Hysteresis: ~1.07 stays visible if forecastActive was true, hides below 1.05
   const mHysteresisKeep = computeRamadanMetrics(
-    { ...createDefaultRamadanKhatmState(), totalPagesRead: 150, forecastActive: true },
+    { ...createDefaultRamadanKhatmState(), totalPagesRead: 151, forecastActive: true },
     schedule,
     '2027-02-14'
   );
   assert.equal(mHysteresisKeep.forecastVisible, true);
 
   const mHysteresisDrop = computeRamadanMetrics(
-    { ...createDefaultRamadanKhatmState(), totalPagesRead: 145, forecastActive: true },
+    { ...createDefaultRamadanKhatmState(), totalPagesRead: 147, forecastActive: true },
     schedule,
     '2027-02-14'
   );
@@ -202,29 +209,29 @@ test('computeRamadanMetrics handles Morning Paradox, Forecast hysteresis, and ex
   assert.equal(mHighPace.nextMilestone, null);
 
   // Row status check
-  assert.equal(getScheduleDayStatus(schedule[0], 50, 6, 'active'), 'done');
-  assert.equal(getScheduleDayStatus(schedule[5], 50, 6, 'active'), 'in_progress');
-  assert.equal(getScheduleDayStatus(schedule[6], 50, 6, 'active'), 'pending');
+  assert.equal(getScheduleDayStatus(schedule[0], 51, 6, 'active'), 'done');
+  assert.equal(getScheduleDayStatus(schedule[5], 51, 6, 'active'), 'in_progress');
+  assert.equal(getScheduleDayStatus(schedule[6], 51, 6, 'active'), 'pending');
 });
 
 test('Session checklist threshold avoids double-counting and Mushaf Round 2+ sync preserves completed rounds', () => {
   const juzIndex = loadRealJuzIndex();
   const schedule = buildRamadanSchedule({ offsetDays: 0, juzIndex });
-  const day6 = schedule[5]; // pages 51-95, subh ends at 65, morning ends at 75
+  const day6 = schedule[5]; // pages 52-96, subh ends at 66, morning ends at 76
 
-  // User synced Mushaf up to page 65 -> Subh session is already marked done!
-  let state = { ...createDefaultRamadanKhatmState(), totalPagesRead: 65 };
+  // User synced Mushaf up to page 66 -> Subh session is already marked done!
+  let state = { ...createDefaultRamadanKhatmState(), totalPagesRead: 66 };
   assert.equal(isSessionCompleted(state, day6, day6.sessions[0]), true);
   assert.equal(isSessionCompleted(state, day6, day6.sessions[1]), false);
 
-  // Clicking morning session sets total to 75 (not 65 + 10 double if already 70)
-  state = applyRamadanPageDelta(state, 5, '2027-02-13', schedule, 1000); // now 70
+  // Clicking morning session sets total to 76 (not 66 + 10 double if already 71)
+  state = applyRamadanPageDelta(state, 5, '2027-02-13', schedule, 1000); // now 71
   state = toggleRamadanSession(state, day6, 'morning', '2027-02-13', schedule, 2000);
-  assert.equal(state.totalPagesRead, 75);
+  assert.equal(state.totalPagesRead, 76);
 
-  // Unchecking morning session rolls back cleanly to 65
+  // Unchecking morning session rolls back cleanly to 66
   state = toggleRamadanSession(state, day6, 'morning', '2027-02-13', schedule, 3000);
-  assert.equal(state.totalPagesRead, 65);
+  assert.equal(state.totalPagesRead, 66);
 
   // Round 2 Mushaf sync safety: at 620 pages (Round 2, page 16), saving page 25 advances to 629 (not 25!)
   const round2State = { ...createDefaultRamadanKhatmState(), totalPagesRead: 620 };

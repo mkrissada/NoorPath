@@ -9,7 +9,7 @@ import {
   parseArticleContent,
 } from '../../lib/articleShortcodes';
 import { getHadeethEncFull, getNawawi40, getSurah } from '../../lib/dataLoader';
-import { tokenizeInlineIslamicText } from '../../lib/islamicSymbols';
+import { cleanQuranArabicMarks, hasQuranDabtMarks, tokenizeInlineIslamicText } from '../../lib/islamicSymbols';
 import type { HadithItem, SurahPayload } from '../../types/models';
 import { QuranQcfText } from './QuranQcfText';
 
@@ -34,9 +34,14 @@ function renderTokenizedSegment(segment: string, keyPrefix: string): React.React
       );
     }
     if (tok.kind === 'arabic-inline') {
+      const isMushaf = hasQuranDabtMarks(tok.text);
       return (
-        <bdi key={`${keyPrefix}-a-${i}`} dir="rtl" className="islamic-inline-ar">
-          {tok.text}
+        <bdi
+          key={`${keyPrefix}-a-${i}`}
+          dir="rtl"
+          className={isMushaf ? 'mushaf-inline-ar' : 'islamic-inline-ar'}
+        >
+          {cleanQuranArabicMarks(tok.text)}
         </bdi>
       );
     }
@@ -44,22 +49,48 @@ function renderTokenizedSegment(segment: string, keyPrefix: string): React.React
   });
 }
 
-export function renderRichInlineText(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+const RICH_INLINE_RE =
+  /(`[^`\n]+`|\*\*(?:[^*\n]|`[^`\n]+`)+\*\*|\*(?:[^*\n]|\*\*[^*\n]+\*\*|`[^`\n]+`)+\*)/g;
+
+function renderRichInlineRecursive(text: string, keyPrefix: string): React.ReactNode {
+  const parts = text.split(RICH_INLINE_RE);
   return parts.map((part, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    if (!part) return null;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <span
+          key={key}
+          className="inline rounded-md border border-[var(--border-color)]/80 bg-[var(--bg-subtle)]/70 px-1.5 py-0.5 text-[0.95em]"
+        >
+          {renderTokenizedSegment(part.slice(1, -1), `c-${key}`)}
+        </span>
+      );
+    }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-bold text-[var(--text-primary)]">
-          {renderTokenizedSegment(part.slice(2, -2), `b-${idx}`)}
+        <strong key={key} className="font-bold text-[var(--text-primary)]">
+          {renderRichInlineRecursive(part.slice(2, -2), `b-${key}`)}
         </strong>
       );
     }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <em key={key} className="italic">
+          {renderRichInlineRecursive(part.slice(1, -1), `i-${key}`)}
+        </em>
+      );
+    }
     return (
-      <React.Fragment key={idx}>
-        {renderTokenizedSegment(part, `p-${idx}`)}
+      <React.Fragment key={key}>
+        {renderTokenizedSegment(part, `p-${key}`)}
       </React.Fragment>
     );
   });
+}
+
+export function renderRichInlineText(text: string): React.ReactNode {
+  return renderRichInlineRecursive(text, 'r');
 }
 
 export function ArticleContentRenderer({
@@ -246,14 +277,93 @@ export function ArticleContentRenderer({
       }
 
       if (block.type === 'arabic') {
+        const useMushaf = Boolean(block.mushaf || hasQuranDabtMarks(block.text));
         return (
           <div
             key={key}
             dir="rtl"
-            className="tafsir-arabic rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)]/85 px-4 py-3.5 whitespace-pre-line"
+            className={`${useMushaf ? 'mushaf-arabic-block' : 'tafsir-arabic'} rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)]/85 px-4 py-3.5 whitespace-pre-line`}
             style={{ fontSize: `${Math.max(20, effectiveArabicSize - 2)}px` }}
           >
-            {block.text}
+            {cleanQuranArabicMarks(block.text)}
+          </div>
+        );
+      }
+
+      if (block.type === 'divider') {
+        return (
+          <hr
+            key={key}
+            className="my-2 border-0 border-t border-[var(--border-color)]"
+          />
+        );
+      }
+
+      if (block.type === 'table') {
+        const getAlignClass = (align: 'left' | 'center' | 'right') =>
+          align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
+        return (
+          <div
+            key={key}
+            className="overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] shadow-xs"
+          >
+            <table
+              className="font-thai w-full min-w-[520px] border-collapse"
+              style={{ fontSize: `${Math.max(13, effectiveThaiSize - 1)}px` }}
+            >
+              <thead>
+                <tr className="border-b border-[var(--border-color)] bg-[var(--bg-subtle)]/75">
+                  {block.headers.map((header, cIdx) => (
+                    <th
+                      key={`${key}-h-${cIdx}`}
+                      className={`px-3.5 py-2.5 font-bold leading-snug text-[var(--text-primary)] align-top ${getAlignClass(block.alignments[cIdx] ?? 'left')}`}
+                    >
+                      {renderRichInlineText(header)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rIdx) => (
+                  <tr
+                    key={`${key}-r-${rIdx}`}
+                    className={`border-b border-[var(--border-color)]/60 last:border-b-0 ${
+                      rIdx % 2 === 1 ? 'bg-[var(--bg-surface)]/55' : ''
+                    }`}
+                  >
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={`${key}-c-${rIdx}-${cIdx}`}
+                        className={`px-3.5 py-2.5 leading-relaxed text-[var(--text-primary)] align-top ${getAlignClass(block.alignments[cIdx] ?? 'left')}`}
+                      >
+                        {renderRichInlineText(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+
+      if (block.type === 'ordered-list-item') {
+        const flexAlign =
+          parentAlign === 'center'
+            ? 'justify-center'
+            : parentAlign === 'right'
+              ? 'justify-end'
+              : '';
+        return (
+          <div
+            key={key}
+            className={`font-thai flex items-start gap-2.5 pl-2 leading-relaxed text-[var(--text-primary)] ${flexAlign}`}
+            style={{ fontSize: `${effectiveThaiSize}px` }}
+          >
+            <span className="mt-0.5 shrink-0 font-bold tabular-nums text-[var(--accent-text)]">
+              {block.order}.
+            </span>
+            <span className="whitespace-pre-line">{renderRichInlineText(block.text)}</span>
           </div>
         );
       }
@@ -268,7 +378,7 @@ export function ArticleContentRenderer({
         return (
           <div
             key={key}
-            className={`font-thai flex items-start gap-2.5 pl-2 leading-relaxed text-[var(--text-primary)] ${flexAlign}`}
+            className={`font-thai flex items-start gap-2.5 ${block.indent ? 'pl-7' : 'pl-2'} leading-relaxed text-[var(--text-primary)] ${flexAlign}`}
             style={{ fontSize: `${effectiveThaiSize}px` }}
           >
             <span className="mt-0.5 shrink-0 font-bold text-[var(--accent)]">•</span>

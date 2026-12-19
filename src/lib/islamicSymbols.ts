@@ -267,12 +267,32 @@ export function toArabicIndicDigits(num: number): string {
 }
 
 /**
- * Remove any stray whitespace immediately preceding Quranic waqf / combining marks
- * (U+06D6..U+06DC) so CoreText (iPadOS) and HarfBuzz (Android) attach them directly
- * to the preceding letter instead of rendering a dotted-circle placeholder.
+ * Sanitize Quranic Arabic combining marks so CoreText (iPadOS) and HarfBuzz (Android)
+ * never render dotted-circle (U+25CC) placeholders:
+ * 1. Remove stray whitespace immediately preceding Quranic Dabt/waqf combining marks
+ *    (U+06D6..U+06DC, U+06DF..U+06E4, U+06E7..U+06E8, U+06EA..U+06ED), leaving spacing
+ *    symbols (۝, ۞, ۥ, ۦ, ۩) and basic vowel lists (ً ٍ ٌ) untouched.
+ * 2. Anchor any orphan Arabic/Quranic combining mark at start-of-string or after a
+ *    non-Arabic character onto a tatweel (ـ, U+0640).
  */
 export function cleanQuranArabicMarks(text: string): string {
-  return text.replace(/\s+([\u06D6-\u06DC])/g, '$1');
+  const attached = text.replace(
+    /([\u0621-\u065F\u0670-\u06DC\u06DF-\u06ED])\s+([\u06D6-\u06DC\u06DF-\u06E4\u06E7\u06E8\u06EA-\u06ED])/g,
+    '$1$2'
+  );
+  return attached.replace(
+    /(^|[^\u0621-\u065F\u0670-\u06DC\u06DF-\u06ED])([\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7\u06E8\u06EA-\u06ED])/g,
+    '$1\u0640$2'
+  );
+}
+
+/**
+ * Returns true if the text contains Quranic Uthmani / Dabt marks such as
+ * maddah (U+0653), superscript alef (U+0670), alef wasla (U+0671), or
+ * Quranic annotation / waqf / sifr / sajdah marks (U+06D6..U+06ED).
+ */
+export function hasQuranDabtMarks(text: string): boolean {
+  return /[\u0653\u0670\u0671\u06D6-\u06ED]/.test(text);
 }
 
 /**

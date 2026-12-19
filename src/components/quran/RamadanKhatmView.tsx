@@ -523,7 +523,7 @@ export function RamadanKhatmView() {
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
               {todayRow.type === 'workday'
-                ? 'จังหวะวันทำงาน: จบ 10 หน้าตั้งแต่เช้า หลังตะรอวีห์พักผ่อนหรืออ่านโบนัส'
+                ? `จังหวะวันทำงาน: จบ ${todayRow.target} หน้าตั้งแต่เช้า หลังตะรอวีห์พักผ่อนหรืออ่านโบนัส`
                 : `จังหวะวันหยุด: ซอย ${todayRow.sessions.length} รอบกันล้า (รวม ${todayRow.target} หน้า)`}
             </p>
           </div>

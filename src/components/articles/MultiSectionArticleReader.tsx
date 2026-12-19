@@ -204,11 +204,13 @@ export function MultiSectionArticleReader({
       {/* Hero Header Card */}
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
         {article.coverImage && (
-          <img
-            src={article.coverImage}
-            alt={article.title}
-            className="max-h-72 w-full rounded-2xl border border-[var(--border-color)] object-cover"
-          />
+          <div className="overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-center">
+            <img
+              src={article.coverImage}
+              alt={article.title}
+              className="mx-auto max-h-[380px] w-auto max-w-full object-contain"
+            />
+          </div>
         )}
 
         <div className="space-y-2">

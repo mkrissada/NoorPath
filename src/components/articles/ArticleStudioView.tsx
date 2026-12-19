@@ -1660,7 +1660,10 @@ export function ArticleStudioView({
               <code>[[q:12:1]]</code> (อายะฮ์เดียว), <code>[[q:12:1-5]]</code> (ช่วงอายะฮ์),{' '}
               <code>[[h:nawawi40:1]]</code> (นะวะวีย์), <code>[[h:hadeethenc:66304]]</code> (HadeethEnc),{' '}
               <code>[[ar]]...[[/ar]]</code> (ข้อความอาหรับ),{' '}
-              <code>![คำอธิบาย](ลิงก์รูป)</code>, <code>## หัวข้อ</code>, <code>**ตัวหนา**</code>
+              <code>[[mushaf]]...[[/mushaf]]</code> (อุษมานี/มุศฮัฟ),{' '}
+              <code>| หัวตาราง | ข้อมูล |</code> (ตาราง),{' '}
+              <code>`สัญลักษณ์`</code>,{' '}
+              <code>![คำอธิบาย](ลิงก์รูป)</code>, <code>## หัวข้อ</code>, <code>**ตัวหนา**</code>, <code>*ตัวเอียง*</code>, <code>---</code>
             </div>
           </div>
         </section>

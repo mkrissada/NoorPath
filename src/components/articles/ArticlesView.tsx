@@ -208,11 +208,13 @@ export function ArticlesView() {
 
         <article className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 sm:p-7 shadow-[var(--shadow-card)] space-y-5">
           {activeArticle.coverImage && (
-            <img
-              src={activeArticle.coverImage}
-              alt={activeArticle.title}
-              className="max-h-80 w-full rounded-2xl border border-[var(--border-color)] object-cover"
-            />
+            <div className="overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-center">
+              <img
+                src={activeArticle.coverImage}
+                alt={activeArticle.title}
+                className="mx-auto max-h-[380px] w-auto max-w-full object-contain"
+              />
+            </div>
           )}
 
           <div className="space-y-2 border-b border-[var(--border-color)] pb-4">

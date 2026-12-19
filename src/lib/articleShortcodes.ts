@@ -1,11 +1,15 @@
 export type TextAlign = 'left' | 'center' | 'right';
+export type TableColumnAlign = 'left' | 'center' | 'right';
 
 export type ArticleBlock =
   | { type: 'heading'; level: 2 | 3; text: string }
-  | { type: 'arabic'; text: string }
+  | { type: 'arabic'; text: string; mushaf?: boolean }
   | { type: 'paragraph'; text: string }
-  | { type: 'list-item'; text: string }
+  | { type: 'list-item'; text: string; indent?: boolean }
+  | { type: 'ordered-list-item'; order: number; text: string }
   | { type: 'quote'; text: string }
+  | { type: 'divider' }
+  | { type: 'table'; headers: string[]; alignments: TableColumnAlign[]; rows: string[][] }
   | { type: 'image'; src: string; alt?: string }
   | { type: 'aligned'; align: TextAlign; blocks: ArticleBlock[] }
   | {
@@ -115,8 +119,71 @@ function parseImageToken(raw: string): ArticleBlock | null {
   return null;
 }
 
-function pushTextSegmentsWithInlineTags(target: ArticleBlock[], text: string, kind: 'paragraph' | 'quote' | 'list-item'): void {
+function isTableRowLine(trimmed: string): boolean {
+  if (!trimmed.startsWith('|')) return false;
+  for (let i = 1; i < trimmed.length; i++) {
+    if (trimmed[i] === '|' && trimmed[i - 1] !== '\\') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseTableCells(trimmed: string): string[] {
+  let inner = trimmed;
+  if (inner.startsWith('|')) {
+    inner = inner.slice(1);
+  }
+  if (inner.endsWith('|') && !inner.endsWith('\\|')) {
+    inner = inner.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '\\' && i + 1 < inner.length && inner[i + 1] === '|') {
+      current += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableDelimiterRow(trimmed: string): TableColumnAlign[] | null {
+  if (!isTableRowLine(trimmed)) return null;
+  const cells = parseTableCells(trimmed);
+  if (cells.length === 0) return null;
+  const aligns: TableColumnAlign[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{2,}:?$/.test(cell)) return null;
+    if (cell.startsWith(':') && cell.endsWith(':')) {
+      aligns.push('center');
+    } else if (cell.endsWith(':')) {
+      aligns.push('right');
+    } else {
+      aligns.push('left');
+    }
+  }
+  return aligns;
+}
+
+function pushTextSegmentsWithInlineTags(
+  target: ArticleBlock[],
+  text: string,
+  kind: 'paragraph' | 'quote' | 'list-item' | 'ordered-list-item',
+  opts?: { indent?: boolean; order?: number }
+): void {
   const parts = text.split(COMBINED_INLINE_TOKEN_RE);
+  let placedOrder = false;
   for (const part of parts) {
     if (!part) continue;
     const trimmed = part.trim();
@@ -140,7 +207,16 @@ function pushTextSegmentsWithInlineTags(target: ArticleBlock[], text: string, ki
       continue;
     }
 
-    target.push({ type: kind, text: trimmed });
+    if (kind === 'list-item') {
+      target.push(opts?.indent ? { type: 'list-item', text: trimmed, indent: true } : { type: 'list-item', text: trimmed });
+    } else if (kind === 'ordered-list-item' && !placedOrder && opts?.order !== undefined) {
+      placedOrder = true;
+      target.push({ type: 'ordered-list-item', order: opts.order, text: trimmed });
+    } else if (kind === 'ordered-list-item') {
+      target.push({ type: 'paragraph', text: trimmed });
+    } else {
+      target.push({ type: kind, text: trimmed });
+    }
   }
 }
 
@@ -150,6 +226,7 @@ export function parseArticleContent(content: string): ArticleBlock[] {
   const blocks: ArticleBlock[] = [];
   let paragraphLines: string[] = [];
   let inArabicBlock = false;
+  let inMushafBlock = false;
   let arabicLines: string[] = [];
   let inAlignBlock: TextAlign | null = null;
   let alignLines: string[] = [];
@@ -165,10 +242,12 @@ export function parseArticleContent(content: string): ArticleBlock[] {
 
   const flushArabic = () => {
     const joined = arabicLines.join('\n').trim();
+    const isMushaf = inMushafBlock;
     arabicLines = [];
     inArabicBlock = false;
+    inMushafBlock = false;
     if (joined) {
-      blocks.push({ type: 'arabic', text: joined });
+      blocks.push(isMushaf ? { type: 'arabic', text: joined, mushaf: true } : { type: 'arabic', text: joined });
     }
   };
 
@@ -185,7 +264,8 @@ export function parseArticleContent(content: string): ArticleBlock[] {
     }
   };
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     const trimmed = rawLine.trim();
 
     if (inAlignBlock) {
@@ -202,13 +282,15 @@ export function parseArticleContent(content: string): ArticleBlock[] {
       continue;
     }
 
-    if (inArabicBlock) {
-      const endIdx = rawLine.search(/\[\[\/ar\]\]/i);
+    if (inArabicBlock || inMushafBlock) {
+      const closeRe = inMushafBlock ? /\[\[\/mushaf\]\]/i : /\[\[\/ar\]\]/i;
+      const closeLen = inMushafBlock ? '[[/mushaf]]'.length : '[[/ar]]'.length;
+      const endIdx = rawLine.search(closeRe);
       if (endIdx !== -1) {
         const beforeEnd = rawLine.slice(0, endIdx).trim();
         if (beforeEnd) arabicLines.push(beforeEnd);
         flushArabic();
-        const afterEnd = rawLine.slice(endIdx + '[[/ar]]'.length).trim();
+        const afterEnd = rawLine.slice(endIdx + closeLen).trim();
         if (afterEnd) paragraphLines.push(afterEnd);
       } else {
         arabicLines.push(rawLine);
@@ -236,6 +318,22 @@ export function parseArticleContent(content: string): ArticleBlock[] {
       continue;
     }
 
+    const singleLineMushaf = /^\[\[mushaf\]\]([\s\S]*?)\[\[\/mushaf\]\]$/i.exec(trimmed);
+    if (singleLineMushaf) {
+      flushParagraph();
+      const arText = singleLineMushaf[1].trim();
+      if (arText) blocks.push({ type: 'arabic', text: arText, mushaf: true });
+      continue;
+    }
+
+    if (/^\[\[mushaf\]\]/i.test(trimmed)) {
+      flushParagraph();
+      inMushafBlock = true;
+      const rest = trimmed.replace(/^\[\[mushaf\]\]/i, '').trim();
+      if (rest) arabicLines.push(rest);
+      continue;
+    }
+
     const singleLineAr = /^\[\[ar\]\]([\s\S]*?)\[\[\/ar\]\]$/i.exec(trimmed);
     if (singleLineAr) {
       flushParagraph();
@@ -257,6 +355,36 @@ export function parseArticleContent(content: string): ArticleBlock[] {
       continue;
     }
 
+    // Markdown table block lookahead
+    if (isTableRowLine(trimmed) && i + 1 < lines.length) {
+      const delimAligns = parseTableDelimiterRow(lines[i + 1].trim());
+      if (delimAligns) {
+        const headers = parseTableCells(trimmed);
+        if (headers.length > 0) {
+          flushParagraph();
+          const alignments: TableColumnAlign[] = headers.map((_, idx) => delimAligns[idx] ?? 'left');
+          const rows: string[][] = [];
+          i += 2;
+          while (i < lines.length && isTableRowLine(lines[i].trim())) {
+            const rawCells = parseTableCells(lines[i].trim());
+            const normalizedRow = headers.map((_, idx) => rawCells[idx] ?? '');
+            rows.push(normalizedRow);
+            i++;
+          }
+          i--;
+          blocks.push({ type: 'table', headers, alignments, rows });
+          continue;
+        }
+      }
+    }
+
+    // Horizontal divider
+    if (/^(?:---+|\*\*\*+)$/.test(trimmed)) {
+      flushParagraph();
+      blocks.push({ type: 'divider' });
+      continue;
+    }
+
     // Standalone image or shortcode line
     if (
       IMAGE_MD_RE.test(trimmed) ||
@@ -275,6 +403,13 @@ export function parseArticleContent(content: string): ArticleBlock[] {
       }
     }
 
+    if (trimmed.startsWith('#### ')) {
+      flushParagraph();
+      const text = trimmed.slice(5).trim();
+      if (text) blocks.push({ type: 'heading', level: 3, text });
+      continue;
+    }
+
     if (trimmed.startsWith('### ')) {
       flushParagraph();
       const text = trimmed.slice(4).trim();
@@ -289,10 +424,27 @@ export function parseArticleContent(content: string): ArticleBlock[] {
       continue;
     }
 
-    if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+    if (trimmed.startsWith('# ')) {
       flushParagraph();
       const text = trimmed.slice(2).trim();
-      if (text) pushTextSegmentsWithInlineTags(blocks, text, 'list-item');
+      if (text) blocks.push({ type: 'heading', level: 2, text });
+      continue;
+    }
+
+    if (trimmed.startsWith('- ') || trimmed.startsWith('• ') || trimmed.startsWith('* ')) {
+      flushParagraph();
+      const isIndented = /^\s{2,}/.test(rawLine);
+      const text = trimmed.slice(2).trim();
+      if (text) pushTextSegmentsWithInlineTags(blocks, text, 'list-item', isIndented ? { indent: true } : undefined);
+      continue;
+    }
+
+    const orderedMatch = /^(\d{1,2})\.\s+(.+)$/.exec(trimmed);
+    if (orderedMatch) {
+      flushParagraph();
+      const order = Number(orderedMatch[1]);
+      const text = orderedMatch[2].trim();
+      if (text) pushTextSegmentsWithInlineTags(blocks, text, 'ordered-list-item', { order });
       continue;
     }
 
@@ -309,7 +461,7 @@ export function parseArticleContent(content: string): ArticleBlock[] {
   if (inAlignBlock) {
     flushAlign();
   }
-  if (inArabicBlock) {
+  if (inArabicBlock || inMushafBlock) {
     flushArabic();
   }
   flushParagraph();

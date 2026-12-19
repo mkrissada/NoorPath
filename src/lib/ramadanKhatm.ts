@@ -357,14 +357,16 @@ export function buildRamadanSchedule(options: BuildScheduleOptions): RamadanSche
       workdayCount * 10 < RAMADAN_1448_TOTAL_PAGES
         ? 10
         : Math.max(1, Math.floor((RAMADAN_1448_TOTAL_PAGES - holidayCount * 20) / Math.max(1, workdayCount)));
-    const remainingForHolidays = RAMADAN_1448_TOTAL_PAGES - workdayCount * workdayTarget;
+    const day1Bonus = draftDays[0]?.type === 'workday' && workdayTarget === 10 ? 1 : 0;
+    const remainingForHolidays =
+      RAMADAN_1448_TOTAL_PAGES - (workdayCount * workdayTarget + day1Bonus);
     const baseHoliday = Math.floor(remainingForHolidays / holidayCount);
     const remHoliday = remainingForHolidays % holidayCount;
 
     let holidayIdx = 0;
     for (let i = 0; i < draftDays.length; i++) {
       if (draftDays[i].type === 'workday') {
-        targets[i] = workdayTarget;
+        targets[i] = workdayTarget + (i === 0 ? day1Bonus : 0);
       } else {
         targets[i] = baseHoliday + (holidayIdx < remHoliday ? 1 : 0);
         holidayIdx++;

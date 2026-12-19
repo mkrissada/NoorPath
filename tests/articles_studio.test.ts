@@ -46,6 +46,7 @@ import {
   ISLAMIC_SPECIAL_SYMBOLS,
   cleanPlainArabicForSelect,
   cleanQuranArabicMarks,
+  hasQuranDabtMarks,
   toArabicIndicDigits,
   tokenizeInlineIslamicText,
 } from '../src/lib/islamicSymbols.ts';
@@ -903,4 +904,184 @@ test('ArticleStudioView and TafsirView remove placeholder strings and preserve e
     assert.ok(src.includes('scrollTop'), `${name} should preserve textarea scrollTop`);
     assert.ok(src.includes('onMouseDown='), `${name} toolbar buttons should prevent blur onMouseDown`);
   }
+});
+
+test('parseArticleContent supports markdown tables, dividers, H1/H4, ordered/indented lists, and [[mushaf]] blocks', () => {
+  const sample = [
+    '# หัวข้อระดับหนึ่ง',
+    '#### หัวข้อระดับสี่',
+    '---',
+    '* ข้อหลักแบบดอกจัน',
+    '  - ข้อย่อยย่อหน้า',
+    '1. ลำดับที่หนึ่ง',
+    '2. ลำดับที่สอง [[q:2:2]]',
+    '[[mushaf]]\nبِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ\n[[/mushaf]]',
+    '[[mushaf]]قَوَارِيرَا۠[[/mushaf]]',
+    '| คอลัมน์ซ้าย | คอลัมน์กลาง | คอลัมน์ขวา |',
+    '| :--- | :---: | ---: |',
+    '| ค่า A\\|B | `أَنَا۠` | 100 |',
+    '| แถวสอง | **หนา** |',
+  ].join('\n');
+
+  const blocks = parseArticleContent(sample);
+
+  const headings = blocks.filter((b) => b.type === 'heading');
+  assert.equal(headings.length, 2);
+  if (headings[0].type === 'heading' && headings[1].type === 'heading') {
+    assert.equal(headings[0].level, 2);
+    assert.equal(headings[0].text, 'หัวข้อระดับหนึ่ง');
+    assert.equal(headings[1].level, 3);
+    assert.equal(headings[1].text, 'หัวข้อระดับสี่');
+  }
+
+  assert.ok(blocks.some((b) => b.type === 'divider'));
+
+  const listItems = blocks.filter((b) => b.type === 'list-item');
+  assert.equal(listItems.length, 2);
+  if (listItems[0].type === 'list-item' && listItems[1].type === 'list-item') {
+    assert.equal(listItems[0].indent, undefined);
+    assert.equal(listItems[0].text, 'ข้อหลักแบบดอกจัน');
+    assert.equal(listItems[1].indent, true);
+    assert.equal(listItems[1].text, 'ข้อย่อยย่อหน้า');
+  }
+
+  const orderedItems = blocks.filter((b) => b.type === 'ordered-list-item');
+  assert.equal(orderedItems.length, 2);
+  if (orderedItems[0].type === 'ordered-list-item' && orderedItems[1].type === 'ordered-list-item') {
+    assert.equal(orderedItems[0].order, 1);
+    assert.equal(orderedItems[1].order, 2);
+  }
+  assert.deepEqual(extractQuranSurahsFromBlocks(blocks), [2]);
+
+  const mushafBlocks = blocks.filter((b) => b.type === 'arabic' && b.mushaf === true);
+  assert.equal(mushafBlocks.length, 2);
+
+  const tableBlock = blocks.find((b) => b.type === 'table');
+  assert.ok(tableBlock && tableBlock.type === 'table');
+  assert.deepEqual(tableBlock.headers, ['คอลัมน์ซ้าย', 'คอลัมน์กลาง', 'คอลัมน์ขวา']);
+  assert.deepEqual(tableBlock.alignments, ['left', 'center', 'right']);
+  assert.equal(tableBlock.rows.length, 2);
+  assert.deepEqual(tableBlock.rows[0], ['ค่า A|B', '`أَنَا۠`', '100']);
+  assert.deepEqual(tableBlock.rows[1], ['แถวสอง', '**หนา**', '']);
+});
+
+test('hasQuranDabtMarks detects Uthmani/Dabt marks and ignores plain Arabic', () => {
+  const uthmaniSamples = [
+    'أُو۟لَـٰٓئِكَ',
+    'أَنَا۠',
+    'ٱلْمُصَۣيْطِرُونَ',
+    'مَجْر۪ىٰهَا',
+    'تَأْمَ۫نَّا',
+    'ءَا۬عْجَمِىٌّ',
+    'ـۘ',
+    'قَوَارِيرَا۠',
+    'الٓمٓ',
+  ];
+  for (const w of uthmaniSamples) {
+    assert.equal(hasQuranDabtMarks(w), true, `expected Dabt mark detection for ${w}`);
+  }
+
+  for (const plain of ['الإسناد', 'سورة الزمر', 'بسم الله', '']) {
+    assert.equal(hasQuranDabtMarks(plain), false, `expected plain Arabic for ${plain}`);
+  }
+});
+
+test('madinah-mushaf-symbols-guide in articles.json has 4 groups, 13 sections, tables, valid quran refs, and clean waqf spacing', () => {
+  const raw = JSON.parse(fs.readFileSync(ARTICLES_JSON_PATH, 'utf8')) as {
+    articles: unknown[];
+  };
+  const guide = raw.articles
+    .map(normalizeCustomArticle)
+    .find((a) => a?.id === 'madinah-mushaf-symbols-guide');
+  assert.ok(guide, 'madinah-mushaf-symbols-guide must exist in articles.json');
+  assert.equal(guide.groups?.length, 4);
+  assert.equal(countArticleSubArticles(guide), 13);
+  assert.equal(guide.coverImage, './images/articles/madinah-mushaf/01-cover.jpg');
+  const coverDiskPath = path.join(ROOT_DIR, 'public', guide.coverImage.replace(/^\.\//, ''));
+  assert.equal(fs.existsSync(coverDiskPath), true, `missing cover image ${coverDiskPath}`);
+  assert.ok(fs.statSync(coverDiskPath).size > 10000, 'cover image must be non-empty (>10KB)');
+
+  const strayWaqfRe = /\s+[\u06D6-\u06DC]/;
+  let totalTables = 0;
+  let totalQuranRefs = 0;
+  let totalImages = 0;
+
+  for (const grp of guide.groups ?? []) {
+    for (const sec of grp.sections) {
+      assert.equal(
+        strayWaqfRe.test(sec.title) || strayWaqfRe.test(sec.subtitle ?? '') || strayWaqfRe.test(sec.content),
+        false,
+        `section ${sec.id} contains stray space before waqf mark`
+      );
+
+      const blocks = parseArticleContent(sec.content);
+      const tables = blocks.filter((b) => b.type === 'table');
+      const qRefs = blocks.filter((b) => b.type === 'quran-ref');
+      const imgs = blocks.filter((b) => b.type === 'image');
+      totalTables += tables.length;
+      totalQuranRefs += qRefs.length;
+      totalImages += imgs.length;
+
+      for (const img of imgs) {
+        if (img.type !== 'image') continue;
+        const imgDiskPath = path.join(ROOT_DIR, 'public', img.src.replace(/^\.\//, ''));
+        assert.equal(fs.existsSync(imgDiskPath), true, `missing slide image ${imgDiskPath}`);
+        assert.ok(fs.statSync(imgDiskPath).size > 10000, `slide image ${img.src} must be >10KB`);
+      }
+
+      assert.ok(qRefs.length >= 1, `section ${sec.id} should embed at least one [[q:...]] reference`);
+
+      for (const q of qRefs) {
+        if (q.type !== 'quran-ref') continue;
+        const surahPath = path.join(ROOT_DIR, 'public', 'data', 'quran', `surah-${q.surah}.json`);
+        assert.equal(fs.existsSync(surahPath), true, `surah-${q.surah}.json must exist`);
+        const surahData = JSON.parse(fs.readFileSync(surahPath, 'utf8')) as {
+          metadata: { ayahCount: number };
+        };
+        assert.ok(
+          q.fromAyah >= 1 && q.toAyah <= surahData.metadata.ayahCount && q.fromAyah <= q.toAyah,
+          `invalid quran ref ${q.raw} in section ${sec.id}`
+        );
+      }
+    }
+  }
+
+  assert.ok(totalTables >= 6, `expected at least 6 markdown tables, got ${totalTables}`);
+  assert.ok(totalQuranRefs >= 30, `expected at least 30 quran embeds, got ${totalQuranRefs}`);
+  assert.equal(totalImages, 12, `expected 12 embedded slide images, got ${totalImages}`);
+});
+
+test('regression guard: non-Unicode UthmanicHafs1 font is excluded from index.html/CSS and cleanQuranArabicMarks handles orphan marks', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
+  const indexCss = fs.readFileSync(path.join(ROOT_DIR, 'src', 'index.css'), 'utf8');
+
+  assert.equal(
+    indexHtml.includes('UthmanicHafs1Ver18.woff2'),
+    false,
+    'index.html must not load UthmanicHafs1Ver18.woff2 (maps U+06DF/U+06E3/U+06EB to solid+dotted circle)'
+  );
+  assert.equal(
+    indexHtml.includes('UthmanicHafs1Ver16.ttf'),
+    false,
+    'index.html must not load UthmanicHafs1Ver16.ttf (maps U+06DF/U+06E3/U+06EB to solid+dotted circle)'
+  );
+  assert.ok(
+    indexHtml.includes('./fonts/Kitab-Regular.ttf'),
+    'index.html should remap UthmanicHafs @font-face to Kitab-Regular.ttf'
+  );
+
+  for (const selector of ['.font-arabic', '.quran-quote-inline', '.mushaf-inline-ar', '.mushaf-arabic-block']) {
+    const idx = indexCss.indexOf(`${selector} {`);
+    assert.ok(idx !== -1, `missing CSS block for ${selector}`);
+    const blockEnd = indexCss.indexOf('}', idx);
+    const blockBody = indexCss.slice(idx, blockEnd);
+    assert.match(blockBody, /font-family:\s*"Kitab"/, `${selector} must use Kitab as primary Unicode Quran font`);
+  }
+
+  assert.equal(cleanQuranArabicMarks('عِوَجَا ۜ'), 'عِوَجَاۜ');
+  assert.equal(cleanQuranArabicMarks('كَفَرُوا ۟'), 'كَفَرُوا۟');
+  assert.equal(cleanQuranArabicMarks('(۟)'), '(ـ۟)');
+  assert.equal(cleanQuranArabicMarks('(ً ٍ ٌ)'), '(ـً ـٍ ـٌ)');
+  assert.equal(cleanQuranArabicMarks('۞ إِنَّ'), '۞ إِنَّ');
+  assert.equal(cleanQuranArabicMarks('يَسْجُدُونَ ۩'), 'يَسْجُدُونَ ۩');
 });
