@@ -10,7 +10,7 @@ import {
 import { getLocalDateKey } from '../../lib/storage';
 
 export function RamadanKhatmMiniCard() {
-  const { ramadanKhatm, juzIndex, jumpToMushaf, jumpToRamadanKhatm } = useApp();
+  const { ramadanKhatm, ramadanSimulatedDay, juzIndex, jumpToMushaf, jumpToRamadanKhatm } = useApp();
   const [collapsed, setCollapsed] = useState(false);
   const todayDateKey = getLocalDateKey();
 
@@ -25,9 +25,14 @@ export function RamadanKhatmMiniCard() {
     [ramadanKhatm.offsetDays, ramadanKhatm.ramadanDays, ramadanKhatm.customHolidays, juzIndex]
   );
 
+  const effectiveOverrideDay =
+    ramadanSimulatedDay !== null
+      ? Math.max(1, Math.min(schedule.length, ramadanSimulatedDay))
+      : undefined;
+
   const metrics = useMemo(
-    () => computeRamadanMetrics(ramadanKhatm, schedule, todayDateKey),
-    [ramadanKhatm, schedule, todayDateKey]
+    () => computeRamadanMetrics(ramadanKhatm, schedule, todayDateKey, effectiveOverrideDay),
+    [ramadanKhatm, schedule, todayDateKey, effectiveOverrideDay]
   );
 
   return (
@@ -42,7 +47,11 @@ export function RamadanKhatmMiniCard() {
               <h3 className="text-sm font-bold text-[var(--text-primary)]">
                 แผนคอตัมรอมฎอน 1448
               </h3>
-              {metrics.phase === 'countdown' ? (
+              {ramadanSimulatedDay !== null ? (
+                <span className="rounded-full border border-[var(--gold)]/45 bg-[var(--gold-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--text-primary)]">
+                  จำลอง วันที่ {metrics.currentRamadanDay}/{schedule.length}
+                </span>
+              ) : metrics.phase === 'countdown' ? (
                 <span className="rounded-full bg-[var(--gold-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--text-primary)]">
                   อีก {metrics.daysUntilStart} วัน ({formatThaiDateShort(schedule[0].dateStr)})
                 </span>

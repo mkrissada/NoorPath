@@ -59,7 +59,9 @@ import {
 import {
   applyMushafPageToRamadan,
   buildRamadanSchedule,
+  computeRamadanMetrics,
   detectMushafSyncIntent,
+  getEffectiveRamadanDateKey,
   type MushafSyncIntent,
 } from '../../lib/ramadanKhatm';
 import { getLocalDateKey } from '../../lib/storage';
@@ -183,6 +185,7 @@ export function MushafView() {
     jumpToHifz,
     jumpToTafsir,
     ramadanKhatm,
+    ramadanSimulatedDay,
     updateRamadanKhatm,
   } = useApp();
 
@@ -659,13 +662,20 @@ export function MushafView() {
     return () => window.clearTimeout(timer);
   }, [loading, surahData, scrollToAyah]);
 
+  const handleViewportAyahsRead = useCallback(
+    (keys: string[]) => {
+      markAyahsRead(keys, { syncRamadan: activeYtClip === null });
+    },
+    [markAyahsRead, activeYtClip]
+  );
+
   // Auto-track ayahs read as user reads vertically through the Surah
   useAyahViewportTracker(
     settings.autoTrackReading && !loading && Boolean(surahData),
     selectedSurah,
     ayahRefs,
     `mushaf:${selectedSurah}:${surahData?.ayahs.length ?? 0}`,
-    markAyahsRead,
+    handleViewportAyahsRead,
     3000
   );
 
@@ -708,6 +718,27 @@ export function MushafView() {
     [ramadanKhatm.offsetDays, ramadanKhatm.ramadanDays, ramadanKhatm.customHolidays, juzIndex]
   );
 
+  const todayDateKey = getLocalDateKey();
+  const effectiveRamadanOverrideDay =
+    ramadanSimulatedDay !== null
+      ? Math.max(1, Math.min(ramadanSchedule.length, ramadanSimulatedDay))
+      : undefined;
+  const effectiveRamadanDateKey = getEffectiveRamadanDateKey(
+    ramadanSchedule,
+    todayDateKey,
+    effectiveRamadanOverrideDay
+  );
+  const ramadanMetrics = useMemo(
+    () =>
+      computeRamadanMetrics(
+        ramadanKhatm,
+        ramadanSchedule,
+        todayDateKey,
+        effectiveRamadanOverrideDay
+      ),
+    [ramadanKhatm, ramadanSchedule, todayDateKey, effectiveRamadanOverrideDay]
+  );
+
   const handleSavePageToRamadan = useCallback(() => {
     const intent = detectMushafSyncIntent(ramadanKhatm, currentVisiblePage);
     if (intent.kind === 'same') {
@@ -715,15 +746,29 @@ export function MushafView() {
       return;
     }
     if (intent.kind === 'advance_current_round') {
-      const todayKey = getLocalDateKey();
       updateRamadanKhatm((prev) =>
-        applyMushafPageToRamadan(prev, currentVisiblePage, 'current_round', todayKey, ramadanSchedule)
+        applyMushafPageToRamadan(
+          prev,
+          currentVisiblePage,
+          'current_round',
+          effectiveRamadanDateKey,
+          ramadanSchedule,
+          Date.now(),
+          effectiveRamadanOverrideDay
+        )
       );
       showYtToast(`🌙 บันทึกแผนรอมฎอนถึงหน้า ${currentVisiblePage} แล้ว`);
       return;
     }
     setRamadanSyncModalIntent(intent);
-  }, [ramadanKhatm, currentVisiblePage, updateRamadanKhatm, ramadanSchedule]);
+  }, [
+    ramadanKhatm,
+    currentVisiblePage,
+    updateRamadanKhatm,
+    ramadanSchedule,
+    effectiveRamadanDateKey,
+    effectiveRamadanOverrideDay,
+  ]);
 
   const surahAyahLookup = useMemo(
     () => parseSurahAyahQuery(surahSearch, surahsIndex),
@@ -2009,6 +2054,24 @@ export function MushafView() {
                       <Moon className="h-3 w-3 text-[var(--gold)]" />
                       <span>บันทึกรอมฎอน</span>
                     </button>
+                    {ramadanMetrics.phase === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => setQuranViewMode('ramadan')}
+                        title="เปิดดูแผนคอตัมรอมฎอน 1448"
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-0.5 font-semibold tabular-nums transition-colors ${
+                          ramadanSimulatedDay !== null
+                            ? 'border-[var(--gold)]/50 bg-[var(--gold-soft)]/80 text-[var(--text-primary)] hover:border-[var(--gold)]'
+                            : 'border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 text-[var(--accent-text)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <span>
+                          {ramadanSimulatedDay !== null
+                            ? `จำลองรอมฎอน วันที่ ${ramadanMetrics.currentRamadanDay} • ${ramadanMetrics.primaryBarPages}/604`
+                            : `รอมฎอน วันที่ ${ramadanMetrics.currentRamadanDay} • ${ramadanMetrics.primaryBarPages}/604`}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setYtModalOpen(true)}
@@ -3111,14 +3174,15 @@ export function MushafView() {
               <button
                 type="button"
                 onClick={() => {
-                  const todayKey = getLocalDateKey();
                   updateRamadanKhatm((prev) =>
                     applyMushafPageToRamadan(
                       prev,
                       ramadanSyncModalIntent.page,
                       'next_round',
-                      todayKey,
-                      ramadanSchedule
+                      effectiveRamadanDateKey,
+                      ramadanSchedule,
+                      Date.now(),
+                      effectiveRamadanOverrideDay
                     )
                   );
                   setRamadanSyncModalIntent(null);
@@ -3139,14 +3203,15 @@ export function MushafView() {
               <button
                 type="button"
                 onClick={() => {
-                  const todayKey = getLocalDateKey();
                   updateRamadanKhatm((prev) =>
                     applyMushafPageToRamadan(
                       prev,
                       ramadanSyncModalIntent.page,
                       'current_round',
-                      todayKey,
-                      ramadanSchedule
+                      effectiveRamadanDateKey,
+                      ramadanSchedule,
+                      Date.now(),
+                      effectiveRamadanOverrideDay
                     )
                   );
                   setRamadanSyncModalIntent(null);

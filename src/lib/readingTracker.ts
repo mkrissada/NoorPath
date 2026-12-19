@@ -114,7 +114,14 @@ export function useAyahViewportTracker(
           const ayahNum = Number((entry.target as HTMLElement).dataset.ayahNum);
           if (!Number.isFinite(ayahNum) || ayahNum <= 0) continue;
 
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+          const rootHeight =
+            entry.rootBounds?.height ?? (typeof window !== 'undefined' ? window.innerHeight : 0);
+          const isVisible =
+            entry.isIntersecting &&
+            (entry.intersectionRatio >= 0.55 ||
+              (rootHeight > 0 && entry.intersectionRect.height >= rootHeight * 0.45));
+
+          if (isVisible) {
             if (!timers.has(ayahNum)) {
               const tid = window.setTimeout(() => {
                 timers.delete(ayahNum);
@@ -129,7 +136,7 @@ export function useAyahViewportTracker(
           }
         }
       },
-      { threshold: [0.55] }
+      { threshold: [0.1, 0.25, 0.55] }
     );
 
     elementsMapRef.current.forEach((el, ayahNum) => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { generateRamadanIcs } from '../src/lib/ramadanIcs.ts';
 import {
   RAMADAN_1448_TOTAL_PAGES,
+  applyAutoReadAyahsToRamadan,
   applyMushafPageToRamadan,
   applyRamadanPageDelta,
   buildRamadanSchedule,
@@ -14,13 +15,16 @@ import {
   detectMushafSyncIntent,
   diffDateKeys,
   exportRamadanStateJson,
+  findCompletedMushafPagesFromAyahKeys,
+  getEffectiveRamadanDateKey,
   getScheduleDayStatus,
   importRamadanStateJson,
   isSessionCompleted,
   parseLocalDateKey,
   toggleRamadanSession,
 } from '../src/lib/ramadanKhatm.ts';
-import type { JuzInfo } from '../src/types/models.ts';
+import { normalizeRamadanSimulatedDay } from '../src/lib/storage.ts';
+import type { JuzInfo, MushafPageInfo } from '../src/types/models.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +33,11 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 function loadRealJuzIndex(): JuzInfo[] {
   const raw = fs.readFileSync(path.join(ROOT_DIR, 'public', 'data', 'juz-index.json'), 'utf8');
   return JSON.parse(raw) as JuzInfo[];
+}
+
+function loadRealMushafPages(): MushafPageInfo[] {
+  const raw = fs.readFileSync(path.join(ROOT_DIR, 'public', 'data', 'mushaf-pages.json'), 'utf8');
+  return JSON.parse(raw) as MushafPageInfo[];
 }
 
 test('buildRamadanSchedule aligns real weekends and Makha Bucha for both offsetDays=0 and offsetDays=1', () => {
@@ -270,4 +279,181 @@ test('generateRamadanIcs produces RFC 5545 output with VTIMEZONE, deterministic 
   assert.ok(ics.includes('UID:noorpath-ramadan-1448-day05-subh@noorpath.app'));
   assert.ok(ics.includes('DTSTART;TZID=Asia/Bangkok:20270213T053000'));
   assert.ok(ics.includes('DTSTART;TZID=Asia/Bangkok:20270222T203000'));
+});
+
+test('getEffectiveRamadanDateKey and normalizeRamadanSimulatedDay handle simulation day locking', () => {
+  const juzIndex = loadRealJuzIndex();
+  const schedule = buildRamadanSchedule({ offsetDays: 0, juzIndex });
+
+  assert.equal(getEffectiveRamadanDateKey(schedule, '2026-12-19'), '2026-12-19');
+  assert.equal(getEffectiveRamadanDateKey(schedule, '2026-12-19', 1), '2027-02-08');
+  assert.equal(getEffectiveRamadanDateKey(schedule, '2026-12-19', 15), '2027-02-22');
+  assert.equal(getEffectiveRamadanDateKey(schedule, '2026-12-19', 0), '2027-02-08');
+  assert.equal(getEffectiveRamadanDateKey(schedule, '2026-12-19', 99), '2027-03-08');
+
+  assert.equal(normalizeRamadanSimulatedDay(1), 1);
+  assert.equal(normalizeRamadanSimulatedDay(15.9), 15);
+  assert.equal(normalizeRamadanSimulatedDay(45), 30);
+  assert.equal(normalizeRamadanSimulatedDay(0), null);
+  assert.equal(normalizeRamadanSimulatedDay(-3), null);
+  assert.equal(normalizeRamadanSimulatedDay(null), null);
+  assert.equal(normalizeRamadanSimulatedDay('1'), null);
+  assert.equal(normalizeRamadanSimulatedDay(Number.NaN), null);
+});
+
+test('applyAutoReadAyahsToRamadan auto-records pages safely across simulation, multi-page, out-of-order, and round 2', () => {
+  const juzIndex = loadRealJuzIndex();
+  const mushafPages = loadRealMushafPages();
+  const schedule = buildRamadanSchedule({ offsetDays: 0, juzIndex });
+  const baseState = createDefaultRamadanKhatmState();
+
+  assert.deepEqual(findCompletedMushafPagesFromAyahKeys(['1:7', '2:5', '2:6'], mushafPages), [1, 2]);
+
+  // 1) Ignored during real countdown when overrideRamadanDay is undefined
+  const countdownRes = applyAutoReadAyahsToRamadan(
+    baseState,
+    ['1:1', '1:2', '1:3', '1:4', '1:5', '1:6', '1:7'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    1000
+  );
+  assert.equal(countdownRes.changed, false);
+  assert.equal(countdownRes.next.totalPagesRead, 0);
+
+  // 2) Advances 0 -> 1 when 1:7 is read under simulated Day 1 and logs to 2027-02-08
+  const day1Res = applyAutoReadAyahsToRamadan(
+    baseState,
+    ['1:7'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    2000,
+    1
+  );
+  assert.equal(day1Res.changed, true);
+  assert.equal(day1Res.advancedToPage, 1);
+  assert.equal(day1Res.next.totalPagesRead, 1);
+  assert.equal(day1Res.next.dailyLogs['2027-02-08'], 1);
+
+  // 3) Does NOT prematurely advance Page 3 on 2:6; advances 1 -> 2 on 2:5 and 2 -> 3 on 2:16
+  const midPage3 = applyAutoReadAyahsToRamadan(
+    day1Res.next,
+    ['2:6'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    3000,
+    1
+  );
+  assert.equal(midPage3.changed, false);
+  assert.equal(midPage3.next.totalPagesRead, 1);
+
+  const page2Done = applyAutoReadAyahsToRamadan(
+    day1Res.next,
+    ['2:5'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    4000,
+    1
+  );
+  assert.equal(page2Done.changed, true);
+  assert.equal(page2Done.next.totalPagesRead, 2);
+
+  const page3Done = applyAutoReadAyahsToRamadan(
+    page2Done.next,
+    ['2:16'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    5000,
+    1
+  );
+  assert.equal(page3Done.changed, true);
+  assert.equal(page3Done.next.totalPagesRead, 3);
+  assert.equal(page3Done.next.dailyLogs['2027-02-08'], 3);
+
+  // 4) Multi-page Surah batch (all ayahs of Surah 2 from totalPagesRead = 1) advances 1 -> 49
+  const surah2Keys = Array.from({ length: 286 }, (_, i) => `2:${i + 1}`);
+  const surah2Res = applyAutoReadAyahsToRamadan(
+    day1Res.next,
+    surah2Keys,
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    6000,
+    1
+  );
+  assert.equal(surah2Res.changed, true);
+  assert.equal(surah2Res.advancedToPage, 49);
+  assert.equal(surah2Res.next.totalPagesRead, 49);
+
+  // 5) Small catch-up window (maxForwardGap = 2): from 0, finishing Page 2 (2:5) advances 0 -> 2
+  const catchupRes = applyAutoReadAyahsToRamadan(
+    baseState,
+    ['2:5'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    7000,
+    1
+  );
+  assert.equal(catchupRes.changed, true);
+  assert.equal(catchupRes.advancedToPage, 2);
+  assert.equal(catchupRes.next.totalPagesRead, 2);
+
+  // 6) Out-of-order safety: from 10, Al-Kahf (18:110) or re-reading Al-Fatihah (1:7) makes no change
+  const at10 = { ...baseState, totalPagesRead: 10 };
+  const kahfRes = applyAutoReadAyahsToRamadan(
+    at10,
+    ['18:110'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    8000,
+    1
+  );
+  assert.equal(kahfRes.changed, false);
+  const rereadRes = applyAutoReadAyahsToRamadan(
+    at10,
+    ['1:7'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    9000,
+    1
+  );
+  assert.equal(rereadRes.changed, false);
+
+  // 7) Round 2 transition safety: at 603, 1:7 ignored; 114:6 -> 604; then 1:7 -> 605
+  const at603 = { ...baseState, totalPagesRead: 603 };
+  assert.equal(
+    applyAutoReadAyahsToRamadan(at603, ['1:7'], mushafPages, schedule, '2026-12-19', 10000, 1).changed,
+    false
+  );
+  const finishRound1 = applyAutoReadAyahsToRamadan(
+    at603,
+    ['114:6'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    11000,
+    1
+  );
+  assert.equal(finishRound1.changed, true);
+  assert.equal(finishRound1.next.totalPagesRead, 604);
+
+  const startRound2 = applyAutoReadAyahsToRamadan(
+    finishRound1.next,
+    ['1:7'],
+    mushafPages,
+    schedule,
+    '2026-12-19',
+    12000,
+    1
+  );
+  assert.equal(startRound2.changed, true);
+  assert.equal(startRound2.advancedToPage, 1);
+  assert.equal(startRound2.next.totalPagesRead, 605);
 });

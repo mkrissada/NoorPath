@@ -55,6 +55,7 @@ export const STORAGE_KEYS = {
   SAVINGS_GOALS: 'noorpath:savingsGoals:v1',
   CUSTOM_SURAH_NAMES: 'noorpath:customSurahNamesTh:v1',
   RAMADAN_KHATM: 'noorpath:ramadanKhatm:v1',
+  RAMADAN_SIMULATED_DAY: 'noorpath:ramadanSimulatedDay:v1',
   SYNC_CONFIG: 'noorpath:sync:config:v1',
   SYNC_OUTBOX: 'noorpath:sync:outbox:v1',
   SYNC_TOMBSTONES: 'noorpath:sync:tombstones:v1',
@@ -233,6 +234,31 @@ export function loadRamadanKhatm(): RamadanKhatmState {
 
 export function saveRamadanKhatm(state: RamadanKhatmState): void {
   writeJson(STORAGE_KEYS.RAMADAN_KHATM, normalizeRamadanKhatmState(state));
+}
+
+export function normalizeRamadanSimulatedDay(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1) return null;
+  return Math.max(1, Math.min(30, Math.floor(raw)));
+}
+
+export function loadRamadanSimulatedDay(): number | null {
+  const saved = readJson<unknown>(STORAGE_KEYS.RAMADAN_SIMULATED_DAY, null);
+  return normalizeRamadanSimulatedDay(saved);
+}
+
+export function saveRamadanSimulatedDay(day: number | null): void {
+  const normalized = normalizeRamadanSimulatedDay(day);
+  if (normalized === null) {
+    const ls = getStorage();
+    if (!ls) return;
+    try {
+      ls.removeItem(STORAGE_KEYS.RAMADAN_SIMULATED_DAY);
+    } catch {
+      // Ignore storage errors cleanly
+    }
+    return;
+  }
+  writeJson(STORAGE_KEYS.RAMADAN_SIMULATED_DAY, normalized);
 }
 
 export function loadLastRead(): LastReadState {

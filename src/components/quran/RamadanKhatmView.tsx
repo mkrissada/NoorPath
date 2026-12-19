@@ -35,6 +35,7 @@ import {
   exportRamadanStateJson,
   formatThaiDateFull,
   formatThaiDateShort,
+  getEffectiveRamadanDateKey,
   getScheduleDayStatus,
   importRamadanStateJson,
   isSessionCompleted,
@@ -72,6 +73,8 @@ export function RamadanKhatmView() {
     setQuranViewMode,
     juzIndex,
     ramadanKhatm,
+    ramadanSimulatedDay,
+    setRamadanSimulatedDay,
     updateRamadanKhatm,
     jumpToMushaf,
     syncRamadanRoundToGlobalKhatm,
@@ -80,7 +83,6 @@ export function RamadanKhatmView() {
   const { headerSlotEl } = useHeaderSlot();
 
   const todayDateKey = getLocalDateKey();
-  const [simulatedDay, setSimulatedDay] = useState<number | null>(null);
   const [scheduleExpanded, setScheduleExpanded] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
   const [includeEveningIcs, setIncludeEveningIcs] = useState(true);
@@ -110,7 +112,10 @@ export function RamadanKhatmView() {
   );
 
   const effectiveOverrideDay =
-    simulatedDay !== null ? Math.max(1, Math.min(schedule.length, simulatedDay)) : undefined;
+    ramadanSimulatedDay !== null
+      ? Math.max(1, Math.min(schedule.length, ramadanSimulatedDay))
+      : undefined;
+  const effectiveDateKey = getEffectiveRamadanDateKey(schedule, todayDateKey, effectiveOverrideDay);
 
   const metrics = useMemo(
     () => computeRamadanMetrics(ramadanKhatm, schedule, todayDateKey, effectiveOverrideDay),
@@ -149,7 +154,7 @@ export function RamadanKhatmView() {
     const clampedPage = Math.min(RAMADAN_1448_TOTAL_PAGES, Math.floor(parsedPage));
     const targetTotal = (clampedRound - 1) * RAMADAN_1448_TOTAL_PAGES + clampedPage;
     updateRamadanKhatm((prev) =>
-      applyRamadanTotalPages(prev, targetTotal, todayDateKey, schedule, Date.now(), effectiveOverrideDay)
+      applyRamadanTotalPages(prev, targetTotal, effectiveDateKey, schedule, Date.now(), effectiveOverrideDay)
     );
     setUpdateModalOpen(false);
     showToast(`อัปเดตความคืบหน้าเป็น ${targetTotal.toLocaleString()} หน้าแล้ว`);
@@ -157,7 +162,7 @@ export function RamadanKhatmView() {
 
   const handleDeltaPages = (delta: number) => {
     updateRamadanKhatm((prev) =>
-      applyRamadanPageDelta(prev, delta, todayDateKey, schedule, Date.now(), effectiveOverrideDay)
+      applyRamadanPageDelta(prev, delta, effectiveDateKey, schedule, Date.now(), effectiveOverrideDay)
     );
   };
 
@@ -167,7 +172,7 @@ export function RamadanKhatmView() {
         prev,
         todayRow,
         sessionId,
-        todayDateKey,
+        effectiveDateKey,
         schedule,
         Date.now(),
         effectiveOverrideDay
@@ -314,13 +319,13 @@ export function RamadanKhatmView() {
       )}
 
       {/* Pre-Ramadan Countdown / Simulator Banner */}
-      {(metrics.phase === 'countdown' || simulatedDay !== null) && (
+      {(metrics.phase === 'countdown' || ramadanSimulatedDay !== null) && (
         <section className="rounded-2xl border border-[var(--gold)]/40 bg-[var(--gold-soft)]/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm">
             <Moon className="h-4 w-4 shrink-0 text-[var(--gold)]" />
-            {simulatedDay !== null ? (
+            {ramadanSimulatedDay !== null ? (
               <span className="font-semibold text-[var(--text-primary)]">
-                โหมดจำลองวัน: กำลังดูมุมมอง <strong>รอมฎอนวันที่ {effectiveOverrideDay}</strong> ({formatThaiDateShort(todayRow.dateStr, true)})
+                โหมดจำลองวัน (ล็อกไว้): <strong>รอมฎอนวันที่ {effectiveOverrideDay}</strong> ({formatThaiDateShort(todayRow.dateStr, true)}) — อ่านในมุศฮัฟ/คำแปลจะบันทึกหน้าอัตโนมัติ
               </span>
             ) : (
               <span className="font-semibold text-[var(--text-primary)]">
@@ -328,14 +333,14 @@ export function RamadanKhatmView() {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
               <span>ทดลองดูวันที่:</span>
               <select
                 aria-label="จำลองวันที่รอมฎอน"
-                value={simulatedDay ?? ''}
+                value={ramadanSimulatedDay ?? ''}
                 onChange={(e) =>
-                  setSimulatedDay(e.target.value ? Number(e.target.value) : null)
+                  setRamadanSimulatedDay(e.target.value ? Number(e.target.value) : null)
                 }
                 className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-semibold text-[var(--text-primary)]"
               >
@@ -347,6 +352,15 @@ export function RamadanKhatmView() {
                 ))}
               </select>
             </label>
+            {ramadanSimulatedDay !== null && (
+              <button
+                type="button"
+                onClick={() => setRamadanSimulatedDay(null)}
+                className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              >
+                กลับวันจริง
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -514,7 +528,7 @@ export function RamadanKhatmView() {
             </p>
           </div>
           <span className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
-            อ่านแล้ววันนี้ ~{(ramadanKhatm.dailyLogs[todayDateKey] ?? 0).toLocaleString()} หน้า
+            อ่านแล้ววันนี้ ~{(ramadanKhatm.dailyLogs[effectiveDateKey] ?? 0).toLocaleString()} หน้า
           </span>
         </div>
 

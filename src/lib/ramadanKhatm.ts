@@ -1,5 +1,6 @@
 import type {
   JuzInfo,
+  MushafPageInfo,
   RamadanDaySession,
   RamadanDayType,
   RamadanKhatmState,
@@ -743,17 +744,119 @@ export function detectMushafSyncIntent(
   };
 }
 
+export function getEffectiveRamadanDateKey(
+  schedule: RamadanScheduleDay[],
+  todayDateKey: string,
+  overrideRamadanDay?: number
+): string {
+  if (
+    typeof overrideRamadanDay === 'number' &&
+    Number.isFinite(overrideRamadanDay) &&
+    schedule.length > 0
+  ) {
+    const day = Math.max(1, Math.min(schedule.length, Math.floor(overrideRamadanDay)));
+    return schedule[day - 1].dateStr;
+  }
+  return todayDateKey;
+}
+
 export function applyMushafPageToRamadan(
   state: RamadanKhatmState,
   page: number,
   mode: 'current_round' | 'next_round',
   todayDateKey: string,
   schedule: RamadanScheduleDay[],
-  now = Date.now()
+  now = Date.now(),
+  overrideRamadanDay?: number
 ): RamadanKhatmState {
   const intent = detectMushafSyncIntent(state, page);
   const targetTotal = mode === 'next_round' ? intent.nextRoundTotal : intent.currentRoundTotal;
-  return finalizeTotalPagesUpdate(state, targetTotal, todayDateKey, schedule, now);
+  return finalizeTotalPagesUpdate(
+    state,
+    targetTotal,
+    todayDateKey,
+    schedule,
+    now,
+    overrideRamadanDay
+  );
+}
+
+export function findCompletedMushafPagesFromAyahKeys(
+  ayahKeys: string[],
+  mushafPages: MushafPageInfo[]
+): number[] {
+  if (ayahKeys.length === 0 || mushafPages.length === 0) return [];
+  const keySet = new Set<string>();
+  for (const raw of ayahKeys) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed) keySet.add(trimmed);
+  }
+  if (keySet.size === 0) return [];
+
+  const completed = new Set<number>();
+  for (const p of mushafPages) {
+    if (keySet.has(`${p.end[0]}:${p.end[1]}`)) {
+      completed.add(p.page);
+    }
+  }
+  return Array.from(completed).sort((a, b) => a - b);
+}
+
+export interface AutoReadRamadanResult {
+  next: RamadanKhatmState;
+  changed: boolean;
+  advancedToPage: number | null;
+}
+
+export function applyAutoReadAyahsToRamadan(
+  state: RamadanKhatmState,
+  ayahKeys: string[],
+  mushafPages: MushafPageInfo[],
+  schedule: RamadanScheduleDay[],
+  todayDateKey: string,
+  now = Date.now(),
+  overrideRamadanDay?: number,
+  maxForwardGap = 2
+): AutoReadRamadanResult {
+  const metrics = computeRamadanMetrics(state, schedule, todayDateKey, overrideRamadanDay);
+  if (metrics.phase !== 'active' || mushafPages.length === 0 || ayahKeys.length === 0) {
+    return { next: state, changed: false, advancedToPage: null };
+  }
+
+  const completedPages = findCompletedMushafPagesFromAyahKeys(ayahKeys, mushafPages);
+  if (completedPages.length === 0) {
+    return { next: state, changed: false, advancedToPage: null };
+  }
+
+  const baseTotal = Math.max(0, Math.floor(state.totalPagesRead));
+  let runningTotal = baseTotal;
+  let advancedToPage: number | null = null;
+  const clampedGap = Math.max(0, Math.floor(maxForwardGap));
+
+  for (const page of completedPages) {
+    const nextExpectedPage = (runningTotal % RAMADAN_1448_TOTAL_PAGES) + 1;
+    const maxAllowedPage = Math.min(RAMADAN_1448_TOTAL_PAGES, nextExpectedPage + clampedGap);
+    if (page >= nextExpectedPage && page <= maxAllowedPage) {
+      runningTotal += page - nextExpectedPage + 1;
+      advancedToPage = page;
+    }
+  }
+
+  if (runningTotal === baseTotal) {
+    return { next: state, changed: false, advancedToPage: null };
+  }
+
+  const effectiveDateKey = getEffectiveRamadanDateKey(schedule, todayDateKey, overrideRamadanDay);
+  const next = finalizeTotalPagesUpdate(
+    state,
+    runningTotal,
+    effectiveDateKey,
+    schedule,
+    now,
+    overrideRamadanDay
+  );
+  return { next, changed: true, advancedToPage };
 }
 
 /**

@@ -22,7 +22,11 @@ import {
   applyBuiltInAwammSeed,
 } from '../lib/awammSeed';
 import { getJuzIndex, getMushafPages, getSurahsIndex } from '../lib/dataLoader';
-import { RAMADAN_1448_TOTAL_PAGES } from '../lib/ramadanKhatm';
+import {
+  RAMADAN_1448_TOTAL_PAGES,
+  applyAutoReadAyahsToRamadan,
+  buildRamadanSchedule,
+} from '../lib/ramadanKhatm';
 import {
   ensureDefaultSavingsGoals,
   validateGoalContribution,
@@ -52,6 +56,7 @@ import {
   loadMushafPage,
   loadQuranNotes,
   loadRamadanKhatm,
+  loadRamadanSimulatedDay,
   loadReadingLog,
   loadAthkarStats,
   loadSavingsGoals,
@@ -62,6 +67,7 @@ import {
   normalizeAwammEpisodes,
   normalizeAwammReviews,
   normalizeDurationHms,
+  normalizeRamadanSimulatedDay,
   parseDurationToMinutes,
   saveAwammEntries,
   saveAwammSeedVersion,
@@ -72,6 +78,7 @@ import {
   saveMushafPage,
   saveQuranNotes,
   saveRamadanKhatm,
+  saveRamadanSimulatedDay,
   saveReadingLog,
   saveAthkarStats,
   saveSavingsGoals,
@@ -249,7 +256,7 @@ interface AppContextValue {
   isAyahRead: (surah: number, ayah: number) => boolean;
   markAyahsRead: (
     ayahKeys: string[],
-    options?: { countReReads?: boolean; repeatCount?: number }
+    options?: { countReReads?: boolean; repeatCount?: number; syncRamadan?: boolean }
   ) => void;
   recordQuranAyahsReadFromAzkar: (ayahKeys: string[], repeatCount?: number) => void;
   markSurahRead: (surahNumber: number, ayahCount: number) => void;
@@ -257,6 +264,8 @@ interface AppContextValue {
   markHadithRead: (collection: 'nawawi40' | 'hadeethenc', id: string) => void;
   completeKhatmAndReset: () => void;
   ramadanKhatm: RamadanKhatmState;
+  ramadanSimulatedDay: number | null;
+  setRamadanSimulatedDay: (day: number | null) => void;
   updateRamadanKhatm: (updater: (prev: RamadanKhatmState) => RamadanKhatmState) => void;
   jumpToRamadanKhatm: () => void;
   syncRamadanRoundToGlobalKhatm: () => void;
@@ -336,6 +345,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [readingLog, setReadingLog] = useState<ReadingLog>(() => loadReadingLog());
   const [ramadanKhatm, setRamadanKhatm] = useState<RamadanKhatmState>(() => loadRamadanKhatm());
+  const [ramadanSimulatedDay, setRamadanSimulatedDayState] = useState<number | null>(() =>
+    loadRamadanSimulatedDay()
+  );
   const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
   const [athkarStats, setAthkarStats] = useState<AthkarStatsState>(() => {
     const loaded = loadAthkarStats();
@@ -383,6 +395,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   athkarStatsRef.current = athkarStats;
   const ramadanKhatmRef = useRef(ramadanKhatm);
   ramadanKhatmRef.current = ramadanKhatm;
+  const ramadanSimulatedDayRef = useRef<number | null>(ramadanSimulatedDay);
+  ramadanSimulatedDayRef.current = ramadanSimulatedDay;
+  const mushafPagesRef = useRef<MushafPageInfo[]>(mushafPages);
+  mushafPagesRef.current = mushafPages;
+  const juzIndexRef = useRef<JuzInfo[]>(juzIndex);
+  juzIndexRef.current = juzIndex;
 
   const localStateRef = useRef<LocalSyncState>({
     hifzProgress,
@@ -1151,7 +1169,7 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
   const markAyahsRead = useCallback(
     (
       ayahKeys: string[],
-      options?: { countReReads?: boolean; repeatCount?: number }
+      options?: { countReReads?: boolean; repeatCount?: number; syncRamadan?: boolean }
     ) => {
       if (ayahKeys.length === 0) return;
       const now = Date.now();
@@ -1182,6 +1200,37 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         saveReadingLog(result.next);
         return result.next;
       });
+
+      const shouldSyncRamadan = options?.syncRamadan ?? !options?.countReReads;
+      if (shouldSyncRamadan && mushafPagesRef.current.length > 0) {
+        const prevRamadan = ramadanKhatmRef.current;
+        const schedule = buildRamadanSchedule({
+          offsetDays: prevRamadan.offsetDays,
+          ramadanDays: prevRamadan.ramadanDays,
+          customHolidays: prevRamadan.customHolidays,
+          juzIndex: juzIndexRef.current,
+        });
+        const overrideDay =
+          ramadanSimulatedDayRef.current !== null
+            ? Math.max(1, Math.min(schedule.length, ramadanSimulatedDayRef.current))
+            : undefined;
+        const autoRes = applyAutoReadAyahsToRamadan(
+          prevRamadan,
+          ayahKeys,
+          mushafPagesRef.current,
+          schedule,
+          dateKey,
+          now,
+          overrideDay
+        );
+        if (autoRes.changed) {
+          ramadanKhatmRef.current = autoRes.next;
+          setRamadanKhatm(autoRes.next);
+          saveRamadanKhatm(autoRes.next);
+          localStateRef.current = { ...localStateRef.current, ramadanKhatm: autoRes.next };
+          queueSync([makeRamadanKhatmRecord(autoRes.next, devId)]);
+        }
+      }
 
       if (emitted.length > 0) queueSync(emitted);
     },
@@ -1359,6 +1408,13 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
 
     if (record) queueSync([record]);
   }, [queueSync]);
+
+  const setRamadanSimulatedDay = useCallback((day: number | null) => {
+    const normalized = normalizeRamadanSimulatedDay(day);
+    ramadanSimulatedDayRef.current = normalized;
+    setRamadanSimulatedDayState(normalized);
+    saveRamadanSimulatedDay(normalized);
+  }, []);
 
   const updateRamadanKhatm = useCallback(
     (updater: (prev: RamadanKhatmState) => RamadanKhatmState) => {
@@ -1923,6 +1979,8 @@ const V7_RESTORE_IDS = [HADITH_IMAN_SERIES_ID, KABAIR_SERIES_ID];
         markHadithRead,
         completeKhatmAndReset,
         ramadanKhatm,
+        ramadanSimulatedDay,
+        setRamadanSimulatedDay,
         updateRamadanKhatm,
         jumpToRamadanKhatm,
         syncRamadanRoundToGlobalKhatm,
